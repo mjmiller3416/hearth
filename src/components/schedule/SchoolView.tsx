@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Backpack, ChevronLeft, ChevronRight, Star } from "lucide-react";
 import { useHousehold } from "@/components/app/Household";
 import { useTextOn } from "@/components/common/ColorProvider";
@@ -187,6 +187,9 @@ function weekLabel(today: string, monday: string): string | null {
 
 const AXIS_WIDTH = "4.5rem";
 
+// How long a tapped block stays open before it folds back by itself.
+const BLOCK_OPEN_MS = 8000;
+
 function WeekGrid({
   days,
   kids,
@@ -220,13 +223,24 @@ function WeekGrid({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  // The one block tapped open to show its time and full name (a short block
+  // has room for neither). Tapping it again, another block or anywhere else in
+  // the grid closes it; so does BLOCK_OPEN_MS without a touch.
+  const [openId, setOpenId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!openId) return;
+    const timer = window.setTimeout(() => setOpenId(null), BLOCK_OPEN_MS);
+    return () => window.clearTimeout(timer);
+  }, [openId]);
+  const toggle = useCallback((id: string) => setOpenId((cur) => (cur === id ? null : id)), []);
+
   const pxPerMin = bodyHeight / ((lastHour - firstHour) * 60);
   const y = (minutes: number) => (minutes - firstHour * 60) * pxPerMin;
   const nowInView =
     nowMinutes !== null && nowMinutes >= firstHour * 60 && nowMinutes <= lastHour * 60;
 
   return (
-    <div className="tile tile-glass flex h-full flex-col">
+    <div className="tile tile-glass flex h-full flex-col" onClick={() => setOpenId(null)}>
       {/* Day headers, each with its lane labels */}
       <div className="grid shrink-0 border-b border-line" style={{ gridTemplateColumns: columns }}>
         <div />
@@ -326,6 +340,8 @@ function WeekGrid({
                         top={y(toMinutes(item.activity.start))}
                         height={(toMinutes(item.activity.end) - toMinutes(item.activity.start)) * pxPerMin}
                         rem={rem}
+                        open={openId === item.activity.id}
+                        onToggle={toggle}
                       />
                     ))}
                 </div>
@@ -349,12 +365,19 @@ function WeekGrid({
   );
 }
 
+/**
+ * One activity in a kid's lane. A tall block shows its name and time; a short
+ * one shows the name alone. Tapping any block opens it: it rises above its
+ * neighbours, grows to fit, and shows the full name and the time.
+ */
 function Block({
   item,
   kid,
   top,
   height,
   rem,
+  open,
+  onToggle,
 }: {
   item: PlacedActivity;
   kid: ScheduleKid;
@@ -362,6 +385,9 @@ function Block({
   height: number;
   /** The root font size in px, to know how many lines fit. */
   rem: number;
+  /** Tapped open: show everything, above whatever it overlaps. */
+  open: boolean;
+  onToggle: (id: string) => void;
 }) {
   const textOn = useTextOn();
   const { activity, column, columns } = item;
@@ -371,30 +397,49 @@ function Block({
   // Two lines of stamp text plus padding need about 2.9rem; below that the
   // name alone, centered.
   const roomy = h >= rem * 2.9;
+  const showRange = roomy || open;
 
   return (
-    <div
+    <button
+      type="button"
       aria-label={`${activity.name}, ${kid.name}, ${range}${activity.important ? ", important" : ""}`}
-      className={`absolute flex flex-col overflow-hidden rounded-xl px-2.5 leading-tight ${
-        roomy ? "py-1.5" : "justify-center py-0"
-      }`}
+      aria-expanded={open}
+      onClick={(e) => {
+        // The grid closes an open block on any tap; this one decides for itself.
+        e.stopPropagation();
+        onToggle(activity.id);
+      }}
+      className={`absolute flex flex-col overflow-hidden rounded-xl px-2.5 text-left leading-tight ${
+        showRange ? "py-1.5" : "justify-center py-0"
+      } ${open ? "z-20" : ""}`}
       style={{
         top: top + 1,
-        height: h,
+        // Open, it grows to fit its text but never shrinks below its slot.
+        height: open ? undefined : h,
+        minHeight: open ? h : undefined,
         left: `calc(${(column / columns) * 100}% + 3px)`,
         width: `calc(${100 / columns}% - 6px)`,
         // Every block is the kid's own color, solid: the week reads by color
         // from across the room. An important one adds a star and a white rim.
         backgroundColor: color,
         color: textOn(kid.color) === "dark" ? ON_LIGHT : "#ffffff",
-        boxShadow: activity.important ? "0 0 0 2px rgba(255,255,255,0.9)" : undefined,
+        // Open, it also casts a shadow so it reads as lifted over its neighbours.
+        boxShadow:
+          [
+            activity.important ? "0 0 0 2px rgba(255,255,255,0.9)" : "",
+            open ? "0 0.5rem 1.5rem rgba(0,0,0,0.35)" : "",
+          ]
+            .filter(Boolean)
+            .join(", ") || undefined,
       }}
     >
       <span className="flex min-w-0 items-center gap-1 text-tiny font-semibold">
         {activity.important && <Star className="size-3.5 shrink-0 fill-current" aria-hidden />}
-        <span className="truncate">{activity.name}</span>
+        <span className={open ? "break-words" : "truncate"}>{activity.name}</span>
       </span>
-      {roomy && <span className="truncate text-tiny opacity-80">{range}</span>}
-    </div>
+      {showRange && (
+        <span className={`text-tiny tabular-nums ${open ? "" : "truncate opacity-80"}`}>{range}</span>
+      )}
+    </button>
   );
 }
