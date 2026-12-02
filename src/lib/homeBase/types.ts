@@ -12,7 +12,7 @@
 //   - Unknown values are null, never 0. `data` is null whenever status isn't
 //     "ok" or "partial".
 
-export const SCHEMA_VERSION = "2026-11-15.1";
+export const SCHEMA_VERSION = "2026-12-02.2";
 
 export type SourceStatus =
   /** Read in full. */
@@ -95,6 +95,11 @@ export interface ScheduleItem {
   end: string;
   time_zone: string;
   important: boolean;
+  /**
+   * Set by a person in Tandem: true = a live lesson, false = not one, null =
+   * nobody has said yet. Never guessed from the name or `important`.
+   */
+  live_lesson: boolean | null;
 }
 
 export interface ScheduleData {
@@ -122,6 +127,11 @@ export interface MealsData {
   scheduled: MealItem[];
   /** The next unscheduled, not-yet-cooked entries in the queue (up to 7). */
   up_next: MealItem[];
+  /**
+   * How many unscheduled, not-yet-cooked entries the queue holds in all: the
+   * same rule as `up_next`, without its cap of 7. 0 = the queue is empty.
+   */
+  remaining_uncooked_count: number;
 }
 
 // ── chores (Tada!) ─────────────────────────────────────────────────────────
@@ -133,11 +143,34 @@ export interface ChoreItem {
   done: boolean;
 }
 
+/** One of Maryann's Tada! tasks, as her focus cards show it. */
+export interface FocusTask {
+  /** Tada!'s task id. */
+  id: string;
+  name: string;
+  room: string | null;
+  /** Tada!'s estimate for the task, in minutes. */
+  estimated_minutes: number | null;
+}
+
+export interface MaryannFocus {
+  /** Her focus cards right now, in the order Tada!'s home screen shows them. Empty = nothing due. */
+  tasks: FocusTask[];
+  /**
+   * Her single most overdue active, unsnoozed chore, or null when nothing is
+   * overdue. Chosen by Tada!'s decay rule (see the feed's notes); it may also be
+   * one of `tasks`.
+   */
+  top_overdue: (FocusTask & { last_done_at: string | null }) | null;
+}
+
 export interface ChoresData {
   /** Each kid's chores for today, outstanding and done. */
   kids: { child: Person; chores: ChoreItem[] }[];
   /** What Maryann finished today in Clean, newest first. */
   maryann_done_today: { task_name: string; room: string | null; completed_at: string }[];
+  /** Null when Tada! couldn't give it (the envelope is then "partial", with the reason). */
+  maryann_focus: MaryannFocus | null;
 }
 
 // ── The whole response ────────────────────────────────────────────────────

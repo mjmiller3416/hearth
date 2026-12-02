@@ -2,6 +2,8 @@ import type {
   Room,
   SessionTask,
   Completion,
+  Focus,
+  FocusTask,
   KidChore,
 } from "./types";
 
@@ -109,6 +111,40 @@ export async function getDoneToday(memberId: string): Promise<Completion[]> {
     room: c.room ?? null,
     completedAt: c.completedAt,
   }));
+}
+
+// Wire shape of one focus task (snake_case, as Tada! sends it).
+interface RawFocusTask {
+  id: string | number;
+  name: string;
+  room?: string | null;
+  estimated_minutes?: number | null;
+  last_done_at?: string | null;
+}
+
+function focusTask(t: RawFocusTask): FocusTask {
+  return {
+    id: String(t.id),
+    name: t.name,
+    room: t.room ?? null,
+    estimatedMinutes: typeof t.estimated_minutes === "number" ? t.estimated_minutes : null,
+  };
+}
+
+/**
+ * GET /focus?member= → the member's focus cards, in home-screen order, plus her
+ * most overdue active, unsnoozed chore. Read-only. Tada!'s decay ratio and band
+ * are dropped here on purpose: Home Base shows the task, not a score.
+ */
+export async function getFocus(memberId: string): Promise<Focus> {
+  const data = await tadaGet<{ tasks?: RawFocusTask[]; top_overdue?: RawFocusTask | null }>(
+    `/focus?member=${encodeURIComponent(memberId)}`,
+  );
+  const top = data.top_overdue ?? null;
+  return {
+    tasks: (data.tasks ?? []).map(focusTask),
+    topOverdue: top ? { ...focusTask(top), lastDoneAt: top.last_done_at ?? null } : null,
+  };
 }
 
 /**

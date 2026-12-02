@@ -14,6 +14,9 @@ import type { SourceEnvelope } from "./types";
 //   HOMEROOM_HOME_BASE_KEY   the key Homeroom's HOME_BASE_KEY_SHA256 accepts
 //   EVERY_CENT_API_URL       default https://frontend-production-9f56.up.railway.app
 //   EVERY_CENT_HOME_BASE_KEY the key Every Cent's HOME_BASE_KEY_SHA256 accepts
+//   HOME_BASE_WATCHED_CATEGORY_IDS  Every Cent category ids the budget always
+//                            reports (watched_categories), in order. Default
+//                            8,39,13 = production's Groceries, Shopping, Dining out.
 
 const HOMEROOM_DEFAULT = "https://web-production-c7c82.up.railway.app";
 const EVERY_CENT_DEFAULT = "https://frontend-production-9f56.up.railway.app";
@@ -21,6 +24,17 @@ const EVERY_CENT_DEFAULT = "https://frontend-production-9f56.up.railway.app";
 /** Homeroom reads Connexus through a headless browser, so it gets longer. */
 const HOMEROOM_TIMEOUT = 25_000;
 const EVERY_CENT_TIMEOUT = 10_000;
+/** Production's Groceries, Shopping and Dining out (Every Cent links categories by id). */
+const WATCHED_DEFAULT = "8,39,13";
+
+/** The watched category ids from HOME_BASE_WATCHED_CATEGORY_IDS (positive integers only). */
+function watchedCategoryIds(): number[] {
+  const raw = process.env.HOME_BASE_WATCHED_CATEGORY_IDS ?? WATCHED_DEFAULT;
+  return raw
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0);
+}
 
 /** Largest upstream body accepted (a summary is a few KB). */
 const MAX_BODY = 512 * 1024;
@@ -193,7 +207,9 @@ export async function budgetSource(date: string): Promise<SourceEnvelope<unknown
   try {
     const { body, fetchedAt } = await getSummary(
       base,
-      `/api/home-base/budget-summary?date=${encodeURIComponent(date)}`,
+      `/api/home-base/budget-summary?date=${encodeURIComponent(date)}${watchedCategoryIds()
+        .map((id) => `&category_id=${id}`)
+        .join("")}`,
       key,
       EVERY_CENT_TIMEOUT,
     );

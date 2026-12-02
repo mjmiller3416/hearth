@@ -64,6 +64,9 @@ export function mockWeek(monday: string): ScheduleActivity[] {
       start,
       end,
       important: Boolean(important),
+      // All three states: "live" names are live lessons, Piano is marked not
+      // live, and everything else is unset.
+      liveLesson: /live/i.test(name) ? true : name === "Piano" ? false : null,
     })),
   );
 }

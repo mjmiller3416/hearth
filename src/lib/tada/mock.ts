@@ -1,4 +1,4 @@
-import type { Room, SessionTask, Completion, KidChore, TadaMember } from "./types";
+import type { Room, SessionTask, Completion, Focus, FocusTask, KidChore, TadaMember } from "./types";
 
 // Synthetic Tada! data for LOCAL development only (Phase 2). The Clean session,
 // its cross-fade to the next task, done-today, and the Chores columns are
@@ -118,6 +118,22 @@ export function mockNextTask(roomId: string | null): SessionTask | null {
   );
   if (!next) return null; // caught up for this scope → rest state
   return { id: next.id, name: next.name, room: roomName(next.roomId) };
+}
+
+/** The adult's focus list: the first three open pool tasks, and the next one as "overdue". */
+export function mockFocus(): Focus {
+  const open = SESSION_POOL.filter((t) => !completedSessionIds.has(t.id));
+  const card = (t: PoolTask): FocusTask => ({
+    id: t.id,
+    name: t.name,
+    room: roomName(t.roomId),
+    estimatedMinutes: 10,
+  });
+  const overdue = open[3];
+  return {
+    tasks: open.slice(0, 3).map(card),
+    topOverdue: overdue ? { ...card(overdue), lastDoneAt: offsetIso(-60 * 24 * 9) } : null,
+  };
 }
 
 export function mockDoneToday(): Completion[] {

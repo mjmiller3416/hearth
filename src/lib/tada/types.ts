@@ -36,6 +36,23 @@ export interface SessionTask {
   room: string | null;
 }
 
+/** One task on the adult's focus list (GET /focus), for the Home Base feed. */
+export interface FocusTask {
+  id: string;
+  name: string;
+  room: string | null;
+  estimatedMinutes: number | null;
+}
+
+/**
+ * GET /focus: the adult's focus cards in home-screen order, and her single most
+ * overdue active, unsnoozed chore (null when none is overdue).
+ */
+export interface Focus {
+  tasks: FocusTask[];
+  topOverdue: (FocusTask & { lastDoneAt: string | null }) | null;
+}
+
 /**
  * A room the Clean session can be scoped to (checklist #4). Name only — no decay
  * band or due count, which would leak a backlog signal onto the picker.

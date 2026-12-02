@@ -55,7 +55,7 @@ function check(name, cond, detail = "") {
 // ── Fake Homeroom + Every Cent ──
 // `mode` switches what they answer, per test.
 const mode = { homeroom: "ok", everyCent: "ok" };
-const seen = { homeroomAuth: null, everyCentAuth: null, homeroomDate: null };
+const seen = { homeroomAuth: null, everyCentAuth: null, homeroomDate: null, everyCentCategories: null };
 
 const HOMEROOM_BODY = {
   generated_at: "2026-11-15T20:00:00.000Z",
@@ -101,6 +101,7 @@ const fake = createServer((req, res) => {
   }
   if (url.pathname === "/every-cent/api/home-base/budget-summary") {
     seen.everyCentAuth = req.headers.authorization ?? null;
+    seen.everyCentCategories = url.searchParams.getAll("category_id").join(",");
     if (mode.everyCent === "slow") {
       setTimeout(() => send(200, EVERY_CENT_BODY), 11_000);
       return;
@@ -232,9 +233,25 @@ async function run() {
 
     const chores = json?.sources?.chores;
     check("chores ok today", chores?.status === "ok" && Array.isArray(chores?.data?.kids));
-    check("chores carry no scores or counts", !/decay|score|streak|count/i.test(JSON.stringify(chores?.data ?? {})));
+    // Field names only: task names like "Wipe down the counters" are fine.
+    const keysOf = (v) => (v && typeof v === "object"
+      ? Object.entries(v).flatMap(([k, x]) => [...(Array.isArray(v) ? [] : [k]), ...keysOf(x)]) : []);
+    check("chores carry no scores or counts", !keysOf(chores?.data ?? {}).some((k) => /decay|score|streak|count|ratio|band/i.test(k)));
     check("meals ok", json?.sources?.meals?.status === "ok" && Array.isArray(json.sources.meals.data?.scheduled));
     check("schedule ok", json?.sources?.school_schedule?.status === "ok");
+    const meals = json?.sources?.meals?.data;
+    check("meals count the whole uncooked queue, not just up_next",
+      Number.isInteger(meals?.remaining_uncooked_count) && meals.remaining_uncooked_count >= meals.up_next.length,
+      JSON.stringify({ count: meals?.remaining_uncooked_count, up_next: meals?.up_next?.length }));
+    const focus = chores?.data?.maryann_focus;
+    check("chores carry Maryann's focus list in order",
+      Array.isArray(focus?.tasks) && focus.tasks.length === 3
+        && focus.tasks.every((t) => typeof t.id === "string" && "room" in t && "estimated_minutes" in t),
+      JSON.stringify(focus));
+    check("the most overdue chore has its last-done time and no score",
+      focus?.top_overdue && isIso(focus.top_overdue.last_done_at) && !("ratio" in focus.top_overdue) && !("band" in focus.top_overdue));
+    check("Hearth asked Every Cent for the watched categories in order", seen.everyCentCategories === "8,39,13",
+      seen.everyCentCategories ?? "none");
 
     const hours = json?.sources?.school_hours;
     check("school_hours ok, data_as_of = Homeroom's record time",
@@ -271,6 +288,25 @@ async function run() {
     const dates = new Set([tomorrow, addDays(tomorrow, 1), addDays(tomorrow, 2)]);
     check("calendar events fall in the range",
       (json?.sources?.calendar?.data?.events ?? []).every((e) => e.dates.every((d) => dates.has(d))));
+  }
+
+  console.log("School schedule live lessons");
+  {
+    // Mock week: "Math live class" is marked live, Piano marked not live, the rest unset.
+    const monday = (() => {
+      const [y, m, d] = today.split("-").map(Number);
+      const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+      return addDays(today, dow === 0 ? 1 : dow === 6 ? 2 : 1 - dow);
+    })();
+    const { json } = await summary(`?date=${monday}&days=5`);
+    const acts = json?.sources?.school_schedule?.data?.activities ?? [];
+    check("every activity has live_lesson: true, false or null",
+      acts.length > 0 && acts.every((a) => a.live_lesson === true || a.live_lesson === false || a.live_lesson === null));
+    check("live_lesson comes from Tandem's flag, never the name or important",
+      acts.find((a) => a.name === "Math live class")?.live_lesson === true
+        && acts.find((a) => a.name === "Piano")?.live_lesson === false
+        && acts.find((a) => a.name === "Science lab")?.live_lesson === null,
+      JSON.stringify(acts.map((a) => [a.name, a.live_lesson])));
   }
 
   console.log("Upstream failures");

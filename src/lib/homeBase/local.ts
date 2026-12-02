@@ -10,9 +10,9 @@ import { getMealPlan } from "@/lib/spoon/client";
 import { hasSpoonCredentials } from "@/lib/spoon/config";
 import { isMealsMockEnabled, mockMealPlan } from "@/lib/spoon/mock";
 import type { PlannedMeal } from "@/lib/spoon/types";
-import { getDoneToday, getKidsChores } from "@/lib/tada/client";
+import { getDoneToday, getFocus, getKidsChores } from "@/lib/tada/client";
 import { getAdultId, getKids, getMemberKeyForTadaId, hasTadaCredentials } from "@/lib/tada/config";
-import { isTasksMockEnabled, mockDoneToday, mockKids } from "@/lib/tada/mock";
+import { isTasksMockEnabled, mockDoneToday, mockFocus, mockKids } from "@/lib/tada/mock";
 import { getWeek } from "@/lib/tandem/client";
 import { getMemberKeyForChild, getScheduleKids, hasTandemCredentials } from "@/lib/tandem/config";
 import { isScheduleMockEnabled, mockWeek } from "@/lib/tandem/mock";
@@ -23,6 +23,7 @@ import type {
   CalendarData,
   CalendarItem,
   ChoresData,
+  MaryannFocus,
   MealItem,
   MealsData,
   Person,
@@ -173,6 +174,7 @@ export async function scheduleSource(range: DayRange): Promise<SourceEnvelope<Sc
         end: a.end,
         time_zone: range.timeZone,
         important: a.important,
+        live_lesson: a.liveLesson,
       }));
     // A live read: the data is as current as the moment it was fetched.
     return okEnvelope({ activities }, fetchedAt, fetchedAt);
@@ -207,11 +209,15 @@ export async function mealsSource(range: DayRange): Promise<SourceEnvelope<Meals
     const scheduled = ordered
       .filter((m) => m.scheduledDate !== null && wanted.has(m.scheduledDate))
       .map(mealItem);
-    const upNext = ordered
-      .filter((m) => m.scheduledDate === null && !m.isCompleted)
-      .slice(0, 7)
-      .map(mealItem);
-    return okEnvelope({ scheduled, up_next: upNext }, fetchedAt, fetchedAt);
+    // The queue: unscheduled entries not cooked yet. `up_next` shows its first 7;
+    // the count covers all of it.
+    const queue = ordered.filter((m) => m.scheduledDate === null && !m.isCompleted);
+    const upNext = queue.slice(0, 7).map(mealItem);
+    return okEnvelope(
+      { scheduled, up_next: upNext, remaining_uncooked_count: queue.length },
+      fetchedAt,
+      fetchedAt,
+    );
   } catch (err) {
     return errorEnvelope("Enchanted Spoon", err);
   }
@@ -231,10 +237,29 @@ export async function choresSource(range: DayRange): Promise<SourceEnvelope<Chor
   }
   try {
     const kids = getKids();
-    const [byKid, done] = await withTimeout(
+    // Her focus list is extra: if only it fails, the kids' chores and her done
+    // list still come back and the envelope says partial.
+    const focusRead: Promise<MaryannFocus | Error> = (mock ? Promise.resolve(mockFocus()) : getFocus(getAdultId()))
+      .then(
+        (f): MaryannFocus => ({
+          tasks: f.tasks.map((t) => ({ id: t.id, name: t.name, room: t.room, estimated_minutes: t.estimatedMinutes })),
+          top_overdue: f.topOverdue
+            ? {
+                id: f.topOverdue.id,
+                name: f.topOverdue.name,
+                room: f.topOverdue.room,
+                estimated_minutes: f.topOverdue.estimatedMinutes,
+                last_done_at: f.topOverdue.lastDoneAt,
+              }
+            : null,
+        }),
+      )
+      .catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))));
+    const [byKid, done, focus] = await withTimeout(
       Promise.all([
         mock ? Promise.resolve(mockKids(kids)) : getKidsChores(),
         mock ? Promise.resolve(mockDoneToday()) : getDoneToday(getAdultId()),
+        focusRead,
       ]),
       APP_TIMEOUT,
     );
@@ -250,7 +275,15 @@ export async function choresSource(range: DayRange): Promise<SourceEnvelope<Chor
         room: c.room,
         completed_at: c.completedAt,
       })),
+      maryann_focus: focus instanceof Error ? null : focus,
     };
+    if (focus instanceof Error) {
+      console.error(`[home-base] Tada! focus read failed: ${focus.message}`);
+      return okEnvelope(data, fetchedAt, fetchedAt, "partial", {
+        code: "focus_unavailable",
+        message: "Tada! didn't give Maryann's focus list; the rest of the chores are here.",
+      });
+    }
     return okEnvelope(data, fetchedAt, fetchedAt);
   } catch (err) {
     return errorEnvelope("Tada!", err);

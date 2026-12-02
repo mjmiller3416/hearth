@@ -32,6 +32,8 @@ interface RawActivity {
   start_time: string;
   end_time: string;
   important: boolean;
+  /** Absent on a Tandem that predates the flag. */
+  live_lesson?: boolean | null;
 }
 
 interface RawWeek {
@@ -54,6 +56,7 @@ function normalizeActivity(a: RawActivity): ScheduleActivity | null {
     start: hhmm(a.start_time),
     end: hhmm(a.end_time),
     important: Boolean(a.important),
+    liveLesson: typeof a.live_lesson === "boolean" ? a.live_lesson : null,
   };
 }
 

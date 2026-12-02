@@ -20,6 +20,8 @@ export interface ScheduleActivity {
   /** 24h "HH:MM", always after `start`. */
   end: string;
   important: boolean;
+  /** Tandem's explicit live-lesson flag; null = not set (or an older Tandem). */
+  liveLesson: boolean | null;
 }
 
 /**

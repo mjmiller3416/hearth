@@ -301,3 +301,13 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   of those checks its own key (`HOME_BASE_KEY_SHA256` there); Hearth holds the raw
   keys in `HOMEROOM_HOME_BASE_KEY` / `EVERY_CENT_HOME_BASE_KEY` (URLs default to
   production; override with `HOMEROOM_API_URL` / `EVERY_CENT_API_URL`).
+- Schema `2026-12-02.2` (Maryann's field requests): meals `remaining_uncooked_count`
+  (the whole unscheduled, uncooked queue); chores `maryann_focus` from Tada!
+  `GET /api/hearth/focus` (her focus cards + `top_overdue`; Hearth drops Tada's
+  ratio/band, spec D4; if only that read fails the envelope is `partial`,
+  `focus_unavailable`); Tandem `live_lesson` (true/false/null, Tandem's own flag);
+  Every Cent gets `category_id=` for `HOME_BASE_WATCHED_CATEGORY_IDS` (default
+  `8,39,13`, production's Groceries/Shopping/Dining out) and returns
+  `watched_categories` + `next_payday`; Homeroom adds `deadlines` per child.
+  Homeroom and Every Cent sections pass through as-is, so their new fields need
+  no Hearth code. Bump `SCHEMA_VERSION` when the shape changes.
