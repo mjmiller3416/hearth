@@ -123,6 +123,7 @@ About a minute. These use a fake hub (`tests/fake_hub.py`), a fake voice worker 
 `claude`, and touch nothing real. They cover the wake word, cutting a reply into sentences,
 batching and ordering of events, stopping a turn, the requests sent to Govee, the config
 file and the `token` command, the tool endpoint Claude talks to, and the whole loop.
+The Voice PE pucks are covered the same way, against a fake puck (`tests/fake_puck.py`).
 
 The real run uses the real `claude`, the real speech model and the real voice worker, with
 only the hub faked. It uses a little of the subscription and takes about 30 seconds:
@@ -219,6 +220,48 @@ at the top of `ember_bridge/govee.py` with the pages they came from. The request
 tested against a fake; they have not been tried against Govee itself, because there is no
 key yet.
 
+## Satellites (Voice PE)
+
+**Never run on a real puck.** This part was written from ESPHome's source code and is tested
+against a fake device only. The plan, the sources, the firmware and network steps and the
+arrival-day checklist are in `docs/ember-satellite.md` in the repo root. Read that first.
+
+A Home Assistant Voice Preview Edition puck can talk to the bridge directly, with no Home
+Assistant. The bridge connects out to each puck over the ESPHome native API (port 6053),
+receives the microphone after the wake word, and answers with the same speech model, Claude
+and voice as a screen's turn. The puck fetches the spoken answer over HTTP from a small
+server inside the bridge.
+
+With no `satellites` in the config the bridge is exactly what it was: nothing listens, and
+`aioesphomeapi` is not even imported.
+
+Config keys (none of them are in `config.example.json`):
+
+| Key | Default | What it is |
+| --- | --- | --- |
+| `satellites` | `[]` | A list of pucks. Each is an object: `name` (for the logs and commands), `host` (the puck's IP address), and optionally `port` (6053), `encryption_key` (written by `adopt`, never by hand), `room` (words Claude can use, such as "kitchen speaker"), `speaker` (a household member's first name, when the puck is one person's) and `wake_word` (the id of a wake word built into the firmware, such as `hey_jarvis`). |
+| `satellite_audio_url` | none | The address a puck fetches speech from, as the puck sees it: `http://<this PC's LAN address>:8455`. Without it a puck hears nothing. |
+| `satellite_audio_bind` | `127.0.0.1` | Where the bridge listens for those fetches inside WSL. Windows forwards the LAN port to it. |
+| `satellite_audio_port` | `8455` | The port for both. |
+| `satellite_audio_format` | `flac` | `flac` (48 kHz mono, what the stock firmware decodes) or `wav` (only for firmware built with a WAV decoder). |
+
+Commands:
+
+```bash
+cd /mnt/d/Dev/hearth/ember-bridge
+~/.local/share/hearth-ember/venv/bin/python -m ember_bridge adopt kitchen   # give a new puck its encryption key
+~/.local/share/hearth-ember/venv/bin/python -m ember_bridge check           # ends with one line per puck
+```
+
+`adopt` makes a random key, saves it in the config, hands it to the puck and connects once
+more with it. It prints no key. A puck keeps its key until it is factory reset.
+
+In the log, `satellite.connected` and `satellite.offline` say how each puck is,
+`satellite.wake_words` what it listens for, `satellite.run_end` how each question went, and
+`satellite.audio_not_fetched` means the puck could not reach `satellite_audio_url` (the
+Windows port forward or firewall rule is missing). A puck that is off is retried for ever,
+2 seconds apart at first and up to a minute, and never stops the bridge.
+
 ## Troubleshooting
 
 | What you see | What it means |
@@ -244,5 +287,6 @@ key yet.
 | `ember_bridge/mcp_server.py`, `tools.py`, `govee.py` | The tools Claude is offered. |
 | `ember_bridge/tts.py`, `sentences.py` | The voice; cutting a reply into sentences. |
 | `ember_bridge/config.py`, `log.py`, `__main__.py` | Settings, logging, the command line. |
+| `ember_bridge/satellite.py`, `satellite_audio.py`, `satellite_setup.py` | Voice PE pucks: the connection and one run; hearing the end of a command and serving the reply's audio; `adopt` and the pucks' lines in `check`. |
 | `hearth-ember.service` | The systemd user unit. |
 | `tests/` | The fakes and the tests. |

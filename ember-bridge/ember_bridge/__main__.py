@@ -1,10 +1,12 @@
-"""Command line: `python -m ember_bridge [run | token | check]`.
+"""Command line: `python -m ember_bridge [run | token | check | adopt <name>]`.
 
 * `run` (the default): serve turns until stopped. This is what the systemd unit starts.
 * `token`: put a new random bridge token in the config file and print ONLY its SHA-256
   digest, for Hearth's `HEARTH_EMBER_BRIDGE_SHA256`.
-* `check`: look at each piece (config, hub, Claude, voice, speech model, lights) and say
-  what is ready. Prints no secrets.
+* `check`: look at each piece (config, hub, Claude, voice, speech model, lights, and any
+  Voice PE pucks) and say what is ready. Prints no secrets.
+* `adopt <name>`: give the Voice PE puck called `<name>` in the config its API encryption
+  key, and save the key in the config (docs/ember-satellite.md). The key is never printed.
 """
 
 from __future__ import annotations
@@ -96,13 +98,20 @@ async def _check(config: Config, log: EmberLogger) -> int:
         log.warning("check.stt", ready=False, detail=f"{config.stt_model} isn't downloaded yet; the first start fetches it")
 
     log.info("check.lights", ready=bool(config.govee_api_key), detail="Govee key set" if config.govee_api_key else "no govee_api_key: the light tools will say the lights aren't set up")
+
+    if config.satellites:
+        # Only with pucks configured: this is what brings the ESPHome client in.
+        from .satellite_setup import check_satellites
+
+        await check_satellites(config, log)
     return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
-    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check"))
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt"))
+    parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config")
     args = parser.parse_args(argv)
 
     if args.command == "token":
@@ -121,6 +130,13 @@ def main(argv: list[str] | None = None) -> int:
     log.set_level(config.log_level)
     if args.command == "check":
         return asyncio.run(_check(config, log))
+    if args.command == "adopt":
+        if not args.name:
+            log.error("adopt.no_name", detail="say which puck: python -m ember_bridge adopt <name>")
+            return 2
+        from .satellite_setup import adopt
+
+        return asyncio.run(adopt(args.name, log))
     return _run(config, log)
 
 

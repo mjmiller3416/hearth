@@ -104,16 +104,28 @@ Events (anything else is dropped):
 every Hearth tool Ember may use (the same registry as the ChatGPT connector,
 plus timers). The bridge offers these to Claude as they are.
 
+### `GET /api/ember/bridge/household`
+
+`200 { "household": { "timezone", "now", "members": [ { "key", "name", "role" } ] } }`:
+the same block a turn carries. For a turn the hub never saw, which is one that
+began at a Voice PE puck (`docs/ember-satellite.md`): the bridge hears,
+answers and speaks those by itself, and reads this so Claude still knows the
+family's clock and who lives here.
+
 ### `POST /api/ember/bridge/tools`
 
 Body: `{ "turn_id": "t_…", "name": "add_shopping_item", "arguments": { … } }`.
+`turn_id` is `null` for a puck's turn, and the body may then carry `"device"`
+(where the puck is, in words); the hub ignores it today.
 `200 { "ok": true, "status": 200, "result": … }` or
 `200 { "ok": false, "status": 409, "error": "…" }` (a refusal is an answer for
 Claude to read, not a transport failure). Unknown tool: `404`.
 
 The hub runs the same action the wall's own routes run, so every allowlist
 holds. When a tool changed something, the hub tells the screen which area to
-refresh; the bridge does nothing extra.
+refresh; the bridge does nothing extra. With no turn there is no screen to
+tell, so the hub stamps the area instead and every screen picks it up with its
+next timers read (below), about 20 seconds at most.
 
 ## Screen API (device cookie)
 
@@ -126,7 +138,10 @@ refresh; the bridge does nothing extra.
   `calendar`, `chores`, `meals`, `shopping`, `timers`, `music`) from the
   hub. Ends after `done`, `error` or `ignored`.
 - `DELETE /api/ember/turns/{id}` → stop (`204`).
-- Timers: `GET/POST /api/ember/timers`, `DELETE /api/ember/timers/{id}`.
+- Timers: `GET/POST /api/ember/timers`, `DELETE /api/ember/timers/{id}`. The
+  `GET` also answers `changed`: `{ "<area>": <ms> }`, when Ember last changed
+  each area from a turn no screen was part of. A screen that sees a stamp move
+  raises the same `hearth:changed` a `changed` event does.
 
 ## Tools Claude gets
 

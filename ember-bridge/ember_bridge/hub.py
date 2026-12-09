@@ -111,15 +111,41 @@ class HubClient:
             raise HubUnavailable("the hub's tool list wasn't JSON") from exc
         return [t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)] if isinstance(tools, list) else []
 
-    async def call_tool(self, turn_id: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def household(self) -> dict[str, Any] | None:
+        """The household as a screen's turn carries it: `timezone`, `now` and `members`.
+
+        For a turn the hub never saw (one that started at a Voice PE puck), so Claude still
+        knows the family's clock and who lives there. None when this Hearth has no such
+        read (404: an older deploy).
+        """
+        response = await self._request("GET", "/api/ember/bridge/household", timeout=5.0)
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise HubUnavailable("the hub's household wasn't JSON") from exc
+        block = body.get("household") if isinstance(body, dict) else None
+        return block if isinstance(block, dict) else None
+
+    async def call_tool(
+        self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None
+    ) -> dict[str, Any]:
         """Run one Hearth tool for a turn. Returns the hub's `{ok, status, result | error}`.
 
         A refusal (`ok: false`) is an answer for Claude to read, so it is returned, not raised.
         An unknown tool (404) comes back in the same shape.
+
+        `turn_id` is None for a turn the hub never saw: one that started at a Voice PE puck
+        (docs/ember-satellite.md). The body then carries `"turn_id": null` and, when known,
+        `device` (the puck's label). A turn from the hub sends exactly what it always has.
         """
-        response = await self._request(
-            "POST", "/api/ember/bridge/tools", json={"turn_id": turn_id, "name": name, "arguments": arguments}, timeout=45.0
-        )
+        body: dict[str, Any] = {"turn_id": turn_id, "name": name, "arguments": arguments}
+        if turn_id is None and device:
+            body["device"] = device
+        response = await self._request("POST", "/api/ember/bridge/tools", json=body, timeout=45.0)
         if response.status_code == 404:
             return {"ok": False, "status": 404, "error": _error_text(response) or f"There is no tool called {name}."}
         if response.status_code != 200:

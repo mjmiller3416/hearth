@@ -101,9 +101,23 @@ function localIso(now: Date, tz: string): string {
   return `${pad(f.y, 4)}-${pad(f.m)}-${pad(f.d)}T${pad(f.h)}:${pad(f.mi)}:${pad(f.s)}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
 }
 
+/**
+ * The household as the bridge is told it: the family's time zone, the time
+ * there now, and who lives here. It rides in every turn, and the bridge can
+ * read it by itself for a turn the hub never saw (one that began at a Voice
+ * PE puck, docs/ember-satellite.md).
+ */
+export function householdForBridge() {
+  const tz = resolveTimeZone();
+  return {
+    timezone: tz,
+    now: localIso(new Date(), tz),
+    members: getHousehold().members.map((m) => ({ key: m.key, name: m.name, role: m.role })),
+  };
+}
+
 /** A turn as the bridge receives it (docs/ember.md). Hands over the recording once. */
 export function turnForBridge(turn: Turn) {
-  const tz = resolveTimeZone();
   const body = {
     turn: {
       id: turn.id,
@@ -114,11 +128,7 @@ export function turnForBridge(turn: Turn) {
       wake: turn.wake,
       device: turn.device,
       speaker: turn.speaker,
-      household: {
-        timezone: tz,
-        now: localIso(new Date(), tz),
-        members: getHousehold().members.map((m) => ({ key: m.key, name: m.name, role: m.role })),
-      },
+      household: householdForBridge(),
     },
   };
   releaseAudio(turn);

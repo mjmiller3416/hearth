@@ -1,0 +1,758 @@
+"""Voice PE pucks, against a fake puck (tests/fake_puck.py). Nothing here has run on hardware.
+
+Each test plays a device's side of the ESPHome connection and checks what the bridge sends
+back, in order, and what the puck would fetch and play.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import io
+import json
+import subprocess
+import sys
+import time
+import wave
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, AsyncIterator
+
+import httpx
+import pytest
+
+import ember_bridge.satellite as satellite_module
+from ember_bridge.brain import BrainEvent
+from ember_bridge.config import Config, SatelliteConfig
+from ember_bridge.govee import GoveeClient
+from ember_bridge.hub import HubClient
+from ember_bridge.log import EmberLogger
+from ember_bridge.mcp_server import McpSession
+from ember_bridge.prompt import turn_note
+from ember_bridge.satellite import EsphomeLink, Event, LinkError, SatelliteManager
+from ember_bridge.stt import SttError
+from ember_bridge.tools import ToolRegistry
+from ember_bridge.tts import VoiceClient
+from ember_bridge.turn import SORRY_HEARING, SORRY_THINKING, Parts
+from conftest import BREAK, DONE, BridgeThread, FakeBrain, FakeStt, reply, text
+from fake_hub import FakeHub
+from fake_puck import FakePuck, quiet, talking
+from fake_voice import FakeVoice, tone
+
+#: What a whole, ordinary run sends the puck.
+WHOLE_RUN = [
+    "RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "STT_END", "INTENT_START",
+    "INTENT_PROGRESS", "INTENT_END", "TTS_START", "TTS_END", "RUN_END",
+]  # fmt: skip
+#: The WAV header the test format is served with.
+WAV_HEADER_BYTES = 44
+#: Someone says a sentence and stops.
+A_QUESTION = quiet(0.3) + talking(1.2) + quiet(1.0)
+
+
+class ScriptedStt:
+    """Stands in for the speech model: answers from a list, and keeps what it was handed."""
+
+    def __init__(self, *answers: str | Exception) -> None:
+        self.answers = list(answers)
+        self.heard: list[bytes] = []
+
+    async def transcribe(self, data: bytes) -> str:
+        self.heard.append(data)
+        answer = self.answers.pop(0) if self.answers else ""
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def with_puck(config: Config, **changes: Any) -> Config:
+    """The test settings plus one puck, served WAV on any free port."""
+    puck = SatelliteConfig(name="kitchen", host="192.0.2.10", room="kitchen speaker")
+    return replace(config, satellites=(puck,), satellite_audio_port=0, satellite_audio_format="wav", **changes)
+
+
+@asynccontextmanager
+async def serving(config: Config, puck: FakePuck, brain: Any, stt: Any) -> AsyncIterator[SimpleNamespace]:
+    """The pucks' side of the bridge, running, with the fake puck connected."""
+    log = EmberLogger("ember-test", "error")
+    hub = HubClient(config.hub_url, config.bridge_token, log)
+    voice = VoiceClient(config.voice_url, config.voice_token_file, config.voice, log)
+    govee = GoveeClient("", log)
+    registry = ToolRegistry(hub, govee, log)
+    await registry.refresh()
+    parts = Parts(config, hub, stt, brain, voice, registry, log)
+    manager = SatelliteManager(parts, link_factory=puck.link)
+    task = asyncio.create_task(manager.run())
+    try:
+        await asyncio.wait_for(puck.connected.wait(), 5)
+        yield SimpleNamespace(manager=manager, satellite=manager.satellites[0], parts=parts, registry=registry)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await voice.aclose()
+        await govee.aclose()
+        await hub.aclose()
+
+
+async def settled(satellite: Any, timeout: float = 5.0) -> None:
+    """Wait until the puck's run is completely over (the reply fetched, the address forgotten)."""
+    deadline = time.monotonic() + timeout
+    while satellite.current is not None:
+        assert time.monotonic() < deadline, "the run never finished"
+        await asyncio.sleep(0.01)
+
+
+# ---------------------------------------------------------------------------- a normal run
+
+
+def test_a_question_is_heard_answered_and_played(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain(lambda words: reply("It is ", "four o'clock."))
+    stt = ScriptedStt("Ember, what time is it")
+
+    async def scenario() -> SimpleNamespace:
+        async with serving(with_puck(config), puck, brain, stt) as rig:
+            assert await puck.wake() == 0, "0 asks the puck for its microphone over the API connection"
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            fetched = await puck.wait_fetched()
+            await settled(rig.satellite)
+            return SimpleNamespace(fetched=fetched, base=rig.manager.audio.public_url, streams=dict(rig.manager.audio._streams))
+
+    seen = asyncio.run(scenario())
+    assert puck.names() == WHOLE_RUN
+
+    # The reply's address goes out at the start and again at the end, and streaming is asked for.
+    url = puck.data(Event.RUN_START)["url"]
+    assert url.startswith(seen.base + "/ember/") and url.endswith(".wav")
+    assert puck.data(Event.TTS_END) == {"url": url}
+    assert puck.data(Event.INTENT_PROGRESS) == {"tts_start_streaming": "1"}
+
+    # The speech model got a 16 kHz mono WAV of what was said, and its words lost the name.
+    with wave.open(io.BytesIO(stt.heard[0]), "rb") as heard:
+        assert (heard.getframerate(), heard.getnchannels(), heard.getsampwidth()) == (16000, 1, 2)
+        assert 1.4 <= heard.getnframes() / 16000 <= 2.6
+    assert puck.data(Event.STT_END) == {"text": "what time is it"}
+    conversation, words = brain.asked[0]
+    assert words == "what time is it" and conversation.startswith("sat_kitchen_")
+    assert puck.data(Event.INTENT_END) == {"conversation_id": conversation, "continue_conversation": "0"}
+    assert puck.data(Event.TTS_START) == {"text": "It is four o'clock."}
+
+    # A puck turn has no hub turn id, and says where it came from.
+    (context,) = brain.contexts.values()
+    assert context.turn_id is None and context.device == "kitchen speaker"
+    assert hub.turns == {}, "a puck's run is never posted to the hub as a turn"
+
+    # What the puck fetched: one whole WAV holding the sentence as the voice made it.
+    fetched = seen.fetched
+    assert (fetched.status, fetched.content_type, fetched.complete) == (200, "audio/wav", True)
+    spoken = tone("It is four o'clock.")
+    assert bytes(fetched.body[:4]) == b"RIFF"
+    assert bytes(fetched.body[WAV_HEADER_BYTES : WAV_HEADER_BYTES + len(spoken)]) == spoken
+    assert [request["text"] for request in voice.speaks] == ["It is four o'clock."]
+    assert seen.streams == {}, "the reply's address is forgotten once it was fetched"
+
+
+def test_a_long_answer_starts_playing_before_it_is_finished(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain(lambda words: [text("Here is the first part. "), 0.6, text("And here is the rest."), BREAK, DONE])
+
+    async def scenario() -> tuple[float, float]:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("tell me a story")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.INTENT_PROGRESS)
+            started = time.monotonic()
+            await puck.wait_for(Event.TTS_END)
+            finished = time.monotonic()
+            fetched = await puck.wait_fetched()
+            await settled(rig.satellite)
+            assert fetched.complete
+            both = tone("Here is the first part.") + tone("And here is the rest.")
+            assert len(fetched.body) >= WAV_HEADER_BYTES + len(both)
+            return started, finished
+
+    started, finished = asyncio.run(scenario())
+    assert finished - started >= 0.5, "the puck was told to start fetching while Claude was still writing"
+    assert puck.names() == WHOLE_RUN
+
+
+# ---------------------------------------------------------------------------- nothing to answer
+
+
+def test_a_wake_word_with_nothing_after_it_ends_quietly(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain, stt = FakeBrain(), ScriptedStt("should never be asked")
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, stt) as rig:
+            await puck.wake()
+            await puck.say(quiet(8.5))
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    # No STT_VAD_END: the firmware ignores a RUN_END that lands while it is closing its microphone.
+    assert puck.names() == ["RUN_START", "STT_START", "RUN_END"]
+    assert stt.heard == [] and brain.asked == [] and voice.speaks == []
+    assert puck.fetches == []
+
+
+def test_a_noise_the_speech_model_hears_no_words_in_ends_without_an_answer(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain()
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == ["RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "ERROR", "RUN_END"]
+    # The one code the stock firmware's ring does not flash red for.
+    assert puck.data(Event.ERROR)["code"] == "stt-no-text-recognized"
+    assert brain.asked == [] and voice.speaks == []
+
+
+# ---------------------------------------------------------------------------- failures
+
+
+def test_when_the_speech_model_fails_the_puck_says_so(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain()
+
+    async def scenario() -> Any:
+        async with serving(with_puck(config), puck, brain, ScriptedStt(SttError("the model fell over"))) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            fetched = await puck.wait_fetched()
+            await settled(rig.satellite)
+            return fetched
+
+    fetched = asyncio.run(scenario())
+    assert puck.names() == [
+        "RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "INTENT_PROGRESS", "INTENT_END", "TTS_START", "TTS_END", "RUN_END",
+    ]  # fmt: skip
+    assert puck.data(Event.TTS_START) == {"text": SORRY_HEARING}
+    assert puck.data(Event.INTENT_END)["continue_conversation"] == "0"
+    assert fetched.complete and bytes(fetched.body[WAV_HEADER_BYTES:]).startswith(tone(SORRY_HEARING))
+    assert brain.asked == []
+
+
+def test_when_the_speech_model_and_the_voice_both_fail_the_ring_shows_an_error(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    voice.mode = "error"
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, FakeBrain(), ScriptedStt(SttError("no model"))) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == ["RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "ERROR", "RUN_END"]
+    assert puck.data(Event.ERROR)["code"] == "stt-failed"
+    assert puck.fetches == [], "the puck was never told to fetch a reply that has no audio"
+
+
+def test_when_claude_fails_the_puck_apologizes_in_its_own_voice(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain(lambda words: [BrainEvent("done", ok=False, error="exited")])
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("what is for dinner")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await puck.wait_fetched()
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == WHOLE_RUN
+    assert puck.data(Event.TTS_START) == {"text": SORRY_THINKING}
+    assert [request["text"] for request in voice.speaks] == [SORRY_THINKING]
+
+
+def test_an_answer_with_no_voice_ends_in_an_error_not_in_silence(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    voice.mode = "error"
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, FakeBrain(), ScriptedStt("what is two plus two")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == ["RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "STT_END", "INTENT_START", "ERROR", "RUN_END"]
+    assert puck.data(Event.ERROR)["code"] == "tts-failed"
+
+
+def test_a_reply_the_puck_cannot_reach_is_given_up_on(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(satellite_module, "FETCH_GRACE_SECONDS", 0.2)
+    puck = FakePuck()
+    puck.fetches_replies = False  # the port forward is missing
+
+    async def scenario() -> tuple[str, dict[str, Any]]:
+        async with serving(with_puck(config), puck, FakeBrain(), ScriptedStt("what is two plus two")) as rig:
+            await puck.wake()
+            run = None
+            await puck.say(A_QUESTION)
+            run = rig.satellite.current
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+            return run.outcome, dict(rig.manager.audio._streams)
+
+    outcome, streams = asyncio.run(scenario())
+    assert puck.names() == WHOLE_RUN, "the bridge did its part"
+    assert outcome == "answered" and streams == {}, "and did not keep the unfetched reply around"
+
+
+# ---------------------------------------------------------------------------- stopping
+
+
+def slow_answer(words: str) -> list[Any]:
+    """Claude says one sentence, then takes far longer than any test waits."""
+    return [text("Let me think about that. "), 30.0, text("Never said."), BREAK, DONE]
+
+
+def test_the_button_stops_an_answer_mid_sentence(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain(slow_answer)
+
+    async def scenario() -> tuple[Any, float]:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("tell me everything")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.INTENT_PROGRESS)
+            await asyncio.sleep(0.2)  # the puck is playing the first sentence
+            run = rig.satellite.current
+            pressed = time.monotonic()
+            await puck.press_stop()
+            await puck.wait_for(Event.RUN_END)
+            took = time.monotonic() - pressed
+            fetched = await puck.wait_fetched()
+            await settled(rig.satellite)
+            assert run.outcome == "stopped" and run.context.cancelled
+            await asyncio.sleep(0.2)
+            return fetched, took
+
+    fetched, took = asyncio.run(scenario())
+    assert took < 1.0, "stopping doesn't wait for Claude"
+    assert puck.names() == ["RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "STT_END", "INTENT_START", "INTENT_PROGRESS", "RUN_END"]
+    assert not fetched.complete, "the reply's audio stops where it was"
+    (conversation, _words), = brain.asked
+    assert brain.stopped == [conversation], "Claude's process for the conversation is killed"
+    assert not brain.busy.is_set()
+    assert "Never said." not in [request["text"] for request in voice.speaks]
+
+
+def test_a_puck_that_stops_fetching_stops_the_answer_too(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    # After TTS_END the firmware tells nobody about a stop: it just closes the fetch. Before
+    # it, it does both. Either way a dropped fetch must end the work.
+    puck = FakePuck()
+    puck.hang_up_after = 2000
+    brain = FakeBrain(slow_answer)
+
+    async def scenario() -> str:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("tell me everything")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.INTENT_PROGRESS)
+            run = rig.satellite.current
+            await puck.wait_for(Event.RUN_END, timeout=3)
+            await settled(rig.satellite)
+            return run.outcome
+
+    assert asyncio.run(scenario()) == "stopped"
+    assert puck.names()[-1] == "RUN_END" and "TTS_END" not in puck.names()
+    assert brain.stopped == [brain.asked[0][0]]
+
+
+def test_a_new_run_replaces_one_still_going_without_a_stray_run_end(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain(lambda words: slow_answer(words) if words == "first" else reply("Second answer."))
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("first", "second")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.INTENT_PROGRESS)
+            await puck.wake()  # the puck starts over (it would only do this after stopping itself)
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    names = puck.names()
+    assert names.count("RUN_END") == 1 and names[-1] == "RUN_END", "the replaced run said nothing more"
+    assert names.count("RUN_START") == 2
+    assert [words for _conversation, words in brain.asked] == ["first", "second"]
+
+
+# ---------------------------------------------------------------------------- a follow-up
+
+
+def test_a_question_in_the_answer_opens_a_follow_up_in_the_same_conversation(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain(lambda words: reply("Sure. For how long?") if "timer" in words else reply("Ten minutes it is."))
+
+    async def scenario() -> tuple[bool, bool]:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("set a timer", "ten minutes")) as rig:
+            await puck.wake()
+            first = rig.satellite.current
+            await puck.say(A_QUESTION)
+            # The fake firmware plays the reply to its end, then starts listening again by itself.
+            await puck.wait_for(Event.RUN_START, count=2)
+            second = rig.satellite.current
+            await puck.say(quiet(0.2) + talking(0.8) + quiet(1.0))
+            await puck.wait_for(Event.RUN_END, count=2)
+            await puck.wait_fetched(2)
+            await settled(rig.satellite)
+            return first.follow_up, second.follow_up
+
+    first_was, second_was = asyncio.run(scenario())
+    assert (first_was, second_was) == (False, True)
+    assert puck.names() == WHOLE_RUN + WHOLE_RUN
+    conversation = brain.asked[0][0]
+    assert brain.asked == [(conversation, "set a timer"), (conversation, "ten minutes")]
+    assert puck.data(Event.INTENT_END, 0) == {"conversation_id": conversation, "continue_conversation": "1"}
+    assert puck.data(Event.INTENT_END, 1) == {"conversation_id": conversation, "continue_conversation": "0"}
+    assert brain.stopped == [], "the follow-up must not kill the conversation's Claude process"
+
+
+def test_a_follow_up_nobody_answers_closes_sooner_than_a_wake_word_does(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    brain = FakeBrain(lambda words: reply("Which list?"))
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("add milk")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_START, count=2)
+            await puck.say(quiet(5.5))  # a wake word waits 8 seconds; a follow-up 5
+            await puck.wait_for(Event.RUN_END, count=2, timeout=2)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == WHOLE_RUN + ["RUN_START", "STT_START", "RUN_END"]
+    assert len(brain.asked) == 1
+
+
+async def ask_once(config: Config, brain: FakeBrain) -> list[str]:
+    """One whole question on a fake puck. Returns the events the puck was sent."""
+    puck = FakePuck()
+    async with serving(config, puck, brain, ScriptedStt("what time is it")) as rig:
+        await puck.wake()
+        await puck.say(A_QUESTION)
+        await puck.wait_for(Event.RUN_END)
+        await puck.wait_fetched()
+        await settled(rig.satellite)
+    return puck.names()
+
+
+def test_a_puck_turn_is_told_the_household_by_the_hub(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+    assert asyncio.run(ask_once(with_puck(config), brain)) == WHOLE_RUN
+
+    # The hub never saw the turn, so the bridge asked it for the family's clock and names.
+    assert hub.household_reads == 1
+    turn = brain.turns[0]
+    assert turn["household"]["timezone"] == "America/New_York"
+    note = turn_note(turn)
+    assert "It is Tuesday, December 8, 2026, 6:42 PM (America/New_York)." in note
+    assert "Household: Mitchell (adult), Maryann (adult), Lincoln (kid)." in note
+    # A puck in a shared room doesn't know who is talking.
+    assert turn["speaker"] is None and "Speaking: not known" in note
+
+
+def test_one_persons_puck_says_who_is_speaking_and_that_a_kid_is_a_kid(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+    his = SatelliteConfig(name="bedroom", host="192.0.2.11", speaker="lincoln")
+    assert asyncio.run(ask_once(replace(with_puck(config), satellites=(his,)), brain)) == WHOLE_RUN
+
+    turn = brain.turns[0]
+    assert turn["speaker"] == {"key": "lincoln", "name": "Lincoln", "role": "kid"}
+    assert "Speaking: Lincoln, a kid (key: lincoln)." in turn_note(turn)
+
+
+def test_a_hub_that_cannot_say_who_lives_here_does_not_hold_up_the_answer(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    hub.household = None  # an older Hearth: no such route (404)
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+    his = SatelliteConfig(name="bedroom", host="192.0.2.11", speaker="Lincoln")
+    assert asyncio.run(ask_once(replace(with_puck(config), satellites=(his,)), brain)) == WHOLE_RUN
+
+    turn = brain.turns[0]
+    assert turn["household"] is None
+    # The owner's name from the config still goes along, without a role.
+    assert turn["speaker"] == {"name": "Lincoln"} and "Speaking: Lincoln." in turn_note(turn)
+
+
+def test_the_puck_hands_back_the_conversation_for_a_later_question(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    # The firmware keeps the id it was given for five minutes and sends it with the next wake word.
+    puck = FakePuck()
+    brain = FakeBrain(lambda words: reply("Done."))
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("turn on the lights", "now turn them off")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await puck.wait_fetched()
+            await settled(rig.satellite)
+            await puck.wake(conversation_id=puck.data(Event.INTENT_END)["conversation_id"])
+            assert rig.satellite.current.follow_up is False
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END, count=2)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert brain.asked[0][0] == brain.asked[1][0]
+
+
+# ---------------------------------------------------------------------------- the connection
+
+
+def quick_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(satellite_module, "RECONNECT_FIRST_SECONDS", 0.05)
+    monkeypatch.setattr(satellite_module, "RECONNECT_LAST_SECONDS", 0.2)
+
+
+def test_a_puck_that_is_off_at_start_up_is_tried_again_until_it_answers(
+    hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick_retries(monkeypatch)
+    puck = FakePuck()
+    puck.connect_failures = [LinkError("unreachable"), LinkError("unreachable"), LinkError("unreachable")]
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, FakeBrain(), ScriptedStt("are you there")) as rig:
+            assert puck.connects == 4 and rig.satellite.connected
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == WHOLE_RUN
+    assert puck.linked[0].host == "192.0.2.10"
+
+
+def test_a_lost_connection_drops_the_run_silently_and_reconnects(
+    hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick_retries(monkeypatch)
+    puck = FakePuck()
+    brain = FakeBrain(slow_answer)
+
+    async def scenario() -> tuple[int, str]:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("tell me everything", "hello again")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.INTENT_PROGRESS)
+            run = rig.satellite.current
+            before = len(puck.events)
+            await puck.lose_connection()
+            await asyncio.wait_for(puck.connected.wait(), 3)
+            await settled(rig.satellite)
+            assert len(puck.events) == before, "nothing is sent to a puck that is gone"
+            return puck.connects, run.outcome
+
+    connects, outcome = asyncio.run(scenario())
+    assert connects == 2 and outcome == "dropped"
+    assert brain.stopped == [brain.asked[0][0]]
+
+
+def test_the_bridge_serves_the_hub_while_a_puck_is_off_and_stops_cleanly(
+    hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick_retries(monkeypatch)
+    puck = FakePuck()
+    puck.connect_failures = [LinkError("unreachable")] * 500
+    with BridgeThread(with_puck(config), brain=FakeBrain(), stt=FakeStt(), satellite_links=puck.link) as running:
+        turn = hub.add_turn(text="what is two plus two")
+        events = hub.wait_done(turn, 5)
+        assert running.bridge is not None and running.bridge.satellites is not None
+        time.sleep(0.5)
+    assert events[-1] == {"type": "done", "spoken": True, "expects_reply": False}
+    assert puck.connects >= 3, "and it kept trying the puck meanwhile"
+
+
+def test_a_missing_library_is_logged_and_the_hub_is_still_served(
+    hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick_retries(monkeypatch)
+    monkeypatch.setitem(sys.modules, "aioesphomeapi", None)  # `import aioesphomeapi` now fails
+    with pytest.raises(LinkError) as failure:
+        EsphomeLink(SatelliteConfig(name="kitchen", host="192.0.2.10"))
+    assert failure.value.reason == "no_library"
+    # No fake connection handed in: the bridge would use the real client, which can't be imported.
+    with BridgeThread(with_puck(config), brain=FakeBrain(), stt=FakeStt()):
+        turn = hub.add_turn(text="what is two plus two")
+        events = hub.wait_done(turn, 5)
+    assert events[-1]["type"] == "done"
+
+
+def test_the_configured_wake_word_is_chosen_on_the_puck(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    wanted = replace(with_puck(config).satellites[0], wake_word="hey_jarvis")
+
+    async def scenario() -> Any:
+        async with serving(replace(with_puck(config), satellites=(wanted,)), puck, FakeBrain(), ScriptedStt()) as rig:
+            await asyncio.sleep(0.05)
+            return rig.satellite.wake_words
+
+    words = asyncio.run(scenario())
+    assert puck.active_wake_words == ("hey_jarvis",) and words.active == ("hey_jarvis",)
+    assert sorted(words.available) == ["hey_jarvis", "hey_mycroft", "okay_nabu"]
+
+
+def test_a_puck_is_left_listening_for_what_it_was_unless_told(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    async def connect(wake_word: str, puck: FakePuck) -> None:
+        settings = replace(with_puck(config).satellites[0], wake_word=wake_word)
+        async with serving(replace(with_puck(config), satellites=(settings,)), puck, FakeBrain(), ScriptedStt("hello")) as rig:
+            await asyncio.sleep(0.05)
+            # Either way the puck is served.
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    unset, unknown, mute = FakePuck(), FakePuck(), FakePuck()
+    asyncio.run(connect("", unset))
+    assert unset.active_wake_words == ("okay_nabu",)
+    # An id the firmware doesn't have (a custom word before the custom firmware is flashed).
+    asyncio.run(connect("hey_ember", unknown))
+    assert unknown.active_wake_words == ("okay_nabu",) and unknown.names() == WHOLE_RUN
+
+    # A puck that fails to answer the question at all.
+    async def broken(choose: str = "") -> Any:
+        raise LinkError("failed")
+
+    mute.wake_words = broken  # type: ignore[method-assign]
+    asyncio.run(connect("hey_jarvis", mute))
+    assert mute.names() == WHOLE_RUN
+
+
+# ---------------------------------------------------------------------------- no pucks
+
+
+def test_with_no_satellites_the_bridge_is_what_it_was(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    assert config.satellites == ()
+    with BridgeThread(config, brain=FakeBrain(), stt=FakeStt()) as running:
+        turn = hub.add_turn(text="what is two plus two")
+        events = hub.wait_done(turn, 5)
+        bridge = running.bridge
+        assert bridge is not None and bridge.satellites is None
+        assert sorted(task.get_name() for task in bridge._helpers) == ["ember-stt-load", "ember-sweep", "ember-tools", "ember-watchdog"]
+    assert events[-1] == {"type": "done", "spoken": True, "expects_reply": False}
+
+
+def test_with_no_satellites_nothing_of_theirs_is_even_imported() -> None:
+    # In a fresh interpreter: the service, the command line and the config load without the
+    # satellite modules, the ESPHome client or the audio encoder.
+    code = (
+        "import sys\n"
+        "import ember_bridge.service, ember_bridge.__main__, ember_bridge.config\n"
+        "unwanted = [m for m in ('ember_bridge.satellite', 'ember_bridge.satellite_audio', 'aioesphomeapi', 'av') if m in sys.modules]\n"
+        "print(unwanted)\n"
+    )
+    root = Path(__file__).resolve().parents[1]
+    done = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+# ---------------------------------------------------------------------------- tools
+
+
+class ToolUsingBrain(FakeBrain):
+    """A brain that runs one Hearth tool through the registry, as Claude's MCP call would."""
+
+    def __init__(self, registry_of: Any) -> None:
+        super().__init__(lambda words: reply("Added."))
+        self.registry_of = registry_of
+        self.result: Any = None
+
+    async def ask(self, turn: dict[str, Any], words: str, context: Any) -> AsyncIterator[BrainEvent]:
+        session = McpSession("key", "secret", "http://127.0.0.1/mcp/key", turn=context)
+        self.result = await self.registry_of().call(session, "add_shopping_item", {"name": "milk"})
+        yield BrainEvent("tool", tool="mcp__ember__add_shopping_item")
+        async for event in super().ask(turn, words, context):
+            yield event
+
+
+def test_a_tool_called_from_a_puck_turn_reaches_the_hub_without_a_turn_id(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    holder: dict[str, Any] = {}
+    brain = ToolUsingBrain(lambda: holder["registry"])
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("add milk to the list")) as rig:
+            holder["registry"] = rig.registry
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await puck.wait_fetched()
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert hub.tool_calls == [("add_shopping_item", {"name": "milk"}, None)]
+    assert brain.result is not None and not brain.result.is_error
+    assert puck.names() == WHOLE_RUN
+
+
+def test_what_a_tool_call_sends_the_hub_with_and_without_a_turn() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "status": 200, "result": {}})
+
+    async def scenario() -> None:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        hub = HubClient("https://hearth.example", "token", EmberLogger("ember-test", "error"), client=client)
+        await hub.call_tool("t_1", "get_shopping_list", {})
+        await hub.call_tool(None, "get_shopping_list", {}, device="kitchen speaker")
+        await hub.call_tool(None, "get_shopping_list", {})
+        await hub.aclose()
+
+    asyncio.run(scenario())
+    # A turn from the hub sends exactly what it always has.
+    assert bodies[0] == {"turn_id": "t_1", "name": "get_shopping_list", "arguments": {}}
+    assert bodies[1] == {"turn_id": None, "name": "get_shopping_list", "arguments": {}, "device": "kitchen speaker"}
+    assert bodies[2] == {"turn_id": None, "name": "get_shopping_list", "arguments": {}}
+
+
+# ---------------------------------------------------------------------------- the real library
+
+
+def test_the_real_client_still_has_the_calls_this_module_makes() -> None:
+    # No device and no network: only that aioesphomeapi's names and numbers are the ones used.
+    api = pytest.importorskip("aioesphomeapi")
+    for event in Event:
+        assert api.VoiceAssistantEventType(int(event)).name == "VOICE_ASSISTANT_" + event.name
+    subscribe = inspect.signature(api.APIClient.subscribe_voice_assistant).parameters
+    assert {"handle_start", "handle_stop", "handle_audio", "handle_announcement_finished"} <= set(subscribe)
+    connect = inspect.signature(api.APIClient.connect).parameters
+    assert {"on_stop", "login", "log_errors"} <= set(connect)
+    assert hasattr(api.APIClient, "noise_encryption_set_key") and hasattr(api.APIClient, "send_voice_assistant_event")
+    for name in ("APIConnectionError", "InvalidEncryptionKeyAPIError", "RequiresEncryptionAPIError"):
+        assert issubclass(getattr(api.core, name), Exception)
+    # The link builds without connecting (so the client still takes these arguments), and
+    # maps the library's errors to ours. The client wants a running event loop to be made in.
+    async def build() -> EsphomeLink:
+        return EsphomeLink(SatelliteConfig(name="kitchen", host="192.0.2.10", encryption_key="A" * 43 + "="))
+
+    link = asyncio.run(build())
+    assert link._error(api.core.InvalidEncryptionKeyAPIError("x")).reason == "bad_key"
+    assert link._error(api.core.RequiresEncryptionAPIError("x")).reason == "needs_key"
+    assert link._error(api.core.SocketAPIError("x")).reason == "unreachable"
+    assert link._error(ValueError("x")).reason == "failed"

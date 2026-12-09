@@ -62,6 +62,18 @@ class FakeTurn:
     done: threading.Event = field(default_factory=threading.Event)
 
 
+#: The household block a turn carries, and the one the bridge can read for a puck's turn.
+HOUSEHOLD: dict[str, Any] = {
+    "timezone": "America/New_York",
+    "now": "2026-12-08T18:42:10-05:00",
+    "members": [
+        {"key": "mitchell", "name": "Mitchell", "role": "adult"},
+        {"key": "maryann", "name": "Maryann", "role": "adult"},
+        {"key": "lincoln", "name": "Lincoln", "role": "kid"},
+    ],
+}
+
+
 class FakeHub:
     """An in-process hub. `start()` it, queue turns with `add_turn`, read what came back."""
 
@@ -77,6 +89,10 @@ class FakeHub:
         self.next_calls: list[float] = []
         #: When True every route answers 503 (the hub is down).
         self.down = False
+        #: What `GET /api/ember/bridge/household` answers. None: this hub has no such route (404).
+        self.household: dict[str, Any] | None = dict(HOUSEHOLD)
+        #: How many times the household was read.
+        self.household_reads = 0
         self._queue: list[str] = []
         self._condition = threading.Condition()
         self._counter = 0
@@ -132,15 +148,7 @@ class FakeHub:
                 "wake": wake,
                 "device": device,
                 "speaker": speaker,
-                "household": {
-                    "timezone": "America/New_York",
-                    "now": "2026-12-08T18:42:10-05:00",
-                    "members": [
-                        {"key": "mitchell", "name": "Mitchell", "role": "adult"},
-                        {"key": "maryann", "name": "Maryann", "role": "adult"},
-                        {"key": "lincoln", "name": "Lincoln", "role": "kid"},
-                    ],
-                },
+                "household": dict(HOUSEHOLD),
             }
             self.turns[turn_id] = FakeTurn(body=body)
             self._queue.append(turn_id)
@@ -363,6 +371,9 @@ class _Handler(BaseHTTPRequestHandler):
                     self.fake.give_back(turn["turn"]["id"])
         elif url.path == "/api/ember/bridge/tools":
             self._send(200, {"tools": self.fake.tools})
+        elif url.path == "/api/ember/bridge/household" and self.fake.household is not None:
+            self.fake.household_reads += 1
+            self._send(200, {"household": self.fake.household})
         else:
             self._send(404, {"error": "Not Found"})
 

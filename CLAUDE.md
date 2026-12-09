@@ -216,6 +216,21 @@ Run from PowerShell, or from WSL as
   (fakes, ~45 s); `EMBER_E2E=1 ... -m e2e` runs the real CLI, speech model and
   voice worker. `python -m ember_bridge token` makes a new token and prints only
   its digest for `HEARTH_EMBER_BRIDGE_SHA256`; `check` says what isn't ready.
+- **Voice PE pucks (satellites), never run on hardware.** `docs/ember-satellite.md`
+  is the plan, the sources and the arrival-day checklist. The bridge connects
+  OUT to each puck (ESPHome native API, port 6053, `aioesphomeapi`) and is its
+  voice assistant, with no Home Assistant: `ember_bridge/satellite.py` (the
+  link and one run), `satellite_audio.py` (end of speech by loudness, the FLAC
+  stream the puck fetches from `127.0.0.1:8455`, reached from the LAN through a
+  Windows port proxy), `satellite_setup.py` (`python -m ember_bridge adopt
+  <name>` gives a puck its key). Off unless the config lists `satellites`:
+  nothing is imported (a test checks, in a fresh interpreter). Rules from the
+  firmware: stock builds decode only FLAC and MP3; every run must end with
+  `RUN_END`; a reply that stalls for 2 seconds is cut off, so the stream is
+  padded with silence. A puck's turn never reaches the hub: its tool calls
+  carry `turn_id: null`, it reads `GET /api/ember/bridge/household`, and its
+  writes reach the screens through `changed` in the timers poll
+  (`src/lib/ember/changes.ts`). Timers don't ring on a puck yet.
 - The brain is the headless `claude` CLI on the household subscription, started
   with the exact flags in `ember-bridge/ember_bridge/brain.py` (`--tools
   WebSearch,WebFetch`, `--strict-mcp-config`, `--setting-sources ""`,

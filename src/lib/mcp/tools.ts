@@ -89,6 +89,7 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "POST /api/ember/bridge/turns/[id]/events": "The voice assistant's home-server half sending its reply (its own token).",
   "GET /api/ember/bridge/tools": "The voice assistant's own view of these same tools (its own token).",
   "POST /api/ember/bridge/tools": "The voice assistant running one of these same tools (its own token).",
+  "GET /api/ember/bridge/household": "The voice assistant's home-server half asking who lives here and what time it is (its own token).",
   "GET /api/tasks/wins":
     "Her streak and badges are a celebration on her own page; ChatGPT reads Tada! through Tada!'s own connector.",
   "GET /api/office":

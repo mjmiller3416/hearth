@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { useUpstream } from "@/hooks/useUpstream";
 import { chime } from "@/lib/ember/audio";
-import type { EmberTimer, TimersPayload } from "@/lib/ember/types";
+import { EMBER_CHANGED_EVENT, type EmberTimer, type TimersPayload } from "@/lib/ember/types";
 import { useMounted } from "@/lib/prefs";
 import { wakeScreen } from "@/lib/screenSchedule";
 
@@ -57,7 +57,19 @@ function useTimersSource(): TimersValue {
   // How far this screen's clock is from the server's, so a tablet with a wrong
   // clock still rings on time.
   const [skew, setSkew] = useState(0);
-  const onData = useCallback((payload: TimersPayload) => setSkew(Date.parse(payload.now) - Date.now()), []);
+  // The stamps of what Ember changed from a turn no screen was part of (a
+  // Voice PE puck's), as of this screen's last read. Null before the first.
+  const changedSeen = useRef<Record<string, number> | null>(null);
+  const onData = useCallback((payload: TimersPayload) => {
+    setSkew(Date.parse(payload.now) - Date.now());
+    const stamps = payload.changed ?? {};
+    const before = changedSeen.current;
+    // Remembered before the event goes out: the event makes this poll read again too.
+    changedSeen.current = stamps;
+    if (!before) return;
+    const areas = Object.keys(stamps).filter((area) => stamps[area] > (before[area] ?? 0));
+    if (areas.length > 0) window.dispatchEvent(new CustomEvent(EMBER_CHANGED_EVENT, { detail: { areas } }));
+  }, []);
   const state = useUpstream<TimersPayload>(getTimers, { enabled: mounted, intervalMs: REFRESH_MS, onData });
   const timers = useMemo(() => state.data?.timers ?? [], [state.data]);
 

@@ -2,3 +2,7 @@
 faster-whisper>=1.1
 httpx>=0.27
 pytest>=8
+# Only needed for satellites (Voice PE pucks, docs/ember-satellite.md). The bridge imports it
+# only when the config lists a satellite, and runs without it otherwise. Written against
+# 46.34.0. The pucks' audio is encoded with PyAV (`av`), which faster-whisper already installs.
+aioesphomeapi>=46.34

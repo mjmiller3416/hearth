@@ -11,7 +11,7 @@ import json
 import os
 import secrets
 import tempfile
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +24,43 @@ DEFAULT_HUB_URL = "https://hearth-production-e964.up.railway.app"
 DEFAULT_VOICE_URL = "https://headless-server.taile6320f.ts.net:8451"
 #: The file the voice worker's bearer token is read from at runtime (key `token`).
 DEFAULT_VOICE_TOKEN_FILE = "/mnt/d/Dev/character-ai/rp-app/.local/voice-worker.json"
+#: The ESPHome native API's port on a Voice PE puck.
+DEFAULT_SATELLITE_PORT = 6053
+#: Where the bridge serves a puck its speech (the puck fetches it over plain HTTP).
+DEFAULT_SATELLITE_AUDIO_PORT = 8455
+#: The formats a puck can be served: FLAC is what its stock firmware is built to decode.
+SATELLITE_AUDIO_FORMATS = ("flac", "wav")
 
 
 class ConfigError(Exception):
     """The settings file is missing something the bridge can't run without, or isn't valid."""
+
+
+@dataclass(frozen=True)
+class SatelliteConfig:
+    """One Voice PE puck the bridge talks to (docs/ember-satellite.md)."""
+
+    #: A short name for the logs and the command line ("kitchen").
+    name: str
+    #: The puck's address on the home network. An IP address: mDNS names don't cross into WSL.
+    host: str
+    #: The ESPHome native API's port.
+    port: int = DEFAULT_SATELLITE_PORT
+    #: The puck's API encryption key (base64, 32 bytes), set with `python -m ember_bridge adopt`.
+    #: Empty: the puck has no key yet. Kept out of `repr` so it can't land in a log line.
+    encryption_key: str = field(default="", repr=False)
+    #: Where the puck is, in words Claude can use ("kitchen speaker"). Empty: the name.
+    room: str = ""
+    #: Whose puck it is (a household member's first name), when it belongs to one person.
+    speaker: str = ""
+    #: The id of the wake word the puck should listen for, out of the ones built into its
+    #: firmware ("okay_nabu", "hey_jarvis", "hey_mycroft" on the stock one). Empty: leave it
+    #: as the puck has it.
+    wake_word: str = ""
+
+    def label(self) -> str:
+        """What a turn from this puck calls its device."""
+        return self.room or self.name
 
 
 @dataclass(frozen=True)
@@ -65,6 +98,19 @@ class Config:
     #: debug, info, warning or error. Debug writes what was said and answered to the journal.
     log_level: str = "info"
 
+    # --- Voice PE pucks (docs/ember-satellite.md). None configured: nothing below is used ---
+    #: The pucks to serve. Empty: the bridge behaves exactly as it does without this feature.
+    satellites: tuple[SatelliteConfig, ...] = ()
+    #: The address a puck fetches speech from, as the PUCK reaches it: the Windows machine's
+    #: LAN address and the forwarded port, e.g. `http://192.168.1.55:8455`.
+    satellite_audio_url: str = ""
+    #: Where the bridge listens for those fetches inside WSL. 127.0.0.1 is enough: Windows
+    #: relays its own localhost into WSL, and the port forward on Windows targets that.
+    satellite_audio_bind: str = "127.0.0.1"
+    satellite_audio_port: int = DEFAULT_SATELLITE_AUDIO_PORT
+    #: flac (what the stock firmware decodes) or wav (needs firmware built with the WAV decoder).
+    satellite_audio_format: str = "flac"
+
     def claude_path(self) -> str:
         """The CLI's path with `~` expanded."""
         return str(Path(self.claude_command).expanduser())
@@ -98,6 +144,34 @@ def read_raw(path: Path | None = None) -> dict[str, Any]:
     return data
 
 
+def _satellites(value: Any) -> tuple[SatelliteConfig, ...]:
+    """The `satellites` list from the settings file, checked entry by entry."""
+    if not isinstance(value, list):
+        raise ConfigError("`satellites` must be a list.")
+    found: list[SatelliteConfig] = []
+    for index, entry in enumerate(value):
+        where = f"`satellites[{index}]`"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{where} must be an object with `name` and `host`.")
+        texts: dict[str, str] = {}
+        for key in ("name", "host", "encryption_key", "room", "speaker", "wake_word"):
+            item = entry.get(key)
+            if item is None:
+                item = ""
+            if not isinstance(item, str):
+                raise ConfigError(f"{where}: `{key}` must be text.")
+            texts[key] = item.strip()
+        if not texts["name"] or not texts["host"]:
+            raise ConfigError(f"{where} needs a `name` and a `host`.")
+        port = entry.get("port", DEFAULT_SATELLITE_PORT)
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ConfigError(f"{where}: `port` must be a whole number from 1 to 65535.")
+        if any(texts["name"].casefold() == other.name.casefold() for other in found):
+            raise ConfigError(f"{where}: two satellites are called {texts['name']}.")
+        found.append(SatelliteConfig(port=port, **texts))
+    return tuple(found)
+
+
 def load_config(path: Path | None = None) -> Config:
     """Read the settings. Unknown keys are ignored; a key of the wrong type is an error."""
     raw = read_raw(path)
@@ -106,6 +180,9 @@ def load_config(path: Path | None = None) -> Config:
     for key, value in raw.items():
         field = known.get(key)
         if field is None or value is None:
+            continue
+        if key == "satellites":
+            values[key] = _satellites(value)
             continue
         default = field.default
         if isinstance(default, bool):
@@ -120,7 +197,13 @@ def load_config(path: Path | None = None) -> Config:
     config = Config(**values)
     if not config.hub_url.startswith(("http://", "https://")):
         raise ConfigError("`hub_url` must start with http:// or https://.")
-    return Config(**{**values, "hub_url": config.hub_url.rstrip("/")})
+    if config.satellite_audio_url and not config.satellite_audio_url.startswith(("http://", "https://")):
+        raise ConfigError("`satellite_audio_url` must start with http:// or https://.")
+    if config.satellite_audio_format not in SATELLITE_AUDIO_FORMATS:
+        raise ConfigError(f"`satellite_audio_format` must be one of: {', '.join(SATELLITE_AUDIO_FORMATS)}.")
+    if not 0 <= config.satellite_audio_port <= 65535:
+        raise ConfigError("`satellite_audio_port` must be a whole number from 0 to 65535.")
+    return Config(**{**values, "hub_url": config.hub_url.rstrip("/"), "satellite_audio_url": config.satellite_audio_url.rstrip("/")})
 
 
 def write_raw(data: dict[str, Any], path: Path | None = None) -> Path:

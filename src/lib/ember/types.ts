@@ -48,6 +48,12 @@ export interface TimersPayload {
   timers: EmberTimer[];
   /** The server's clock, ISO, so a screen with a wrong clock still counts right. */
   now: string;
+  /**
+   * When Ember last changed each area ("shopping", "calendar", ...) from a turn
+   * no screen was part of (a Voice PE puck's), in ms. A screen refetches the
+   * areas whose stamp moved since its last read.
+   */
+  changed?: Record<string, number>;
 }
 
 /** The window event screens listen for when Ember changed something. */

@@ -103,13 +103,17 @@ _LIGHT_NAMES = frozenset(tool["name"] for tool in LIGHT_TOOLS)
 class TurnContext:
     """What a tool call needs to know about the turn it belongs to."""
 
-    turn_id: str
+    #: The hub's id for the turn. None for a turn that started at a Voice PE puck: the hub
+    #: never saw it, so it has no screen to tell what changed.
+    turn_id: str | None
     #: Set when the person stopped the turn: no tool runs after that.
     cancelled: bool = False
     #: Tool calls made so far this turn.
     calls: int = 0
     #: Names of the tools that reported a refusal or failure this turn (for the log).
     refused: list[str] = field(default_factory=list)
+    #: Where a turn without a hub id came from (the puck's label), for the hub's records.
+    device: str | None = None
 
 
 def hub_tool_to_mcp(tool: dict[str, Any]) -> dict[str, Any]:
@@ -194,7 +198,10 @@ class ToolRegistry:
         if not any(tool["name"] == name for tool in self._hub_tools):
             return ToolResult(f"There is no tool called {name}.", True)
         try:
-            answer = await self.hub.call_tool(turn.turn_id, name, arguments)
+            if turn.turn_id is None:
+                answer = await self.hub.call_tool(None, name, arguments, device=turn.device)
+            else:
+                answer = await self.hub.call_tool(turn.turn_id, name, arguments)
         except HubUnavailable:
             return ToolResult("Hearth couldn't be reached, so this was NOT done. Tell the person it didn't work.", True)
         except HubRefused as exc:

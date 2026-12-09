@@ -87,6 +87,7 @@ class Bridge:
         govee: GoveeClient | None = None,
         brain: Any = None,
         poll_wait: int = DEFAULT_WAIT_SECONDS,
+        satellite_links: Any = None,
     ) -> None:
         self.config = config
         self.log = log
@@ -107,6 +108,10 @@ class Bridge:
         self.turns_taken = 0
         #: True once the bridge has its tools and is asking the hub for turns.
         self.ready = False
+        #: The Voice PE pucks (docs/ember-satellite.md). None unless `satellites` is configured.
+        self.satellites: Any = None
+        #: Makes the connection to a puck; tests hand in a fake. None: the real ESPHome client.
+        self._satellite_links = satellite_links
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -134,6 +139,7 @@ class Bridge:
             "bridge.start", hub=self.config.hub_url, model=self.config.model, voice=self.config.voice,
             stt=self.config.stt_model, lights=self.govee.configured,
         )  # fmt: skip
+        self._start_satellites()
         self.ready = True
         sd_notify("READY=1")
         try:
@@ -160,6 +166,25 @@ class Bridge:
         self.log.info("bridge.stop", turns=self.turns_taken)
 
     # ------------------------------------------------------------------ helpers
+
+    def _start_satellites(self) -> None:
+        """Serve the configured Voice PE pucks, beside the hub's turns.
+
+        With no pucks configured this does nothing at all: the module is not even imported,
+        so nothing it needs (aioesphomeapi) has to be installed. A failure to start is
+        logged and the bridge carries on serving the hub.
+        """
+        if not self.config.satellites:
+            return
+        try:
+            from .satellite import SatelliteManager
+
+            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log)
+            self.satellites = SatelliteManager(parts, link_factory=self._satellite_links)
+        except Exception as exc:
+            self.log.error("satellites.unavailable", why=type(exc).__name__, detail=str(exc)[:200])
+            return
+        self._helpers.append(asyncio.create_task(self.satellites.run(), name="ember-satellites"))
 
     async def _load_stt(self) -> None:
         """Load the speech model in the background so the first recording doesn't wait for it."""

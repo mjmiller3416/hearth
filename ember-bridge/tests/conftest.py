@@ -43,6 +43,8 @@ class FakeBrain:
         self.script = script or (lambda words: reply("Four."))
         self.prepared: list[str] = []
         self.asked: list[tuple[str, str]] = []
+        #: A copy of each turn as it was when Claude was asked.
+        self.turns: list[dict[str, Any]] = []
         self.stopped: list[str] = []
         self.closed = False
         #: Set while a reply is being written.
@@ -55,6 +57,7 @@ class FakeBrain:
 
     async def ask(self, turn: dict[str, Any], words: str, context: Any) -> AsyncIterator[BrainEvent]:
         self.asked.append((str(turn.get("conversation")), words))
+        self.turns.append(dict(turn))
         self.contexts[str(turn["id"])] = context
         self.busy.set()
         try:

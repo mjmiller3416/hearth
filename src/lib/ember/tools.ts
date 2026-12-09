@@ -1,5 +1,6 @@
 import { EMBER_ONLY_TOOLS, TOOLS, type ToolDef } from "@/lib/mcp/tools";
 import { hasSpotifyApp } from "@/lib/spotify/config";
+import { noteChanged } from "./changes";
 import { addHubEvent } from "./hub";
 
 // The Hearth tools Ember may use, and running one for the bridge. SERVER-ONLY.
@@ -60,7 +61,8 @@ export type ToolOutcome =
 /**
  * Run one tool for the bridge. A refusal (4xx/5xx from the action) is an
  * answer for Claude to read, not a failure of this call. When a tool that
- * writes succeeded, the turn's screen is told which areas to refresh.
+ * writes succeeded, the turn's screen is told which areas to refresh; with no
+ * turn (`turnId` null: a Voice PE puck's), every screen is, a little later.
  */
 export async function runTool(name: string, args: unknown, turnId: string | null): Promise<ToolOutcome> {
   const tool = emberTools().find((t) => t.name === name);
@@ -78,9 +80,14 @@ export async function runTool(name: string, args: unknown, turnId: string | null
     // A refusal can still carry detail worth reading (which timers are running).
     return { found: true, ok: false, status: result.status, error: body && Object.keys(body).length > 1 ? JSON.stringify(body) : error };
   }
-  if (!tool.annotations.readOnlyHint && turnId) {
+  if (!tool.annotations.readOnlyHint) {
     const areas = [...new Set(tool.routes.map(areaOf).filter((a): a is string => a !== null))];
-    if (areas.length > 0) addHubEvent(turnId, { type: "changed", areas });
+    if (areas.length > 0) {
+      // A screen's turn hears it on its own stream. A turn the hub never saw
+      // (a puck's) has none, so every screen picks it up with its next timers poll.
+      if (turnId) addHubEvent(turnId, { type: "changed", areas });
+      else noteChanged(areas);
+    }
   }
   return { found: true, ok: true, status: result.status, result: result.body };
 }

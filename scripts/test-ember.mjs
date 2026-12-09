@@ -175,6 +175,8 @@ async function run() {
     check("the device cookie doesn't open the bridge routes", (await asDevice("/api/ember/bridge/tools")).status === 401);
     check("the bridge token doesn't open the screen routes", (await asBridge("/api/ember/status")).status === 401);
     check("status without a device cookie → 401", (await fetch(`${BASE}/api/ember/status`)).status === 401);
+    check("the household read is the bridge's too", (await fetch(`${BASE}/api/ember/bridge/household`)).status === 401 &&
+      (await asDevice("/api/ember/bridge/household")).status === 401);
   }
 
   console.log("Status and the heartbeat");
@@ -301,6 +303,26 @@ async function run() {
     const { events } = await reading;
     const changed = events.filter((e) => e.type === "changed");
     check("the screen is told what changed, once per write", changed.length === 1 && changed[0].areas.join() === "shopping", JSON.stringify(changed));
+  }
+
+  console.log("A turn the hub never saw (a Voice PE puck's)");
+  {
+    const read = await asBridge("/api/ember/bridge/household");
+    const { household } = await read.json();
+    check("the bridge can ask who lives here and what time it is", read.status === 200 && household?.timezone === "America/New_York" &&
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[-+]\d\d:\d\d$/.test(household.now) && household.members?.length >= 4 &&
+      household.members.every((m) => m.key && m.name && ["adult", "kid"].includes(m.role)), JSON.stringify(household));
+    const stamps = async () => (await (await asDevice("/api/ember/timers")).json()).changed ?? {};
+    const before = (await stamps()).shopping ?? 0;
+    const viaPuck = await asBridge("/api/ember/bridge/tools", json({ turn_id: null, device: "kitchen speaker", name: "add_shopping_item", arguments: { name: "uitest-ember-pears" } }));
+    const answer = await viaPuck.json();
+    check("a tool runs with no turn id, and the device's name is harmless", viaPuck.status === 200 && answer.ok === true, JSON.stringify(answer));
+    const after = await stamps();
+    check("every screen learns what it changed with its next timers read", after.shopping > before && Object.keys(after).join() === "shopping", JSON.stringify(after));
+    await tool("get_shopping_list", {}, null);
+    check("a read changes nothing", (await stamps()).shopping === after.shopping);
+    const refused = await tool("complete_task", { task_id: "nope", member_id: "not-a-family-member" }, null);
+    check("nor does a write that was refused", refused.body?.ok === false && Object.keys(await stamps()).join() === "shopping");
   }
 
   console.log("Timers and alarms");
