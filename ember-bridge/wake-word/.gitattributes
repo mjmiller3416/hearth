@@ -1,0 +1,3 @@
+# The model is binary; everything else in this folder is text with LF endings
+# (ember-bridge/.gitattributes sets eol=lf for the whole bridge).
+*.tflite binary

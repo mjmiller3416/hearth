@@ -1,0 +1,96 @@
+# microWakeWord training configuration for "Hey Ember", SECOND STAGE.
+# Continues from the first stage's best checkpoint (06b_train_stage2.sh copies
+# it in). Same model, same data, plus clean close-miked speech as a negative
+# set and in the validation set. Differences from training_parameters.yaml are
+# commented; everything else is identical.
+
+window_step_ms: 10
+train_dir: models/hey_ember_stage2
+
+features:
+  # Sampling weight 4 (first stage: 3) so the wake phrase stays about a tenth
+  # of every batch now that there is one more negative set.
+  - features_dir: features/positive_train
+    sampling_weight: 4.0
+    penalty_weight: 1.0
+    truth: true
+    truncation_strategy: fixed_right_cutoff
+    fixed_right_cutoffs: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    type: mmap
+  - features_dir: features/positive_eval
+    sampling_weight: 0.0
+    penalty_weight: 1.0
+    truth: true
+    truncation_strategy: truncate_start
+    type: mmap
+  - features_dir: features/hardneg_train
+    sampling_weight: 4.0
+    penalty_weight: 0.5
+    truth: false
+    truncation_strategy: fixed_right_cutoff
+    fixed_right_cutoffs: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    type: mmap
+  - features_dir: features/hardneg_eval
+    sampling_weight: 0.0
+    penalty_weight: 0.5
+    truth: false
+    truncation_strategy: truncate_start
+    type: mmap
+  - features_dir: data/negative_datasets/speech
+    sampling_weight: 10.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: random
+    type: mmap
+  - features_dir: data/negative_datasets/dinner_party
+    sampling_weight: 10.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: random
+    type: mmap
+  - features_dir: data/negative_datasets/no_speech
+    sampling_weight: 5.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: random
+    type: mmap
+  # NEW: clean, close-miked read speech (LibriSpeech dev-other, test-other and
+  # 40 h of train-clean-100; 05c_make_clean_speech_negatives.py). The stock
+  # negatives are far-field or not speech, and the first-stage model fired on
+  # clean speech far more often than on the far-field test sets.
+  - features_dir: features/clean_speech
+    sampling_weight: 8.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: random
+    type: mmap
+  # CHANGED: the first stage's 3 h of CHiME-6 plus 1 h of LibriSpeech
+  # dev-clean, so the checkpoint choice sees both kinds of speech
+  # (05d_make_mixed_validation.py).
+  - features_dir: features/ambient_mixed
+    sampling_weight: 0.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: split
+    type: mmap
+
+# 20000 more steps with a decaying rate (first stage: 10000 at 0.001), so
+# 30000 in all: what fits in under two hours on this machine's CPU (the batch
+# loader, not the model, is the slow part).
+training_steps: [5000, 8000, 7000]
+learning_rates: [0.001, 0.0005, 0.00025]
+positive_class_weight: [1]
+negative_class_weight: [20]
+batch_size: 128
+
+time_mask_max_size: [5]
+time_mask_count: [2]
+freq_mask_max_size: [5]
+freq_mask_count: [2]
+
+eval_step_interval: 1000
+clip_duration_ms: 1500
+
+target_minimization: 0.9
+minimization_metric: null
+maximization_metric: average_viable_recall

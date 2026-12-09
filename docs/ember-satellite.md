@@ -306,8 +306,12 @@ unencrypted way is to be removed after 2027.2.0.
 ### 6.4 Custom firmware, for "Hey Ember"
 
 A custom wake word has to be compiled in. That means building the firmware with ESPHome and
-flashing it. The model itself comes from another job (`ember-bridge/wake-word/`), not from
-this plan.
+flashing it. The model is `ember-bridge/wake-word/hey_ember.tflite` with its manifest
+`hey_ember.json`, trained on 2026-12-08 from synthetic voices only. Its README has the
+recipe and the numbers: on voices it never heard it woke on 81 to 89 % of quiet clips and
+61 to 69 % of noisy ones, with 6 false wakes in 20 hours of other speech, and "Hey Amber"
+wakes it about one time in three. It has not been compiled into firmware or tried with a
+real voice, so expect to adjust its cutoff after a few days of use.
 
 The overlay below was validated with `esphome config` (ESPHome 2026.11.2) on 2026-12-08,
 with a stock model standing in for the Hey Ember model. It merged as expected: the name and
@@ -342,7 +346,9 @@ time:
 
 micro_wake_word:
   models:
-    - model: https://example.invalid/hey_ember.json   # unverified: the manifest's real URL, or a local path
+    # A path beside this YAML: copy hey_ember.json and hey_ember.tflite from
+    # ember-bridge/wake-word/ into a "wake-word" folder there. Unverified.
+    - model: wake-word/hey_ember.json
       id: hey_ember
 ```
 

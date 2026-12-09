@@ -231,6 +231,13 @@ Run from PowerShell, or from WSL as
   carry `turn_id: null`, it reads `GET /api/ember/bridge/household`, and its
   writes reach the screens through `changed` in the timers poll
   (`src/lib/ember/changes.ts`). Timers don't ring on a puck yet.
+- **"Hey Ember" for the puck** is `ember-bridge/wake-word/` (`hey_ember.tflite`,
+  its manifest, the training scripts; the README has the recipe, the numbers
+  and the weaknesses). Trained 2026-12-08 on synthetic voices only; never
+  compiled into firmware or tried with a real voice. A puck only gets it from
+  a custom firmware build (`docs/ember-satellite.md` 6.4); stock firmware keeps
+  "Okay Nabu". The training working folder is `~/hearth-wake-training` (37 GB,
+  re-creatable with `wake-word/train/run_all.sh`).
 - The brain is the headless `claude` CLI on the household subscription, started
   with the exact flags in `ember-bridge/ember_bridge/brain.py` (`--tools
   WebSearch,WebFetch`, `--strict-mcp-config`, `--setting-sources ""`,

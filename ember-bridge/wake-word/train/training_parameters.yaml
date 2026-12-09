@@ -1,0 +1,103 @@
+# microWakeWord training configuration for "Hey Ember", FIRST STAGE.
+# Paths are relative to the working folder ($WORK, ~/hearth-wake-training);
+# 06_train.sh runs from there. Based on the config cell of
+# notebooks/basic_training_notebook.ipynb; every difference is commented.
+# The second stage (training_parameters_stage2.yaml) continues from this one.
+
+window_step_ms: 10
+train_dir: models/hey_ember
+
+features:
+  # Wake phrase, training copies. One stored spectrogram per augmented clip
+  # (the last 213 frames); "fixed_right_cutoff" with cutoffs 0..9 picks one of
+  # the ten one-frame-shifted windows the notebook stores as separate copies.
+  # Sampling weight 3 (notebook: 2) because the near-miss set below adds
+  # negatives that the notebook's mix does not have.
+  - features_dir: features/positive_train
+    sampling_weight: 3.0
+    penalty_weight: 1.0
+    truth: true
+    truncation_strategy: fixed_right_cutoff
+    fixed_right_cutoffs: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    type: mmap
+  # Wake phrase, validation and testing splits (never sampled for training).
+  - features_dir: features/positive_eval
+    sampling_weight: 0.0
+    penalty_weight: 1.0
+    truth: true
+    truncation_strategy: truncate_start
+    type: mmap
+  # Near-miss phrases ("hey amber", "remember", "hey, remember", ...). Not in
+  # the notebook. Penalty 0.5 so a near-miss costs half of what ambient speech
+  # does once negative_class_weight is applied: "hey amber" is one vowel away
+  # and a full-weight penalty trades too much recall for it.
+  - features_dir: features/hardneg_train
+    sampling_weight: 4.0
+    penalty_weight: 0.5
+    truth: false
+    truncation_strategy: fixed_right_cutoff
+    fixed_right_cutoffs: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    type: mmap
+  - features_dir: features/hardneg_eval
+    sampling_weight: 0.0
+    penalty_weight: 0.5
+    truth: false
+    truncation_strategy: truncate_start
+    type: mmap
+  # Pre-generated negative features (huggingface.co/datasets/kahrendt/microwakeword),
+  # weights as in the notebook.
+  - features_dir: data/negative_datasets/speech
+    sampling_weight: 10.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: random
+    type: mmap
+  - features_dir: data/negative_datasets/dinner_party
+    sampling_weight: 10.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: random
+    type: mmap
+  - features_dir: data/negative_datasets/no_speech
+    sampling_weight: 5.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: random
+    type: mmap
+  # Ambient audio for the false-accepts-per-hour estimate while training:
+  # 3 h cut from dinner_party_eval's 9.7 h validation set (RAM, see
+  # 05_make_validation_subset.py); testing_ambient is the full DiPCo set.
+  - features_dir: features/ambient_small
+    sampling_weight: 0.0
+    penalty_weight: 1.0
+    truth: false
+    truncation_strategy: split
+    type: mmap
+
+# The notebook's schedule: 10000 steps at 0.001.
+# As run on 2026-12-08 this file said [15000, 8000, 7000] steps at
+# [0.001, 0.0005, 0.00025]; the run was stopped on purpose just before step
+# 11000, when the step-10000 checkpoint was the best one, to add clean speech
+# to the data (the second stage). Every step it took was at 0.001, so this
+# schedule reproduces it.
+training_steps: [10000]
+learning_rates: [0.001]
+positive_class_weight: [1]
+negative_class_weight: [20]
+batch_size: 128
+
+# SpecAugment. The notebook sets these to 0; these are microWakeWord's own
+# defaults in train.py when the keys are left out (mild masking).
+time_mask_max_size: [5]
+time_mask_count: [2]
+freq_mask_max_size: [5]
+freq_mask_count: [2]
+
+eval_step_interval: 1000
+clip_duration_ms: 1500
+
+# Best weights: no minimisation target, maximise recall averaged over
+# 0..2 false accepts per hour on the ambient validation set (the notebook's choice).
+target_minimization: 0.9
+minimization_metric: null
+maximization_metric: average_viable_recall
