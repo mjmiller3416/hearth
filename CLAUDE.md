@@ -162,8 +162,10 @@ Run from PowerShell, or from WSL as
   `ScreenSleep` in `ScreenKeepers.tsx`: a black cover (`z-[100]`),
   `<html data-screen="off">` pauses every animation, and `KioskGuards` lets go
   of the wake lock so the display's own sleep can take over. Fully Kiosk's
-  `fully.turnScreenOff()` is used when it exists. A page cannot cut a panel's
-  power any other way.
+  `fully.turnScreenOff()` is deliberately NOT called (it was until
+  2026-12-08): a panel that is off can't feel the touch that wakes it. Waking
+  still calls `fully.turnScreenOn()`. So on the wall "off" is a black page on
+  a lit panel unless Fully's own sleep settings do more.
 - A touch wakes it for two minutes. Things that happen without a touch call
   `wakeScreen()` (a timer ringing, Ember answering to its name).
 - It never goes dark under a hand. On 2026-12-08 Mitchell switched the schedule
@@ -307,8 +309,8 @@ Run from PowerShell, or from WSL as
   page errors of its own, "No supported keysystem" and one in its
   `_getListeners`), and with the SDK faked by a Playwright route. Spotify
   documents Chrome on Android as supported and says nothing about WebView.
-  The wall IS a WebView (a kiosk app on Android 16, not Chrome; its user agent
-  in Railway's HTTP log, 2026-12-08), so it is the unproven case.
+  The wall IS a WebView: Fully Kiosk Browser (`de.ozerov.fully`, Android 16;
+  seen in the `[screen]` log line, 2026-12-08), so it is the unproven case.
   Fully Kiosk: Advanced Web Settings → "Enable DRM protected content
   (experimental)"; its "Autoplay Audio" only covers static `<audio>` tags.
 - `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,

@@ -104,8 +104,8 @@ export function IdleHome() {
 /** A woken screen goes dark again after this long with nobody touching it. */
 const SCREEN_WAKE_MS = 2 * 60_000;
 
-/** The kiosk browser's own screen switch, when the wall runs Fully Kiosk. */
-type FullyKiosk = { turnScreenOff?: (keepAlive?: boolean) => void; turnScreenOn?: () => void };
+/** The kiosk browser's own screen switch, when the wall runs Fully Kiosk with its JavaScript interface on. */
+type FullyKiosk = { turnScreenOn?: () => void };
 
 /**
  * The screen's off hours (Settings → This screen → Screen off). Inside them the
@@ -121,9 +121,13 @@ type FullyKiosk = { turnScreenOff?: (keepAlive?: boolean) => void; turnScreenOn?
  * the display is switched on while still in its off hours: a lit black screen
  * with nothing on it looks broken.
  *
- * A web page cannot cut a display's power itself. Where the wall's browser can
- * (Fully Kiosk exposes `fully.turnScreenOff()`), this asks it to; everywhere
- * else black plus a released wake lock is as off as a page can make a screen.
+ * A web page cannot cut a display's power itself, and this deliberately does
+ * not ask a kiosk browser to (Fully Kiosk offers `fully.turnScreenOff()`, and
+ * this called it until 2026-12-08): a panel that is switched off cannot feel
+ * the touch that is meant to wake it, and on the wall that left a black screen
+ * nobody could get back. Black plus a released wake lock is as off as a page
+ * makes a screen; the kiosk's own sleep settings can take it further. Waking
+ * still asks the kiosk to turn the panel on, in case something did turn it off.
  */
 export function ScreenSleep() {
   const schedule = parseScreenSchedule(usePref("screenOff"));
@@ -197,7 +201,6 @@ export function ScreenSleep() {
     const fully = (window as Window & { fully?: FullyKiosk }).fully;
     if (asleep) {
       root.dataset.screen = "off";
-      fully?.turnScreenOff?.(true);
     } else {
       delete root.dataset.screen;
       fully?.turnScreenOn?.();
