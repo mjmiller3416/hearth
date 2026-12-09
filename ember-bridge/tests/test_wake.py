@@ -1,4 +1,4 @@
-"""The wake rule (docs/ember.md): only words that START with Ember's name are for Ember."""
+"""The wake rule (docs/ember.md): only words that START with her name are for her."""
 
 from __future__ import annotations
 
@@ -8,23 +8,23 @@ from ember_bridge.wake import WAKE_MISHEARINGS, WAKE_WORD, match_wake, strip_wak
 
 
 def test_the_wake_word_is_one_constant() -> None:
-    assert WAKE_WORD == "Ember"
-    assert set(WAKE_MISHEARINGS) >= {"amber", "member", "timber", "umber"}
+    assert WAKE_WORD == "Penelope"
+    assert set(WAKE_MISHEARINGS) >= {"penelopy", "pennelope", "panelope"}
 
 
 @pytest.mark.parametrize(
     ("heard", "rest"),
     [
-        ("Ember, what's for dinner?", "what's for dinner?"),
-        ("Hey Ember, what's the capital of France?", "what's the capital of France?"),
-        ("Hey, Ember, what's the capital of France?", "what's the capital of France?"),
-        ("hey ember what time is it", "what time is it"),
-        ("Ember set a timer for 10 minutes.", "set a timer for 10 minutes."),
-        ("EMBER! Turn on the lights.", "Turn on the lights."),
-        ("  \"Ember, add milk to the list.\"", 'add milk to the list."'),
-        ("Ember... are you there?", "are you there?"),
-        ("Okay Ember, stop.", "stop."),
-        ("Hi Ember. Good morning.", "Good morning."),
+        ("Penelope, what's for dinner?", "what's for dinner?"),
+        ("Hey Penelope, what's the capital of France?", "what's the capital of France?"),
+        ("Hey, Penelope, what's the capital of France?", "what's the capital of France?"),
+        ("penelope what time is it", "what time is it"),
+        ("Penelope set a timer for 10 minutes.", "set a timer for 10 minutes."),
+        ("PENELOPE! Turn on the lights.", "Turn on the lights."),
+        ("  \"Penelope, add milk to the list.\"", 'add milk to the list."'),
+        ("Penelope... are you there?", "are you there?"),
+        ("Okay Penelope, stop.", "stop."),
+        ("Hello Penelope. Good morning.", "Good morning."),
     ],
 )
 def test_addressed(heard: str, rest: str) -> None:
@@ -45,16 +45,15 @@ def test_every_listed_mishearing_is_accepted(wrong: str) -> None:
     "heard",
     [
         # The name later in the sentence is not an address.
-        "The fire burned down to a single glowing ember by morning.",
         "I think we should leave for the store around 3 before the traffic gets bad.",
-        "Did you ask Ember what's for dinner?",
-        "So, Ember, what's for dinner?",
-        # Longer words that merely begin like the name.
-        "Embers were still glowing in the fireplace.",
-        "Membership is twelve dollars a month.",
-        "Timberland boots are on sale.",
-        "Ember's light is still on.",
-        "Remember to take the bins out.",
+        "Did you ask Penelope what's for dinner?",
+        "So, Penelope, what's for dinner?",
+        # Words that merely sound or begin alike.
+        "Penelope's light is still on.",
+        "Penny, come here please.",
+        "Pen and paper are on the desk.",
+        "Antelope live in herds.",
+        "The envelope is on the counter.",
         # A greeting with no name after it.
         "Hey, what's for dinner?",
         "Okay, timer for ten minutes.",
@@ -69,18 +68,18 @@ def test_not_addressed(heard: str) -> None:
 
 
 def test_only_the_name_leaves_nothing() -> None:
-    for heard in ("Ember", "Hey Ember.", "Ember?", "hey, ember!"):
+    for heard in ("Penelope", "Hey Penelope.", "Penelope?", "hey, penelope!"):
         found = match_wake(heard)
         assert found.addressed and found.rest == ""
 
 
 def test_mishearings_can_be_switched_off() -> None:
-    # A turn the person started by hand: "Amber" is a real name there, not a mishearing.
-    assert not match_wake("Amber is coming over on Friday.", allow_mishearings=False).addressed
-    assert match_wake("Ember, Amber is coming over on Friday.", allow_mishearings=False).rest == "Amber is coming over on Friday."
+    # A turn the person started by hand: only the real name is taken off there.
+    assert not match_wake("Pennelope is a funny spelling.", allow_mishearings=False).addressed
+    assert match_wake("Penelope, Penny is coming over on Friday.", allow_mishearings=False).rest == "Penny is coming over on Friday."
 
 
 def test_strip_wake_takes_only_the_real_name() -> None:
-    assert strip_wake("Hey Ember, what's for dinner?") == "what's for dinner?"
-    assert strip_wake("Amber is coming over on Friday.") == "Amber is coming over on Friday."
+    assert strip_wake("Hey Penelope, what's for dinner?") == "what's for dinner?"
+    assert strip_wake("Penny is coming over on Friday.") == "Penny is coming over on Friday."
     assert strip_wake("what   is two\nplus two") == "what is two plus two"

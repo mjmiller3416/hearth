@@ -202,7 +202,10 @@ Run from PowerShell, or from WSL as
   tools (`emberTools()`), run through `POST /api/ember/bridge/tools`, so the
   same allowlists hold. A tool that writes tells the screen which areas changed
   (`changed` event → `hearth:changed` on `window` → `useUpstream` refetches).
-- The wake word is the one constant `WAKE_WORD` in `src/lib/ember/types.ts`.
+- Her name is **Penelope** (Ember until 2026-12-09, Maryann's choice); the
+  code keeps the ember names. The name is `WAKE_WORD` in
+  `src/lib/ember/types.ts` and again in `ember-bridge/ember_bridge/wake.py`
+  (with the speech model's mishearings of it); change both together.
   Spotting it is the bridge's job (it transcribes what a listening screen sends
   and answers `ignored` unless it starts with the name); a turn made that way
   shows nothing on screen until `heard` arrives.

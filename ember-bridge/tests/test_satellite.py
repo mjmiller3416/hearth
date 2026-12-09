@@ -110,7 +110,7 @@ async def settled(satellite: Any, timeout: float = 5.0) -> None:
 def test_a_question_is_heard_answered_and_played(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     puck = FakePuck()
     brain = FakeBrain(lambda words: reply("It is ", "four o'clock."))
-    stt = ScriptedStt("Ember, what time is it")
+    stt = ScriptedStt("Penelope, what time is it")
 
     async def scenario() -> SimpleNamespace:
         async with serving(with_puck(config), puck, brain, stt) as rig:

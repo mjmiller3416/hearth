@@ -5,6 +5,7 @@ import { Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
 import { PhotoSettings } from "@/components/photos/PhotoSettings";
 import { EmberSettings } from "./EmberSettings";
+import { WAKE_WORD } from "@/lib/ember/types";
 import { MusicSettings } from "./MusicSettings";
 import { WeatherSettings } from "@/components/weather/WeatherSettings";
 import { ColorSettings, type ColorEntry } from "./ColorSettings";
@@ -37,7 +38,7 @@ export function SettingsView({ entries }: { entries: ColorEntry[] }) {
           <PhotoSettings />
         </Tile>
 
-        <Tile tone="paper" title="Ember" icon={Mic}>
+        <Tile tone="paper" title={WAKE_WORD} icon={Mic}>
           <EmberSettings />
         </Tile>
 

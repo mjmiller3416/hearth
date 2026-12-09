@@ -94,9 +94,9 @@ def test_a_wake_turn_that_is_not_for_ember_is_ignored_and_nothing_else_happens(h
 def test_a_wake_turn_for_ember_has_her_name_taken_off(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     brain = FakeBrain(lambda words: reply("The capital of France is Paris."))
     with BridgeThread(config, brain=brain, stt=FakeStt()):
-        turn = hub.add_turn(audio_b64=recording("Hey, Ember, what's the capital of France?"), wake=True)
+        turn = hub.add_turn(audio_b64=recording("Hey, Penelope, what's the capital of France?"), wake=True)
         events = hub.wait_done(turn)
-        misheard = hub.add_turn(audio_b64=recording("Amber set a timer for ten minutes"), wake=True)
+        misheard = hub.add_turn(audio_b64=recording("Pennelope set a timer for ten minutes"), wake=True)
         hub.wait_done(misheard)
 
     assert events[0] == {"type": "heard", "text": "what's the capital of France?"}
@@ -108,7 +108,7 @@ def test_a_wake_turn_for_ember_has_her_name_taken_off(hub: FakeHub, voice: FakeV
 def test_only_her_name_gets_a_yes_and_listens_again(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     brain = FakeBrain()
     with BridgeThread(config, brain=brain, stt=FakeStt()):
-        turn = hub.add_turn(audio_b64=recording("Hey Ember."), wake=True)
+        turn = hub.add_turn(audio_b64=recording("Hey Penelope."), wake=True)
         events = hub.wait_done(turn)
 
     assert hub.said(turn) == BARE_WAKE_REPLY
@@ -261,6 +261,6 @@ def test_the_voice_is_not_warmed_for_a_wake_recording_when_that_is_switched_off(
         ignored = hub.add_turn(audio_b64=recording("Pass the salt please."), wake=True)
         hub.wait_done(ignored)
         assert voice.warms == 0
-        addressed = hub.add_turn(audio_b64=recording("Ember, what is two plus two?"), wake=True)
+        addressed = hub.add_turn(audio_b64=recording("Penelope, what is two plus two?"), wake=True)
         hub.wait_done(addressed)
         assert voice.warms == 1

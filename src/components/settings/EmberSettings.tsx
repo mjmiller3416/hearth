@@ -44,10 +44,10 @@ export function EmberSettings() {
 
       <div className="flex flex-col gap-2 border-t border-line pt-5">
         <div className="flex items-center justify-between gap-4">
-          <span className="text-body text-fg">Listen for &ldquo;Hey {WAKE_WORD}&rdquo; on this screen</span>
+          <span className="text-body text-fg">Listen for &ldquo;{WAKE_WORD}&rdquo; on this screen</span>
           <Toggle
             on={wake}
-            label={`Listen for Hey ${WAKE_WORD} on this screen`}
+            label={`Listen for ${WAKE_WORD} on this screen`}
             disabled={!canListen}
             onChange={(on) => {
               setPref("emberWake", on ? "on" : null);

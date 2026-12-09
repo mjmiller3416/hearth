@@ -2,7 +2,7 @@
 // the hub. The contract with the bridge is docs/ember.md.
 
 /** The name people say. One constant: the bridge has its own copy (WAKE_WORD). */
-export const WAKE_WORD = "Ember";
+export const WAKE_WORD = "Penelope";
 
 /** Everything a turn's stream can carry to a screen. */
 export type EmberEvent =

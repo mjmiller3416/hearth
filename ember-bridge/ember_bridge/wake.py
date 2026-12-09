@@ -1,8 +1,9 @@
-"""The wake rule: was this said to Ember, and what is left once her name is taken off.
+"""The wake rule: was this said to the assistant, and what is left once her name is taken off.
 
-docs/ember.md: a `wake: true` turn is for Ember only when the words START with "Ember" or
-"Hey Ember", allowing for how speech to text mishears the name. The name anywhere later in
-the sentence ("down to a single glowing ember") does not count.
+docs/ember.md: a `wake: true` turn is for her only when the words START with her name
+("Penelope", or "Hey Penelope"), allowing for how speech to text mishears it. The name later
+in the sentence ("ask Penelope") does not count. She was called Ember until 2026-12-09; the
+code still says ember.
 """
 
 from __future__ import annotations
@@ -11,21 +12,31 @@ import re
 from dataclasses import dataclass
 
 #: The name people say. Hearth has its own copy (`WAKE_WORD` in src/lib/ember/types.ts).
-WAKE_WORD = "Ember"
+WAKE_WORD = "Penelope"
 
 #: What speech to text writes when it mishears the name. Accepted only on a turn where the
 #: screen was listening for its name (`wake: true`), and only at the very start.
-WAKE_MISHEARINGS: tuple[str, ...] = ("amber", "member", "timber", "umber")
+WAKE_MISHEARINGS: tuple[str, ...] = (
+    "penelopy",
+    "penellope",
+    "pennelope",
+    "penolope",
+    "penalope",
+    "panelope",
+    "pinelope",
+    "penelop",
+    "penelopie",
+)
 
-#: The word that may come before the name ("Hey Ember"), with its own mishearings.
-WAKE_GREETINGS: tuple[str, ...] = ("hey", "hay", "hi", "ok", "okay")
+#: The word that may come before the name ("Hey Penelope"), with its own mishearings.
+WAKE_GREETINGS: tuple[str, ...] = ("hey", "hay", "hi", "hello", "ok", "okay")
 
 
 @dataclass(frozen=True)
 class WakeMatch:
     """The outcome of looking for the name at the start of a transcript."""
 
-    #: True when the words address Ember.
+    #: True when the words address her.
     addressed: bool
     #: The words with the name (and a "hey" before it) taken off. The whole transcript,
     #: tidied, when it isn't addressed.
@@ -39,9 +50,9 @@ def _pattern(names: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile(
         # Leading quotes, dashes or dots a transcript sometimes opens with.
         r"^[\s\"'“”‘’.,…\-–—]*"
-        # "Hey" and whatever follows it ("Hey, Ember").
+        # "Hey" and whatever follows it ("Hey, Penelope").
         rf"(?:(?:{greeting})\b[\s,.!…\-–—]*)?"
-        # The name as a whole word: not "embers", not "membership", not "Ember's".
+        # The name as a whole word, and not "Penelope's".
         rf"(?:{name})\b(?!['’]\w)"
         # The comma, stop or dash after it.
         r"[\s,.:;!?…\-–—]*",
@@ -59,11 +70,10 @@ def tidy(text: str) -> str:
 
 
 def match_wake(transcript: str, *, allow_mishearings: bool = True) -> WakeMatch:
-    """Look for Ember's name at the start of `transcript`.
+    """Look for her name at the start of `transcript`.
 
     `allow_mishearings` is for `wake: true` turns. On a turn the person started themselves
-    (a tap, a follow-up) pass False: only the real name is taken off, so "Amber is coming
-    over" keeps its first word.
+    (a tap, a follow-up) pass False: only the real name is taken off.
     """
     text = tidy(transcript)
     found = (_LOOSE if allow_mishearings else _EXACT).match(text)
@@ -73,5 +83,5 @@ def match_wake(transcript: str, *, allow_mishearings: bool = True) -> WakeMatch:
 
 
 def strip_wake(transcript: str) -> str:
-    """A transcript with a leading "Ember" / "Hey Ember" removed (real name only)."""
+    """A transcript with a leading "Penelope" / "Hey Penelope" removed (real name only)."""
     return match_wake(transcript, allow_mishearings=False).rest

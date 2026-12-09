@@ -185,7 +185,7 @@ def test_a_typed_turn_is_answered_in_text_and_speech(real: Real) -> None:
 
 
 def test_a_spoken_turn_with_the_wake_word_is_heard_and_answered(real: Real) -> None:
-    recording = record(real.config, "Hey Ember, what's the capital of France?")
+    recording = record(real.config, "Hey Penelope, what's the capital of France?")
     turn_id, events = real.turn("spoken, wake word", audio_b64=recording, wake=True, conversation="c_e2e_wake")
     heard = events[0]
     assert heard["type"] == "heard"

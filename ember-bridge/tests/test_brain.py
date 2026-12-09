@@ -130,7 +130,7 @@ def test_anything_outside_the_closed_set_is_named() -> None:
 
 def test_the_system_prompt_says_what_a_spoken_family_assistant_needs() -> None:
     prompt = SYSTEM_PROMPT
-    assert prompt.startswith("You are Ember")
+    assert prompt.startswith("You are Penelope")
     for needed in ("read aloud", "No markdown", "one or two short sentences", "kid is speaking", "ask one short question", "Never say you did something a tool refused"):
         assert needed in prompt, needed
     assert "—" not in prompt
@@ -152,7 +152,7 @@ def test_each_message_carries_the_time_the_speaker_and_the_household() -> None:
 def test_earlier_exchanges_are_handed_to_a_replacement_process() -> None:
     message = build_message(TURN, "make it 20 minutes", [("set a timer for 10 minutes", "Okay, ten minutes.")])
     assert "Earlier in this conversation" in message
-    assert "Person: set a timer for 10 minutes" in message and "Ember: Okay, ten minutes." in message
+    assert "Person: set a timer for 10 minutes" in message and "Penelope: Okay, ten minutes." in message
     assert message.endswith("\nmake it 20 minutes")
 
 

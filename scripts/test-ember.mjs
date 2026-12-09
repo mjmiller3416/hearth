@@ -182,7 +182,7 @@ async function run() {
   console.log("Status and the heartbeat");
   {
     const before = await (await asDevice("/api/ember/status")).json();
-    check("set up, but nobody home yet", before.configured === true && before.online === false && before.wake_word === "Ember");
+    check("set up, but nobody home yet", before.configured === true && before.online === false && before.wake_word === "Penelope");
     const refused = await typed("hello");
     check("a turn with no bridge is refused with a sentence", refused.status === 503 && typeof refused.body?.error === "string");
     check("an empty poll answers 204", (await asBridge("/api/ember/bridge/next?wait=1")).status === 204);

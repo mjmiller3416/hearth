@@ -1,6 +1,8 @@
 # Ember: Hearth's voice assistant
 
-"Hey Ember" is the household's replacement for Alexa. You talk to a screen (the
+She is called **Penelope** (renamed from Ember on 2026-12-09 at the family's
+request; the code, routes and this contract still say "ember"). "Penelope" is
+the household's replacement for Alexa. You talk to a screen (the
 wall, or a phone), Ember answers out loud and does the thing: the calendar,
 chores, dinner, the shopping list, school, the weather, timers, the lights, a
 question from the web.
@@ -67,9 +69,10 @@ in the last 90 seconds).
 - `kind` is `audio` (then `audio_b64` is set) or `text` (then `text` is set:
   someone typed, or a test).
 - `wake: true` means the screen was only listening for its name. The bridge
-  must transcribe, and unless the words address Ember (they start with "Ember"
-  or "Hey Ember", allowing for mishearings: "amber", "member", "timber",
-  "umber", "hey ember") it posts `ignored` and stops. The wake word is stripped
+  must transcribe, and unless the words address her (they start with
+  "Penelope", optionally after "hey"/"hello"/"okay", allowing for the
+  mishearings in `WAKE_MISHEARINGS` in `ember_bridge/wake.py`) it posts
+  `ignored` and stops. The wake word is stripped
   before the rest goes to Claude.
 - `speaker` is who the screen is set to ("who's looking"), or null for the
   family view. It is attribution, not authentication.
@@ -129,7 +132,7 @@ next timers read (below), about 20 seconds at most.
 
 ## Screen API (device cookie)
 
-- `GET /api/ember/status` → `{ "configured", "online", "wake_word": "Ember" }`.
+- `GET /api/ember/status` → `{ "configured", "online", "wake_word": "Penelope" }`.
 - `POST /api/ember/turns` → `{ "id", "conversation" }`. Either `audio/wav`
   bytes with `?wake=0|1&speaker=<key>&device=<class>&conversation=<id>`, or
   JSON `{ "text", "speaker", "device", "conversation" }`.
