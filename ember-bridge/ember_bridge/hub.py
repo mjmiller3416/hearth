@@ -1,0 +1,131 @@
+"""The hub's bridge API (docs/ember.md), as the bridge calls it.
+
+Four calls, all with the bridge's bearer token: wait for a turn, post a turn's events, list
+Hearth's tools, run one. Nothing here retries: the callers know what a failure means for them.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+from .log import EmberLogger
+
+#: How long the hub may hold a "next turn" request open (the contract allows 1 to 50 seconds).
+DEFAULT_WAIT_SECONDS = 25
+
+
+class HubUnavailable(Exception):
+    """The hub couldn't be reached, or answered with a server error. Worth trying again."""
+
+
+class HubRefused(Exception):
+    """The hub answered and said no (a bad token, Ember switched off, a bad request)."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(f"{status}: {message}")
+        self.status = status
+        self.message = message
+
+
+def _error_text(response: httpx.Response) -> str:
+    """The hub's own words for a refusal, when it sent any."""
+    try:
+        body = response.json()
+    except ValueError:
+        return response.text[:200].strip() or response.reason_phrase
+    if isinstance(body, dict) and isinstance(body.get("error"), str):
+        return body["error"][:200]
+    return response.reason_phrase
+
+
+class HubClient:
+    """Calls to `/api/ember/bridge/*` on Hearth."""
+
+    def __init__(self, base_url: str, token: str, log: EmberLogger, client: httpx.AsyncClient | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.log = log
+        self._headers = {"Authorization": f"Bearer {token}"}
+        self._client = client or httpx.AsyncClient(
+            timeout=httpx.Timeout(15.0, connect=5.0),
+            limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=60.0),
+        )
+
+    async def aclose(self) -> None:
+        """Close the connections."""
+        await self._client.aclose()
+
+    async def _request(self, method: str, path: str, *, timeout: float | None = None, **kwargs: Any) -> httpx.Response:
+        """One call. Raises HubUnavailable for anything worth retrying; returns every other answer."""
+        options: dict[str, Any] = dict(kwargs)
+        if timeout is not None:
+            options["timeout"] = httpx.Timeout(timeout, connect=5.0)
+        try:
+            response = await self._client.request(method, self.base_url + path, headers=self._headers, **options)
+        except httpx.HTTPError as exc:
+            raise HubUnavailable(type(exc).__name__) from exc
+        if response.status_code >= 500 or response.status_code == 429:
+            raise HubUnavailable(f"HTTP {response.status_code}")
+        return response
+
+    async def next_turn(self, wait: int = DEFAULT_WAIT_SECONDS) -> dict[str, Any] | None:
+        """Long-poll for the next turn. None when none came in time."""
+        response = await self._request("GET", f"/api/ember/bridge/next?wait={int(wait)}", timeout=wait + 15.0)
+        if response.status_code == 204:
+            return None
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            turn = response.json().get("turn")
+        except ValueError as exc:
+            raise HubUnavailable("the hub's answer wasn't JSON") from exc
+        if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
+            raise HubUnavailable("the hub's answer held no turn")
+        return turn
+
+    async def post_events(self, turn_id: str, events: list[dict[str, Any]]) -> bool:
+        """Post a turn's events, in order. Returns True when the turn is cancelled.
+
+        `cancelled: true` and 404 (the hub no longer knows the turn) both mean stop. An empty
+        list is how the bridge asks "has the person stopped it?" while it has nothing to say.
+        """
+        response = await self._request("POST", f"/api/ember/bridge/turns/{turn_id}/events", json={"events": events})
+        if response.status_code == 404:
+            return True
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            return response.json().get("cancelled") is True
+        except ValueError:
+            return False
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        """Every Hearth tool Ember may use: `name`, `title`, `description`, `input_schema`, `read_only`."""
+        response = await self._request("GET", "/api/ember/bridge/tools")
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            tools = response.json().get("tools")
+        except ValueError as exc:
+            raise HubUnavailable("the hub's tool list wasn't JSON") from exc
+        return [t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)] if isinstance(tools, list) else []
+
+    async def call_tool(self, turn_id: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Run one Hearth tool for a turn. Returns the hub's `{ok, status, result | error}`.
+
+        A refusal (`ok: false`) is an answer for Claude to read, so it is returned, not raised.
+        An unknown tool (404) comes back in the same shape.
+        """
+        response = await self._request(
+            "POST", "/api/ember/bridge/tools", json={"turn_id": turn_id, "name": name, "arguments": arguments}, timeout=45.0
+        )
+        if response.status_code == 404:
+            return {"ok": False, "status": 404, "error": _error_text(response) or f"There is no tool called {name}."}
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise HubUnavailable("the hub's tool answer wasn't JSON") from exc
+        return body if isinstance(body, dict) else {"ok": False, "status": 502, "error": "Hearth's answer made no sense."}

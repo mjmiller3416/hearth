@@ -204,6 +204,24 @@ Run from PowerShell, or from WSL as
 - Ember must never get the account's claude.ai connectors, an API key, the
   allowance or the photos. Its tool set is closed: Hearth's tools, the lights,
   web search.
+- The bridge is `ember-bridge/` (Python, runs in WSL on headless-server; its
+  README has install, config and service). Not part of the Next app or the
+  Docker image (`.dockerignore`), and every file in it is LF (its own
+  `.gitattributes`). Venv `~/.local/share/hearth-ember/venv` (made with `uv`;
+  WSL's python has no venv module), config `~/.config/hearth-ember/config.json`
+  (the bridge token, model, voice, `govee_api_key`), unit `hearth-ember.service`
+  (systemd user). Tests:
+  `cd ember-bridge && ~/.local/share/hearth-ember/venv/bin/python -m pytest`
+  (fakes, ~45 s); `EMBER_E2E=1 ... -m e2e` runs the real CLI, speech model and
+  voice worker. `python -m ember_bridge token` makes a new token and prints only
+  its digest for `HEARTH_EMBER_BRIDGE_SHA256`; `check` says what isn't ready.
+- The brain is the headless `claude` CLI on the household subscription, started
+  with the exact flags in `ember-bridge/ember_bridge/brain.py` (`--tools
+  WebSearch,WebFetch`, `--strict-mcp-config`, `--setting-sources ""`,
+  `--restricted`, `dontAsk`, deny rules keeping the page reader off this
+  machine, the home network and the tailnet). The bridge checks the CLI's own
+  tool list every turn and kills a process that has anything else. Change those
+  flags only with that test (`tests/test_e2e_real.py`) passing.
 
 ## Design system (src/app/globals.css)
 

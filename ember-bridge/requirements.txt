@@ -1,0 +1,4 @@
+# Ember's bridge. Install into a venv outside the repo (see README.md).
+faster-whisper>=1.1
+httpx>=0.27
+pytest>=8

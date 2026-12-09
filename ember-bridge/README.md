@@ -1,0 +1,248 @@
+# Ember bridge
+
+Ember is the family's voice assistant in Hearth. This folder is the half that runs at home,
+on headless-server. Hearth (on Railway) can't reach the home server, so the bridge calls
+out: it asks Hearth for the next thing someone said, works out the answer, and posts the
+answer back in pieces as they are ready.
+
+For each turn the bridge:
+
+1. turns the recording into words (faster-whisper, on the CPU);
+2. for a screen that is listening for the wake word, checks the words are for Ember and
+   takes her name off the front, or tells Hearth to ignore the recording;
+3. asks Claude (the Claude Code CLI on the household subscription, with a closed set of
+   tools);
+4. speaks the answer sentence by sentence (the Qwen3-TTS voice worker, voice "Narrator")
+   and sends the sound back with the text.
+
+The contract with Hearth is `docs/ember.md` in the repo root. Nothing here is part of the
+Next.js app or its Docker image.
+
+## What it needs
+
+- WSL on headless-server, with the Claude Code CLI signed in at `~/.local/bin/claude`. There
+  is no Anthropic API key, and the bridge never passes one on.
+- The voice worker (`character-ai/rp-app/worker/qwen_server.py`). From WSL it is reached at
+  `https://headless-server.taile6320f.ts.net:8451`. Its token is read from
+  `/mnt/d/Dev/character-ai/rp-app/.local/voice-worker.json` each time it is needed and is
+  never copied or logged. If the worker is down, answers still arrive as text.
+- `uv` at `~/.local/bin/uv` to make the Python environment. WSL's own `python3` has no
+  `venv` module installed, so plain `python3 -m venv` fails here.
+
+## Install
+
+The Python environment lives outside the repo:
+
+```bash
+~/.local/bin/uv venv --python 3.12 --seed ~/.local/share/hearth-ember/venv
+~/.local/bin/uv pip install --python ~/.local/share/hearth-ember/venv/bin/python \
+    -r /mnt/d/Dev/hearth/ember-bridge/requirements.txt
+```
+
+Make the bridge's token. This writes a new random token into
+`~/.config/hearth-ember/config.json` (creating the file if needed, readable only by you)
+and prints only the token's SHA-256 digest:
+
+```bash
+cd /mnt/d/Dev/hearth/ember-bridge
+~/.local/share/hearth-ember/venv/bin/python -m ember_bridge token
+```
+
+Put the printed digest in Hearth's `HEARTH_EMBER_BRIDGE_SHA256` on Railway. The variable
+takes a comma list, so to change tokens later: run `token` again, add the new digest beside
+the old one, restart the bridge, then remove the old digest. Running `token` replaces the
+token in the file at once, so the bridge can't reach Hearth until the new digest is there.
+
+Check that every piece is ready (prints no secrets):
+
+```bash
+~/.local/share/hearth-ember/venv/bin/python -m ember_bridge check
+```
+
+Install and start the service:
+
+```bash
+install -m 644 /mnt/d/Dev/hearth/ember-bridge/hearth-ember.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now hearth-ember.service
+```
+
+The user manager already starts at boot on this machine (lingering is on), so the bridge
+comes back after a restart of WSL.
+
+## Start, stop, logs
+
+```bash
+systemctl --user status hearth-ember.service
+systemctl --user restart hearth-ember.service     # after a config change or a code update
+systemctl --user stop hearth-ember.service
+systemctl --user disable --now hearth-ember.service
+journalctl --user -u hearth-ember.service -f
+journalctl --user -u hearth-ember.service --since "1 hour ago"
+```
+
+To run it in a terminal instead: `~/.local/share/hearth-ember/venv/bin/python -m ember_bridge run`
+from this folder.
+
+A log line is the level, an event name and `key=value` fields. Each turn ends with one
+`turn.end` line that holds its timings in seconds (`t_transcript`, `t_first_text`,
+`t_first_audio`, `t_total`). Sound, tokens and keys are never logged. What people said and
+what Ember answered are logged only when `"log_level": "debug"` is set; at the normal level
+a line holds only the number of characters.
+
+## Config
+
+`~/.config/hearth-ember/config.json`. `config.example.json` in this folder shows the usual
+keys. Every key is optional except `bridge_token`. Restart the service after a change.
+
+| Key | Default | What it is |
+| --- | --- | --- |
+| `hub_url` | `https://hearth-production-e964.up.railway.app` | Where Hearth is. |
+| `bridge_token` | none | Written by `python -m ember_bridge token`. Never type one by hand. |
+| `model` | `haiku` | The Claude model (`haiku`, `sonnet`, `opus` or a full model name). |
+| `voice` | `Narrator` | The voice worker's voice. The worker's `/voices` lists them. Always sent with every request. |
+| `stt_model` | `small.en` | The speech model. `base.en` is about 0.4 seconds quicker and a little less accurate. |
+| `govee_api_key` | none | The key for the lights. See Lights. |
+| `effort` | unset | Passed to Claude as `--effort` (`low`, `medium`, `high`, `xhigh`, `max`) when set. Higher is slower. |
+| `voice_url` | `https://headless-server.taile6320f.ts.net:8451` | Where the voice worker is. |
+| `voice_token_file` | `/mnt/d/Dev/character-ai/rp-app/.local/voice-worker.json` | The file holding the worker's token (key `token`). |
+| `claude_command` | `~/.local/bin/claude` | The Claude Code CLI. |
+| `stt_threads` | `8` | CPU threads for speech to text. More was slower on this machine. |
+| `warm_on_wake` | `true` | Ask the voice worker to load its model as soon as any recording arrives from a listening screen, even one that turns out not to be for Ember. Keeps the first spoken answer quick, at the cost of keeping about 8 GB of GPU memory in use while people are talking near a listening screen. Set `false` to load it only once Ember has been addressed. |
+| `log_level` | `info` | `debug` also logs the words. |
+
+## Tests
+
+```bash
+cd /mnt/d/Dev/hearth/ember-bridge
+source ~/.local/share/hearth-ember/venv/bin/activate
+python3 -m pytest
+```
+
+About a minute. These use a fake hub (`tests/fake_hub.py`), a fake voice worker and a fake
+`claude`, and touch nothing real. They cover the wake word, cutting a reply into sentences,
+batching and ordering of events, stopping a turn, the requests sent to Govee, the config
+file and the `token` command, the tool endpoint Claude talks to, and the whole loop.
+
+The real run uses the real `claude`, the real speech model and the real voice worker, with
+only the hub faked. It uses a little of the subscription and takes about 30 seconds:
+
+```bash
+EMBER_E2E=1 python3 -m pytest -m e2e
+```
+
+It prints how long each step took, and it proves the tool lock-down (see below).
+
+`python3 tests/fake_hub.py` starts a fake hub you can type questions into. Point a config at
+the address it prints (`HEARTH_EMBER_CONFIG=/some/file.json` picks another config file) to
+try the bridge by hand without Hearth.
+
+## How fast it is
+
+Measured on headless-server on 2026-12-08 with the real `claude` (haiku), the speech model
+and the voice worker, the hub faked on the same machine. Seconds from the bridge receiving
+the turn, voice model already loaded:
+
+| Turn | Words known | First text | First sound |
+| --- | --- | --- | --- |
+| Typed, new conversation | at once | 0.78 to 0.93 | 1.28 to 1.70 |
+| Typed, same conversation | at once | 0.50 to 0.88 | 1.00 to 1.20 |
+| Spoken, with the wake word | 0.64 to 0.72 | 1.17 to 1.26 | 1.65 to 1.72 |
+| Spoken, not for Ember | 0.60 to 0.69 (ignored) | | |
+
+Claude's first words take the longest (about half a second once a process is running),
+then speech to text (about 0.65 seconds), then the voice's first sound (about 0.45 seconds
+after a sentence is complete). In the house, add the trip to Railway and back for each
+piece.
+
+Three things keep it quick: a Claude process is started the moment a turn arrives, while
+the recording is still being transcribed, and is then kept for the conversation; the voice
+worker is asked to get ready at the same moment; and the first sentence is sent to the
+voice as soon as it is complete, while Claude is still writing the rest.
+
+The voice worker unloads its model after 30 idle minutes. The next answer then has to wait
+for it to load. If a sentence's sound has not started within 6 seconds, the bridge stops
+trying for that turn: the text still arrives and the turn ends with `spoken: false`, so the
+screen can read it out itself. The worker keeps loading, so the following answer is spoken.
+
+## What Claude can and can't do
+
+Each conversation gets its own `claude` process, started with a closed set of tools:
+
+- Hearth's own tools, exactly as Hearth lists them, run by Hearth with the turn's id;
+- five tools for the lights;
+- Claude Code's built-in web search and web page reader.
+
+Nothing else: no shell, no file tools, no subagents, no skills, no user or project
+settings, no CLAUDE.md or memory, no hooks, and none of the account's claude.ai connectors.
+The process runs in an empty folder and keeps no transcript on disk. The page reader is
+also kept away from this machine, the home network and the tailnet.
+
+`ember_bridge/brain.py` holds the command line with a comment on every flag. Three checks
+stand behind it:
+
+- On every turn the bridge reads the CLI's own list of the process's tools. If it ever
+  holds something outside the closed set, the process is killed and nothing it wrote is
+  passed on (`claude.not_locked_down` in the log).
+- `tests/test_brain.py` checks the command line and the environment.
+- The real run (`EMBER_E2E=1`) asks the model to name every tool it has, compares the CLI's
+  own list with the expected one, asks it to read a file and run a shell command, and has
+  the page reader try addresses at home.
+
+The bridge serves its tools to Claude over HTTP on `127.0.0.1` (the MCP protocol), on a
+port picked at start, with a separate address and password for each Claude process. HTTP
+was chosen over a child process on stdio because the tools need the running bridge (the
+turn's id, the connection to Hearth, the lights' cache), and because nothing secret then
+has to be handed to another program.
+
+A conversation is kept for 10 minutes after its last turn, then dropped. At most four
+Claude processes are kept (about 150 MB each); a conversation that loses its process gets a
+new one that is told the last few exchanges.
+
+## Lights (Govee)
+
+With no `govee_api_key`, every light tool answers that the lights aren't set up and how to
+get a key. To set them up:
+
+1. In the Govee Home app: Profile, then Settings, then Apply for API Key. The key comes by
+   email. Asking for a new key cancels the old one.
+2. Put it in the config as `govee_api_key` and restart the service.
+
+Ember can then list the lights with their state, turn them on or off, and set brightness,
+a color (by name or red, green, blue) or a color temperature, for one light, several, or
+all of them. Govee's API has no rooms or groups, so a room word such as "kitchen" picks
+every light with that word in its name: name the lights in the Govee app accordingly.
+
+The bridge keeps the list of lights for 10 minutes and stays under Govee's limits by
+waiting when it has to. The facts it relies on (the address, the header, the limits) are
+at the top of `ember_bridge/govee.py` with the pages they came from. The requests are
+tested against a fake; they have not been tried against Govee itself, because there is no
+key yet.
+
+## Troubleshooting
+
+| What you see | What it means |
+| --- | --- |
+| `config.no_token`, and the service stays stopped | Run the `token` command, set the digest on Railway, start the service. |
+| `hub.refused status=401` | Hearth doesn't know this token: the digest on Railway doesn't match the config. |
+| `hub.refused status=404` | Ember is switched off in Hearth (`HEARTH_EMBER_BRIDGE_SHA256` is unset). |
+| `hub.down`, later `hub.back` | Hearth couldn't be reached. The bridge retries, waiting 1 second and doubling up to 30. |
+| Answers arrive as text only | `voice.unreachable` or `voice.gave_up` in the log: the voice worker is down, loading, or the token file can't be read. `python -m ember_bridge check` says which. |
+| The microphone is missing on every screen | The bridge isn't running or can't reach Hearth: screens show it only while the bridge has asked for a turn in the last 90 seconds. |
+| `claude.start_failed`, or every answer is "Sorry, I can't think right now" | Run `~/.local/bin/claude` once in a terminal: it may need signing in again, or the subscription's limit is used up. |
+| Ember answers when nobody asked, or misses her name | The names accepted are in `ember_bridge/wake.py` (`WAKE_WORD` and `WAKE_MISHEARINGS`). |
+
+## Files
+
+| File | What it holds |
+| --- | --- |
+| `ember_bridge/service.py` | The loop: ask for turns, back off when Hearth is down, run up to three turns at once. |
+| `ember_bridge/turn.py` | One turn from start to finish. |
+| `ember_bridge/hub.py`, `events.py` | Calls to Hearth; batching events and noticing a stop. |
+| `ember_bridge/stt.py`, `wake.py` | Speech to text; the wake word. |
+| `ember_bridge/brain.py`, `prompt.py` | Running `claude`; what it is told. |
+| `ember_bridge/mcp_server.py`, `tools.py`, `govee.py` | The tools Claude is offered. |
+| `ember_bridge/tts.py`, `sentences.py` | The voice; cutting a reply into sentences. |
+| `ember_bridge/config.py`, `log.py`, `__main__.py` | Settings, logging, the command line. |
+| `hearth-ember.service` | The systemd user unit. |
+| `tests/` | The fakes and the tests. |

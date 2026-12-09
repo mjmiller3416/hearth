@@ -1,0 +1,229 @@
+"""One turn, start to finish: hear, think, speak, and report each piece to the hub.
+
+The order of events for a turn (docs/ember.md): `heard` once the words are known (or
+`ignored` and nothing else), then `thinking`, `say` and `audio` as they come, then exactly
+one of `done` or `error`. When the hub says the person stopped it, everything stops at once
+and nothing more is sent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import time
+from contextlib import aclosing
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from .brain import Brain
+from .config import Config
+from .events import EventSender
+from .hub import HubClient
+from .log import EmberLogger
+from .sentences import SentenceSplitter, asks_question, speakable
+from .stt import SttError
+from .tools import ToolRegistry, TurnContext, thinking_label
+from .tts import Speaker, VoiceClient
+from .wake import match_wake, strip_wake
+
+#: Said when someone says only Ember's name.
+BARE_WAKE_REPLY = "Yes?"
+
+#: Sentences fit to show and to say when a turn can't be finished.
+SORRY_HEARING = "Sorry, I couldn't make that out. Try again."
+SORRY_THINKING = "Sorry, I can't think right now. Try again in a minute."
+SORRY_LOST = "Sorry, I lost my train of thought. Try that again."
+SORRY_BROKEN = "Sorry, something went wrong on my side."
+
+
+class Hearing(Protocol):
+    """Speech to text, as a turn uses it."""
+
+    async def transcribe(self, data: bytes) -> str: ...
+
+
+@dataclass
+class Parts:
+    """The bridge's long-lived pieces, shared by every turn."""
+
+    config: Config
+    hub: HubClient
+    stt: Hearing
+    brain: Brain
+    voice: VoiceClient
+    registry: ToolRegistry
+    log: EmberLogger
+
+
+class TurnRunner:
+    """Runs one turn from the hub."""
+
+    def __init__(self, parts: Parts, turn: dict[str, Any]) -> None:
+        self.parts = parts
+        self.turn = turn
+        self.turn_id = str(turn["id"])
+        self.conversation = str(turn.get("conversation") or self.turn_id)
+        self.log = parts.log.child(turn=self.turn_id)
+        self.context = TurnContext(turn_id=self.turn_id)
+        self.sender = EventSender(parts.hub, self.turn_id, self.log, on_cancel=self._stop)
+        self.speaker: Speaker | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._started = time.monotonic()
+        #: Seconds from the turn's arrival to each milestone (for the log and the timing test).
+        self.marks: dict[str, float] = {}
+        #: True when the next text starts a new stretch (the first, or the first after a tool call).
+        self._new_stretch = True
+
+    def _mark(self, name: str) -> None:
+        self.marks.setdefault(name, round(time.monotonic() - self._started, 3))
+
+    def _stop(self) -> None:
+        """The person stopped the turn (or the hub is gone): end all work now."""
+        self.context.cancelled = True
+        self.parts.brain.stop(self.conversation)
+        if self.speaker is not None:
+            self.speaker.cancel()
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+
+    async def run(self) -> None:
+        """Run the turn. Never raises for an ordinary failure: the hub is told instead."""
+        self._task = asyncio.current_task()
+        turn = self.turn
+        self.log.info(
+            "turn.start", kind=turn.get("kind"), wake=bool(turn.get("wake")), device=turn.get("device"),
+            conversation=self.conversation,
+        )  # fmt: skip
+        self.sender.start()
+        try:
+            await self._run()
+        except asyncio.CancelledError:
+            if not self.sender.stopped:
+                # The bridge itself is stopping: tell the screen rather than leave it waiting.
+                self.sender.emit({"type": "error", "message": SORRY_LOST})
+        except Exception as exc:  # a bug must not leave the screen hanging for 90 seconds
+            self.log.error("turn.crashed", why=type(exc).__name__, detail=str(exc)[:200])
+            self.sender.emit({"type": "error", "message": SORRY_BROKEN})
+        finally:
+            if self.speaker is not None:
+                self.speaker.cancel()
+            try:
+                await asyncio.shield(self.sender.close())
+            except asyncio.CancelledError:
+                pass
+            self.log.info(
+                "turn.end", cancelled=self.sender.cancelled, undelivered=self.sender.failed, events=self.sender.sent,
+                tools=self.context.calls, **{f"t_{name}": seconds for name, seconds in self.marks.items()},
+                t_total=round(time.monotonic() - self._started, 3),
+            )  # fmt: skip
+
+    async def _run(self) -> None:
+        parts, turn = self.parts, self.turn
+        emit = self.sender.emit
+        wake = turn.get("wake") is True
+        audio_turn = turn.get("kind") == "audio"
+
+        # The voice loads (if it had unloaded) and a Claude process starts while the words are
+        # still being worked out.
+        warm: asyncio.Task[dict[str, Any] | None] | None = None
+        if not (audio_turn and wake) or parts.config.warm_on_wake:
+            warm = asyncio.create_task(parts.voice.warm(), name="ember-warm")
+        parts.brain.prepare(self.conversation)
+
+        # ---- the words ----
+        if audio_turn:
+            try:
+                recording = base64.b64decode(turn.get("audio_b64") or "", validate=False)
+            except (binascii.Error, ValueError):
+                recording = b""
+            try:
+                transcript = await parts.stt.transcribe(recording) if recording else ""
+            except SttError as exc:
+                self.log.warning("stt.failed", why=str(exc))
+                emit({"type": "ignored"} if wake else {"type": "error", "message": SORRY_HEARING})
+                return
+            self._mark("transcript")
+        else:
+            transcript = str(turn.get("text") or "")
+
+        if wake:
+            found = match_wake(transcript, allow_mishearings=True)
+            if not found.addressed:
+                self.log.info("turn.ignored", chars=len(transcript))
+                self.log.debug("turn.ignored_words", text=transcript)
+                emit({"type": "ignored"})
+                return
+            words = found.rest
+        else:
+            words = strip_wake(transcript)
+        self.log.info("turn.heard", chars=len(words))
+        self.log.debug("turn.heard_words", text=words)
+        emit({"type": "heard", "text": words})
+        self._mark("heard")
+        if warm is None:
+            warm = asyncio.create_task(parts.voice.warm(), name="ember-warm")
+
+        self.speaker = Speaker(parts.voice, emit, self.log, ready=warm, on_first_audio=lambda: self._mark("first_audio"))
+        self.speaker.start()
+
+        if not words:
+            if not wake:
+                # A tap, or a follow-up window, with nothing said: end quietly.
+                emit({"type": "done", "spoken": False, "expects_reply": False})
+                return
+            # Just "Ember?": answer, and listen for what comes next.
+            emit({"type": "say", "text": BARE_WAKE_REPLY})
+            self._mark("first_text")
+            self.speaker.say(BARE_WAKE_REPLY)
+            spoken = await self.speaker.finish()
+            emit({"type": "done", "spoken": spoken, "expects_reply": True})
+            return
+
+        # ---- the answer ----
+        splitter = SentenceSplitter()
+        reply: list[str] = []
+        titles = parts.registry.titles()
+        outcome_ok, outcome_error = False, "none"
+
+        def speak(pieces: list[str]) -> None:
+            for piece in pieces:
+                text = speakable(piece)
+                if text:
+                    assert self.speaker is not None
+                    self.speaker.say(text)
+
+        async with aclosing(parts.brain.ask(turn, words, self.context)) as events:
+            async for event in events:
+                if event.kind == "text":
+                    text = event.text
+                    if reply and not reply[-1].endswith((" ", "\n")) and self._new_stretch and not text.startswith((" ", "\n")):
+                        text = " " + text  # words after a tool call don't run into the words before it
+                    self._new_stretch = False
+                    self._mark("first_text")
+                    reply.append(text)
+                    emit({"type": "say", "text": text})
+                    speak(splitter.feed(text))
+                elif event.kind == "break":
+                    speak(splitter.flush())
+                    self._new_stretch = True
+                elif event.kind == "tool":
+                    emit({"type": "thinking", "label": thinking_label(event.tool, titles)})
+                elif event.kind == "done":
+                    outcome_ok, outcome_error = event.ok, event.error
+        speak(splitter.flush())
+        said = "".join(reply).strip()
+        self.log.debug("turn.reply_words", text=said)
+
+        if not outcome_ok:
+            self.log.warning("brain.failed", why=outcome_error, chars=len(said))
+            self.speaker.cancel()
+            emit({"type": "error", "message": SORRY_LOST if said else SORRY_THINKING})
+            return
+        if not said:
+            self.speaker.cancel()
+            emit({"type": "error", "message": SORRY_THINKING})
+            return
+        spoken = await self.speaker.finish()
+        self.log.info("turn.reply", chars=len(said), spoken=spoken, refused_tools=len(self.context.refused))
+        emit({"type": "done", "spoken": spoken, "expects_reply": asks_question(said)})

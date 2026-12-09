@@ -1,0 +1,261 @@
+"""The bridge itself: ask the hub for turns, forever, and run each one.
+
+Railway can't reach the home server, so the bridge calls out. Each `GET .../next` waits up to
+25 seconds for a turn and is also the bridge's heartbeat: screens show the microphone only
+while one arrived in the last 90 seconds. When the hub is down the bridge backs off (1 second
+doubling to 30) and keeps trying.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import random
+import signal
+import socket
+from typing import Any
+
+from .brain import Brain
+from .config import Config
+from .govee import GoveeClient
+from .hub import DEFAULT_WAIT_SECONDS, HubClient, HubRefused, HubUnavailable
+from .log import EmberLogger
+from .mcp_server import McpServer
+from .stt import Transcriber
+from .tools import ToolRegistry
+from .tts import VoiceClient
+from .turn import Hearing, Parts, TurnRunner
+
+#: Turns worked on at once (the wall and a phone talking at the same moment).
+MAX_TURNS_AT_ONCE = 3
+#: Hearth's tool list is fetched again this often (and sooner while it has never loaded).
+TOOLS_REFRESH_SECONDS = 300.0
+TOOLS_RETRY_SECONDS = 20.0
+#: Idle conversations are looked for this often.
+SWEEP_SECONDS = 30.0
+#: Waits between tries while the hub can't be reached: doubling from the first to the last.
+BACKOFF_FIRST_SECONDS = 1.0
+BACKOFF_LAST_SECONDS = 30.0
+#: The wait after the hub refuses the token, or says Ember is off there: nothing will change quickly.
+REFUSED_WAIT_SECONDS = 60.0
+
+
+class Backoff:
+    """Waits that double from `first` to `last`, with a little jitter so retries don't line up."""
+
+    def __init__(self, first: float = BACKOFF_FIRST_SECONDS, last: float = BACKOFF_LAST_SECONDS) -> None:
+        self.first = first
+        self.last = last
+        self._next = first
+
+    def reset(self) -> None:
+        """The hub answered: start from the short wait again."""
+        self._next = self.first
+
+    def next(self) -> float:
+        """The next wait, in seconds."""
+        wait = self._next
+        self._next = min(self.last, self._next * 2)
+        return wait * random.uniform(0.85, 1.15)
+
+
+def sd_notify(message: str) -> None:
+    """Tell systemd something (READY=1, WATCHDOG=1). A no-op outside systemd."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.sendto(message.encode("ascii"), address)
+    except OSError:
+        pass
+
+
+class Bridge:
+    """Everything wired together. The pieces can be handed in (tests do), or are built from the config."""
+
+    def __init__(
+        self,
+        config: Config,
+        log: EmberLogger,
+        *,
+        hub: HubClient | None = None,
+        stt: Hearing | None = None,
+        voice: VoiceClient | None = None,
+        govee: GoveeClient | None = None,
+        brain: Any = None,
+        poll_wait: int = DEFAULT_WAIT_SECONDS,
+    ) -> None:
+        self.config = config
+        self.log = log
+        self.poll_wait = poll_wait
+        self.hub = hub or HubClient(config.hub_url, config.bridge_token, log)
+        self.stt = stt or Transcriber(config.stt_model, log, threads=config.stt_threads)
+        self.voice = voice or VoiceClient(config.voice_url, config.voice_token_file, config.voice, log)
+        self.govee = govee or GoveeClient(config.govee_api_key, log)
+        self.registry = ToolRegistry(self.hub, self.govee, log)
+        self.mcp = McpServer(self.registry.call, log)
+        self.brain = brain or Brain(config, self.mcp, self.registry, log)
+        self.backoff = Backoff()
+        self._slots = asyncio.Semaphore(MAX_TURNS_AT_ONCE)
+        self._turns: set[asyncio.Task[None]] = set()
+        self._helpers: list[asyncio.Task[None]] = []
+        self._stopping = asyncio.Event()
+        #: Turns taken from the hub since the bridge started.
+        self.turns_taken = 0
+        #: True once the bridge has its tools and is asking the hub for turns.
+        self.ready = False
+
+    # ------------------------------------------------------------------ lifecycle
+
+    async def run(self) -> None:
+        """Serve turns until `stop()` (or SIGTERM / SIGINT)."""
+        loop = asyncio.get_running_loop()
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(signum, self.stop)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass  # not the main thread (tests): stop() is called directly
+        self.mcp.start(loop)
+        # Hearth's tools first, so the first turn's Claude process starts with the whole list.
+        try:
+            await asyncio.wait_for(self.registry.refresh(), 10.0)
+        except asyncio.TimeoutError:
+            self.log.warning("tools.refresh_failed", why="timeout")
+        self._helpers = [
+            asyncio.create_task(self._keep_tools_fresh(), name="ember-tools"),
+            asyncio.create_task(self._sweep(), name="ember-sweep"),
+            asyncio.create_task(self._watchdog(), name="ember-watchdog"),
+            asyncio.create_task(self._load_stt(), name="ember-stt-load"),
+        ]
+        self.log.info(
+            "bridge.start", hub=self.config.hub_url, model=self.config.model, voice=self.config.voice,
+            stt=self.config.stt_model, lights=self.govee.configured,
+        )  # fmt: skip
+        self.ready = True
+        sd_notify("READY=1")
+        try:
+            await self._poll()
+        finally:
+            sd_notify("STOPPING=1")
+            await self._shutdown()
+
+    def stop(self) -> None:
+        """Ask the bridge to stop (safe to call from a signal handler)."""
+        self._stopping.set()
+
+    async def _shutdown(self) -> None:
+        for task in self._helpers:
+            task.cancel()
+        for task in list(self._turns):
+            task.cancel()
+        await asyncio.gather(*self._helpers, *self._turns, return_exceptions=True)
+        self.brain.close()
+        self.mcp.stop()
+        await self.voice.aclose()
+        await self.govee.aclose()
+        await self.hub.aclose()
+        self.log.info("bridge.stop", turns=self.turns_taken)
+
+    # ------------------------------------------------------------------ helpers
+
+    async def _load_stt(self) -> None:
+        """Load the speech model in the background so the first recording doesn't wait for it."""
+        load = getattr(self.stt, "load", None)
+        if load is None:
+            return
+        try:
+            await asyncio.to_thread(load)
+        except Exception as exc:  # no model, no disk, no network for the first download
+            self.log.error("stt.load_failed", why=type(exc).__name__, detail=str(exc)[:200])
+
+    async def _keep_tools_fresh(self) -> None:
+        """Fetch Hearth's tool list again every few minutes (sooner while it has never loaded)."""
+        while True:
+            await asyncio.sleep(TOOLS_REFRESH_SECONDS if self.registry.loaded else TOOLS_RETRY_SECONDS)
+            await self.registry.refresh()
+
+    async def _sweep(self) -> None:
+        """Drop conversations nobody has used for ten minutes."""
+        while True:
+            await asyncio.sleep(SWEEP_SECONDS)
+            self.brain.sweep()
+
+    async def _watchdog(self) -> None:
+        """Tell systemd the event loop is alive (the unit sets WatchdogSec)."""
+        while True:
+            sd_notify("WATCHDOG=1")
+            await asyncio.sleep(20.0)
+
+    # ------------------------------------------------------------------ the loop
+
+    async def _wait_or_stop(self, seconds: float) -> None:
+        """Sleep, but wake at once when the bridge is asked to stop."""
+        try:
+            await asyncio.wait_for(self._stopping.wait(), seconds)
+        except asyncio.TimeoutError:
+            pass
+
+    async def _next_turn(self) -> dict[str, Any] | None:
+        """One long poll, given up at once when the bridge is asked to stop."""
+        poll = asyncio.create_task(self.hub.next_turn(self.poll_wait))
+        stop = asyncio.create_task(self._stopping.wait())
+        try:
+            await asyncio.wait({poll, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if poll.done():
+                return poll.result()
+            return None
+        finally:
+            for task in (poll, stop):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(poll, stop, return_exceptions=True)
+
+    async def _poll(self) -> None:
+        """Ask for turns until stopped. A turn is only asked for when there is room to run it."""
+        down = False
+        while not self._stopping.is_set():
+            await self._slots.acquire()
+            handed_over = False
+            try:
+                try:
+                    turn = await self._next_turn()
+                except HubRefused as exc:
+                    # 401: the token isn't one Hearth knows. 404: Ember is switched off there.
+                    self.log.error("hub.refused", status=exc.status, hint="check bridge_token and HEARTH_EMBER_BRIDGE_SHA256")
+                    await self._wait_or_stop(REFUSED_WAIT_SECONDS)
+                    continue
+                except HubUnavailable as exc:
+                    wait = self.backoff.next()
+                    if not down:
+                        self.log.warning("hub.down", why=str(exc))
+                    down = True
+                    self.log.debug("hub.retry", seconds=round(wait, 1))
+                    await self._wait_or_stop(wait)
+                    continue
+                if down:
+                    self.log.info("hub.back")
+                    down = False
+                self.backoff.reset()
+                if turn is None:
+                    continue
+                self.turns_taken += 1
+                task = asyncio.create_task(self._run_turn(turn), name=f"ember-turn-{turn.get('id')}")
+                self._turns.add(task)
+                handed_over = True
+            finally:
+                if not handed_over:
+                    self._slots.release()
+
+    async def _run_turn(self, turn: dict[str, Any]) -> None:
+        """Run one turn and give its slot back."""
+        try:
+            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log)
+            await TurnRunner(parts, turn).run()
+        finally:
+            self._slots.release()
+            task = asyncio.current_task()
+            if task is not None:
+                self._turns.discard(task)

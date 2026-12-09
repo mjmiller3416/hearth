@@ -456,9 +456,13 @@ home server is never opened to the internet. The contract between them is
   it hears is sent through Hearth to the home server, which checks for "Ember".
   Nothing is kept, and what wasn't for Ember goes no further and shows nothing.
   With it off, Ember only listens after a tap on the microphone.
-- **Turn it on:** set `HEARTH_EMBER_BRIDGE_SHA256` on Railway to the SHA-256 of
-  the bridge's key. Until then no screen shows a microphone. With the variable
-  set and the bridge not running, the microphone is greyed and says Ember is out.
+- **Turn it on:** install the bridge on the home server
+  ([`ember-bridge/README.md`](ember-bridge/README.md)); its `token` command
+  prints a digest. Set `HEARTH_EMBER_BRIDGE_SHA256` on Railway to that. Until
+  then no screen shows a microphone. With the variable set and the bridge not
+  running, the microphone is greyed and says Ember is out.
+- **The lights** need a Govee API key in the bridge's config (`govee_api_key`).
+  Without one Ember says the lights aren't set up.
 - **Turn it off:** remove the variable. The bridge's routes then answer 404 and
   the microphone leaves every screen; timers keep working.
 - A phone or laptop can also type to Ember in the panel; the wall cannot (it has

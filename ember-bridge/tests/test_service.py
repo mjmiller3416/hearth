@@ -1,0 +1,124 @@
+"""The long poll, backing off when the hub is down, and Hearth's tools passing through."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+
+import pytest
+
+import ember_bridge.service as service_module
+from ember_bridge.config import Config
+from ember_bridge.mcp_server import McpSession
+from ember_bridge.service import Backoff
+from ember_bridge.tools import MAX_TOOL_CALLS_PER_TURN, TurnContext, thinking_label
+from conftest import BridgeThread, FakeBrain, FakeStt
+from fake_hub import FakeHub
+from fake_voice import FakeVoice
+
+
+def test_backoff_doubles_to_its_ceiling_and_resets() -> None:
+    backoff = Backoff(first=1.0, last=30.0)
+    waits = [backoff.next() for _ in range(8)]
+    for wait, nominal in zip(waits, [1, 2, 4, 8, 16, 30, 30, 30]):
+        assert nominal * 0.85 <= wait <= nominal * 1.15
+    backoff.reset()
+    assert backoff.next() <= 1.15
+
+
+def test_the_bridge_keeps_asking_which_is_its_heartbeat(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with BridgeThread(config, brain=FakeBrain(), stt=FakeStt()):
+        time.sleep(2.6)  # the test bridge waits 1 s per poll
+    assert 2 <= len(hub.next_calls) <= 5
+
+
+def test_when_the_hub_is_down_the_bridge_backs_off_and_picks_up_again(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    hub.down = True
+    quick = lambda bridge: setattr(bridge, "backoff", Backoff(first=0.1, last=0.8))  # noqa: E731
+    with BridgeThread(config, before=quick, brain=FakeBrain(), stt=FakeStt()):
+        time.sleep(2.5)
+        attempts = len(hub.next_calls)
+        # 0.1 + 0.2 + 0.4 + 0.8 + 0.8 ...: a handful of tries, not a tight loop.
+        assert 3 <= attempts <= 9, f"{attempts} tries in 2.5 s"
+        gaps = [b - a for a, b in zip(hub.next_calls, hub.next_calls[1:])]
+        assert gaps[-1] > gaps[0]  # the waits grew
+
+        hub.down = False
+        turn = hub.add_turn(text="are you back")
+        events = hub.wait_done(turn, 5)
+    assert events[-1]["type"] == "done"
+
+
+def test_a_refused_token_is_waited_out_not_hammered(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    monkeypatch.setattr(service_module, "REFUSED_WAIT_SECONDS", 0.5)
+    with BridgeThread(replace(config, bridge_token="not-the-token"), brain=FakeBrain(), stt=FakeStt()):
+        time.sleep(1.3)
+    assert 2 <= len(hub.next_calls) <= 4
+
+
+def test_no_more_turns_are_taken_than_can_be_run_at_once(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    from conftest import reply
+
+    brain = FakeBrain(lambda words: [0.6, *reply("Done.")])
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        turns = [hub.add_turn(text=f"question {n}") for n in range(service_module.MAX_TURNS_AT_ONCE + 2)]
+        time.sleep(0.3)
+        claimed = sum(1 for t in turns if hub.turns[t].state != "queued")
+        assert claimed == service_module.MAX_TURNS_AT_ONCE
+        for turn in turns:
+            hub.wait_done(turn, 10)
+
+
+def test_hearths_tools_are_offered_as_they_are_and_run_through_the_hub(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with BridgeThread(config, brain=FakeBrain(), stt=FakeStt()) as running:
+        bridge = running.bridge
+        assert bridge is not None and running.loop is not None
+        offered = {tool["name"]: tool for tool in bridge.registry.descriptors()}
+        # Hearth's two (from the fake hub), then the five light tools.
+        assert list(offered) == ["get_shopping_list", "add_shopping_item", "lights_list", "lights_power", "lights_brightness", "lights_color", "lights_color_temperature"]
+        assert offered["add_shopping_item"]["inputSchema"] == hub.tools[1]["input_schema"]
+        assert offered["add_shopping_item"]["description"] == hub.tools[1]["description"]
+        assert offered["get_shopping_list"]["annotations"] == {"readOnlyHint": True}
+
+        def call(name: str, arguments: dict[str, Any], context: TurnContext) -> Any:
+            session = McpSession(key="k", secret="s", url="http://x", turn=context)
+            return asyncio.run_coroutine_threadsafe(bridge.registry.call(session, name, arguments), running.loop).result(10)
+
+        context = TurnContext(turn_id="t_abc")
+        listed = call("get_shopping_list", {}, context)
+        assert not listed.is_error and json.loads(listed.text) == {"items": [{"name": "milk"}, {"name": "eggs"}]}
+        assert hub.tool_calls == [("get_shopping_list", {}, "t_abc")]  # the turn's id went with it
+
+        # A refusal is an answer for Claude to read, marked as one, and says it was not done.
+        hub.tool_handler = lambda name, arguments, turn_id: {"ok": False, "status": 409, "error": "The list is locked."}
+        refused = call("add_shopping_item", {"name": "bananas"}, context)
+        assert refused.is_error and "The list is locked." in refused.text and "NOT done" in refused.text
+        assert context.refused == ["add_shopping_item"]
+
+        # A tool the hub doesn't offer is never sent to it.
+        unknown = call("get_allowance", {}, context)
+        assert unknown.is_error and len(hub.tool_calls) == 2
+
+        # After a stop, and after too many calls, nothing runs.
+        stopped = TurnContext(turn_id="t_stop", cancelled=True)
+        assert call("get_shopping_list", {}, stopped).is_error
+        busy = TurnContext(turn_id="t_busy", calls=MAX_TOOL_CALLS_PER_TURN)
+        assert call("get_shopping_list", {}, busy).is_error
+        assert len(hub.tool_calls) == 2
+
+        # The lights with no key: a plain answer, and Govee is never called.
+        lights = call("lights_power", {"lights": ["all"], "on": True}, TurnContext(turn_id="t_l"))
+        assert lights.is_error and "aren't set up" in lights.text
+
+
+def test_thinking_labels() -> None:
+    titles = {"list_events": "Checking the calendar", "bare_tool": ""}
+    assert thinking_label("mcp__ember__list_events", titles) == "Checking the calendar"
+    assert thinking_label("mcp__ember__bare_tool", titles) == "Bare tool"
+    assert thinking_label("WebSearch", titles) == "Searching the web"
+    assert thinking_label("WebFetch", titles) == "Reading a web page"
+    assert len(thinking_label("mcp__ember__" + "x" * 200, {})) <= 80

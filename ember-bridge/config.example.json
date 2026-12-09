@@ -1,0 +1,8 @@
+{
+  "hub_url": "https://hearth-production-e964.up.railway.app",
+  "bridge_token": "",
+  "model": "haiku",
+  "voice": "Narrator",
+  "stt_model": "small.en",
+  "govee_api_key": ""
+}

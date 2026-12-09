@@ -1,0 +1,244 @@
+"""The tools Claude is offered through the bridge's MCP server, and running them.
+
+Two families (docs/ember.md, "Tools Claude gets"):
+
+* Hearth's own, fetched from the hub (`GET /api/ember/bridge/tools`) and run there
+  (`POST`, with the turn's id). The hub's answer, refusals included, is handed to Claude as is.
+* The lights (Govee), run in the bridge.
+
+The web tools are Claude Code's own built-ins and never pass through here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from .govee import GoveeClient, GoveeError
+from .hub import HubClient, HubRefused, HubUnavailable
+from .log import EmberLogger
+from .mcp_server import McpSession, ToolResult
+
+#: A turn may make this many tool calls before the rest are refused (a runaway loop guard).
+MAX_TOOL_CALLS_PER_TURN = 12
+
+_LIGHTS_PARAM = {
+    "description": 'Which lights: a list of names from lights_list, or ["all"]. A room word such as '
+    '"kitchen" picks every light with that word in its name.',
+    "type": "array",
+    "items": {"type": "string"},
+    "minItems": 1,
+}
+
+
+def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+#: The light tools, in MCP's shape. Offered whether or not a Govee key is set: without one each
+#: answers that the lights aren't set up and how to get a key.
+LIGHT_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "lights_list",
+        "title": "List the lights",
+        "description": "The home's Govee lights: each one's name, whether it is on, its brightness and color, "
+        "and what it can do. Govee gives no rooms, only names. Call this first when unsure what a light is called.",
+        "inputSchema": _schema({}, []),
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "lights_power",
+        "title": "Turn lights on or off",
+        "description": "Turn one light, several, or all of them on or off.",
+        "inputSchema": _schema({"lights": _LIGHTS_PARAM, "on": {"type": "boolean", "description": "true = on, false = off"}}, ["lights", "on"]),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "lights_brightness",
+        "title": "Set brightness",
+        "description": "Set how bright lights are, as a percentage from 1 to 100. Does not turn a light on by itself.",
+        "inputSchema": _schema(
+            {"lights": _LIGHTS_PARAM, "percent": {"type": "integer", "minimum": 1, "maximum": 100}}, ["lights", "percent"]
+        ),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "lights_color",
+        "title": "Set a color",
+        "description": 'Set lights to a color: give `color` as a plain name ("red", "teal", "warm" is NOT a color: use '
+        'lights_color_temperature for whites) or a hex code ("#ff8800"), or give `rgb` as [red, green, blue], each 0 to 255.',
+        "inputSchema": _schema(
+            {
+                "lights": _LIGHTS_PARAM,
+                "color": {"type": "string", "description": 'A color name or a hex code such as "#ff8800".'},
+                "rgb": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3},
+            },
+            ["lights"],
+        ),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "lights_color_temperature",
+        "title": "Set a shade of white",
+        "description": "Set lights to a shade of white: `preset` (candle, warm, soft white, neutral, cool, daylight) "
+        "or `kelvin` (about 2000 warm to 9000 cool).",
+        "inputSchema": _schema(
+            {
+                "lights": _LIGHTS_PARAM,
+                "preset": {"type": "string", "description": "candle, warm, soft white, neutral, cool or daylight"},
+                "kelvin": {"type": "integer", "minimum": 1000, "maximum": 10000},
+            },
+            ["lights"],
+        ),
+        "annotations": {"readOnlyHint": False},
+    },
+]
+
+_LIGHT_NAMES = frozenset(tool["name"] for tool in LIGHT_TOOLS)
+
+
+@dataclass
+class TurnContext:
+    """What a tool call needs to know about the turn it belongs to."""
+
+    turn_id: str
+    #: Set when the person stopped the turn: no tool runs after that.
+    cancelled: bool = False
+    #: Tool calls made so far this turn.
+    calls: int = 0
+    #: Names of the tools that reported a refusal or failure this turn (for the log).
+    refused: list[str] = field(default_factory=list)
+
+
+def hub_tool_to_mcp(tool: dict[str, Any]) -> dict[str, Any]:
+    """A tool as the hub lists it, in MCP's shape."""
+    schema = tool.get("input_schema")
+    out: dict[str, Any] = {
+        "name": tool["name"],
+        "description": str(tool.get("description") or tool.get("title") or tool["name"]),
+        "inputSchema": schema if isinstance(schema, dict) else {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": tool.get("read_only") is True},
+    }
+    if isinstance(tool.get("title"), str) and tool["title"]:
+        out["title"] = tool["title"]
+    return out
+
+
+def _as_text(value: Any) -> str:
+    """A tool's result as text for Claude."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+class ToolRegistry:
+    """Knows every tool Claude may call through the bridge and runs them."""
+
+    def __init__(self, hub: HubClient, govee: GoveeClient, log: EmberLogger) -> None:
+        self.hub = hub
+        self.govee = govee
+        self.log = log
+        self._hub_tools: list[dict[str, Any]] = []
+        #: True once the hub's list has been fetched at least once.
+        self.loaded = False
+
+    def descriptors(self) -> list[dict[str, Any]]:
+        """Every tool in MCP's shape: Hearth's, then the lights. A Hearth tool can't shadow a light tool."""
+        hearth = [hub_tool_to_mcp(t) for t in self._hub_tools if t["name"] not in _LIGHT_NAMES]
+        return hearth + [dict(tool) for tool in LIGHT_TOOLS]
+
+    def version(self) -> str:
+        """Changes whenever the list does (a Claude process started on an older list is replaced)."""
+        return hashlib.sha256(json.dumps(self.descriptors(), sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+    def titles(self) -> dict[str, str]:
+        """Tool name -> a few plain words about it, for the screen's "thinking" line."""
+        return {tool["name"]: str(tool.get("title") or "") for tool in self.descriptors()}
+
+    async def refresh(self) -> bool:
+        """Fetch Hearth's tool list again. True when it changed. On failure the last list is kept."""
+        try:
+            tools = await self.hub.list_tools()
+        except (HubUnavailable, HubRefused) as exc:
+            self.log.warning("tools.refresh_failed", why=str(exc))
+            return False
+        before = self.version()
+        self._hub_tools = tools
+        self.loaded = True
+        changed = self.version() != before
+        if changed:
+            self.log.info("tools.loaded", hearth=len(tools), lights=len(LIGHT_TOOLS))
+        return changed
+
+    async def call(self, session: McpSession, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Run one tool for the turn `session` is answering."""
+        turn: TurnContext | None = session.turn
+        if turn is None or turn.cancelled:
+            return ToolResult("Nobody is waiting for this any more. Stop here.", True)
+        turn.calls += 1
+        if turn.calls > MAX_TOOL_CALLS_PER_TURN:
+            return ToolResult("That is too many steps for one request. Stop and tell the person what you have so far.", True)
+        if name in _LIGHT_NAMES:
+            result = await self._light(name, arguments)
+        else:
+            result = await self._hearth(turn, name, arguments)
+        if result.is_error:
+            turn.refused.append(name)
+        self.log.info("tool.call", turn=turn.turn_id, tool=name, ok=not result.is_error)
+        return result
+
+    async def _hearth(self, turn: TurnContext, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Run a Hearth tool through the hub."""
+        if not any(tool["name"] == name for tool in self._hub_tools):
+            return ToolResult(f"There is no tool called {name}.", True)
+        try:
+            answer = await self.hub.call_tool(turn.turn_id, name, arguments)
+        except HubUnavailable:
+            return ToolResult("Hearth couldn't be reached, so this was NOT done. Tell the person it didn't work.", True)
+        except HubRefused as exc:
+            return ToolResult(f"Hearth refused the request ({exc.status}), so this was NOT done.", True)
+        if answer.get("ok") is True:
+            return ToolResult(_as_text(answer.get("result")))
+        error = answer.get("error")
+        status = answer.get("status")
+        return ToolResult(
+            f"Refused (status {status}): {_as_text(error) if error else 'no reason given'}. "
+            "This was NOT done. Tell the person plainly; do not say it worked.",
+            True,
+        )
+
+    async def _light(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Run a light tool."""
+        try:
+            wanted = arguments.get("lights")
+            if name == "lights_list":
+                return ToolResult(_as_text({"lights": await self.govee.describe()}))
+            if name == "lights_power":
+                if not isinstance(arguments.get("on"), bool):
+                    raise GoveeError("Say whether the lights should be on (true) or off (false).")
+                outcome = await self.govee.set_power(wanted, arguments["on"])
+            elif name == "lights_brightness":
+                outcome = await self.govee.set_brightness(wanted, arguments.get("percent"))
+            elif name == "lights_color":
+                outcome = await self.govee.set_color(wanted, arguments.get("color"), arguments.get("rgb"))
+            else:
+                outcome = await self.govee.set_temperature(wanted, arguments.get("kelvin"), arguments.get("preset"))
+        except GoveeError as exc:
+            return ToolResult(str(exc), True)
+        # Nothing changed at all is a failure Claude must not paper over.
+        return ToolResult(_as_text(outcome), is_error=not outcome["changed"])
+
+
+def thinking_label(tool_name: str, titles: dict[str, str]) -> str:
+    """A few plain words for the screen while a tool runs ("Checking the calendar")."""
+    if tool_name in ("WebSearch", "web_search"):
+        return "Searching the web"
+    if tool_name in ("WebFetch", "web_fetch"):
+        return "Reading a web page"
+    short = tool_name.split("__")[-1]
+    title = titles.get(short)
+    if title:
+        return title[:80]
+    return short.replace("_", " ").capitalize()[:80]

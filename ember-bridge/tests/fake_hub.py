@@ -1,0 +1,410 @@
+"""A stand-in for Hearth's side of the contract (docs/ember.md), for tests.
+
+It serves the four bridge routes with the same rules the real hub applies (the bearer token,
+which events are kept and their size limits, `cancelled`, 404 for a turn it doesn't know), and
+records everything the bridge sends with the moment it arrived, so a test can check order and
+timing. Anything the bridge sends that the contract doesn't allow lands in `violations`.
+
+Run it alone to poke at a bridge by hand:
+
+    python tests/fake_hub.py            # prints its address and the token to put in a config
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
+
+#: The same limits as Hearth's `src/lib/ember/actions.ts`.
+MAX_AUDIO_B64 = 90_000
+MAX_AUDIO_PCM_BYTES = 64 * 1024
+TERMINAL = ("done", "error", "ignored")
+
+DEFAULT_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "get_shopping_list",
+        "title": "Checking the shopping list",
+        "description": "The family's shopping list.",
+        "input_schema": {"type": "object", "properties": {}},
+        "read_only": True,
+    },
+    {
+        "name": "add_shopping_item",
+        "title": "Adding to the shopping list",
+        "description": "Add one item to the family's shopping list.",
+        "input_schema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+        "read_only": False,
+    },
+]
+
+
+@dataclass
+class FakeTurn:
+    """A turn as the fake hub holds it."""
+
+    body: dict[str, Any]
+    state: str = "queued"  # queued, claimed, ended
+    cancelled: bool = False
+    #: True once a post was answered `cancelled: true`: any post after that breaks the contract.
+    told_cancelled: bool = False
+    claimed_at: float | None = None
+    #: (seconds since the turn was handed to the bridge, event)
+    events: list[tuple[float, dict[str, Any]]] = field(default_factory=list)
+    #: Number of posts received for this turn, and how many of them were empty.
+    posts: int = 0
+    empty_posts: int = 0
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+class FakeHub:
+    """An in-process hub. `start()` it, queue turns with `add_turn`, read what came back."""
+
+    def __init__(self, token: str = "test-bridge-token", tools: list[dict[str, Any]] | None = None) -> None:
+        self.token = token
+        self.tools = list(DEFAULT_TOOLS if tools is None else tools)
+        #: (name, arguments, turn_id) -> {"ok": ..., "status": ..., "result" | "error": ...}
+        self.tool_handler: Callable[[str, dict[str, Any], str | None], dict[str, Any]] = self._default_tool
+        self.tool_calls: list[tuple[str, dict[str, Any], str | None]] = []
+        self.turns: dict[str, FakeTurn] = {}
+        self.violations: list[str] = []
+        #: Moments (time.monotonic) the bridge asked for a turn.
+        self.next_calls: list[float] = []
+        #: When True every route answers 503 (the hub is down).
+        self.down = False
+        self._queue: list[str] = []
+        self._condition = threading.Condition()
+        self._counter = 0
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.url = ""
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def start(self) -> "FakeHub":
+        hub = self
+
+        class Handler(_Handler):
+            fake = hub
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, name="fake-hub", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+
+    # ------------------------------------------------------------------ what a test does
+
+    def add_turn(
+        self,
+        *,
+        text: str | None = None,
+        audio_b64: str | None = None,
+        wake: bool = False,
+        conversation: str | None = None,
+        speaker: dict[str, Any] | None = None,
+        device: str = "wall",
+    ) -> str:
+        """Queue a turn as a screen would. Returns its id."""
+        with self._condition:
+            self._counter += 1
+            turn_id = f"t_{self._counter:024x}"
+            body = {
+                "id": turn_id,
+                "conversation": conversation or f"c_{self._counter:024x}",
+                "kind": "audio" if audio_b64 is not None else "text",
+                "audio_b64": audio_b64,
+                "text": text,
+                "wake": wake,
+                "device": device,
+                "speaker": speaker,
+                "household": {
+                    "timezone": "America/New_York",
+                    "now": "2026-12-08T18:42:10-05:00",
+                    "members": [
+                        {"key": "mitchell", "name": "Mitchell", "role": "adult"},
+                        {"key": "maryann", "name": "Maryann", "role": "adult"},
+                        {"key": "lincoln", "name": "Lincoln", "role": "kid"},
+                    ],
+                },
+            }
+            self.turns[turn_id] = FakeTurn(body=body)
+            self._queue.append(turn_id)
+            self._condition.notify_all()
+        return turn_id
+
+    def cancel(self, turn_id: str) -> None:
+        """The person stopped the turn: the bridge learns on its next post."""
+        turn = self.turns[turn_id]
+        turn.cancelled = True
+        turn.state = "ended"
+        turn.done.set()
+
+    def wait_done(self, turn_id: str, timeout: float = 10.0) -> list[dict[str, Any]]:
+        """Wait for the turn's last event; returns every event in order."""
+        turn = self.turns[turn_id]
+        if not turn.done.wait(timeout):
+            raise AssertionError(f"turn {turn_id} didn't finish in {timeout} s; events so far: {self.kinds(turn_id)}")
+        return self.events(turn_id)
+
+    def events(self, turn_id: str) -> list[dict[str, Any]]:
+        return [event for _at, event in self.turns[turn_id].events]
+
+    def kinds(self, turn_id: str) -> list[str]:
+        return [event["type"] for event in self.events(turn_id)]
+
+    def first_at(self, turn_id: str, kind: str) -> float | None:
+        """Seconds from the bridge taking the turn to its first event of this kind."""
+        for at, event in self.turns[turn_id].events:
+            if event["type"] == kind:
+                return at
+        return None
+
+    def said(self, turn_id: str) -> str:
+        """The reply as a screen would join it."""
+        return "".join(e["text"] for e in self.events(turn_id) if e["type"] == "say")
+
+    def pcm_bytes(self, turn_id: str) -> int:
+        """How much speech arrived, in PCM bytes."""
+        import base64
+
+        return sum(len(base64.b64decode(e["b64"])) for e in self.events(turn_id) if e["type"] == "audio")
+
+    # ------------------------------------------------------------------ the routes
+
+    def _default_tool(self, name: str, arguments: dict[str, Any], turn_id: str | None) -> dict[str, Any]:
+        if name == "get_shopping_list":
+            return {"ok": True, "status": 200, "result": {"items": [{"name": "milk"}, {"name": "eggs"}]}}
+        if name == "add_shopping_item":
+            return {"ok": True, "status": 201, "result": {"added": arguments.get("name")}}
+        return {"ok": False, "status": 409, "error": "That was refused."}
+
+    def take_next(self, wait: float, gone: Callable[[], bool] = lambda: False) -> dict[str, Any] | None:
+        """Hand out the next turn, waiting up to `wait` seconds. `gone` says the asker hung up:
+        like the real hub (which watches the request's abort signal), a turn is never handed
+        to a request nobody is reading."""
+        deadline = time.monotonic() + wait
+        with self._condition:
+            while True:
+                if gone():
+                    return None
+                while self._queue:
+                    turn = self.turns[self._queue.pop(0)]
+                    if turn.state == "queued" and not turn.cancelled:
+                        turn.state = "claimed"
+                        turn.claimed_at = time.monotonic()
+                        return {"turn": turn.body}
+                left = deadline - time.monotonic()
+                if left <= 0 or self._httpd is None:
+                    return None
+                self._condition.wait(min(left, 0.05))
+
+    def give_back(self, turn_id: str) -> None:
+        """A turn that couldn't be delivered goes back to the front of the queue."""
+        with self._condition:
+            turn = self.turns[turn_id]
+            turn.state = "queued"
+            turn.claimed_at = None
+            self._queue.insert(0, turn_id)
+            self._condition.notify_all()
+
+    def receive(self, turn_id: str, body: Any) -> tuple[int, dict[str, Any]]:
+        turn = self.turns.get(turn_id)
+        if turn is None:
+            return 404, {"error": "No such turn."}
+        events = body.get("events") if isinstance(body, dict) else None
+        if not isinstance(events, list):
+            self.violations.append(f"{turn_id}: body without an events list")
+            return 400, {"error": "Send { events: [...] }."}
+        turn.posts += 1
+        if not events:
+            turn.empty_posts += 1
+        if turn.cancelled:
+            if turn.told_cancelled:
+                self.violations.append(f"{turn_id}: a post ({len(events)} events) after the bridge was told it was cancelled")
+            turn.told_cancelled = True
+            return 200, {"cancelled": True}
+        now = time.monotonic() - (turn.claimed_at or time.monotonic())
+        for raw in events[:200]:
+            event = self._parse(turn_id, raw)
+            if event is None:
+                continue
+            if turn.state == "ended":
+                self.violations.append(f"{turn_id}: {event['type']} after the turn ended")
+                continue
+            turn.events.append((now, event))
+            if event["type"] in TERMINAL:
+                turn.state = "ended"
+                turn.done.set()
+        return 200, {"cancelled": False}
+
+    def _parse(self, turn_id: str, raw: Any) -> dict[str, Any] | None:
+        """Keep an event only as the real hub would; note anything outside the contract."""
+        if not isinstance(raw, dict):
+            self.violations.append(f"{turn_id}: an event that isn't an object")
+            return None
+        kind = raw.get("type")
+        if kind == "heard":
+            return {"type": "heard", "text": raw["text"][:600]} if isinstance(raw.get("text"), str) and raw["text"].strip() else None
+        if kind == "ignored":
+            return {"type": "ignored"}
+        if kind == "thinking":
+            if not isinstance(raw.get("label"), str) or not raw["label"].strip() or len(raw["label"]) > 80:
+                self.violations.append(f"{turn_id}: thinking without a short label")
+                return None
+            return {"type": "thinking", "label": raw["label"]}
+        if kind == "say":
+            if not isinstance(raw.get("text"), str) or not raw["text"]:
+                self.violations.append(f"{turn_id}: say without text")
+                return None
+            if len(raw["text"]) > 2000:
+                self.violations.append(f"{turn_id}: say over 2000 characters")
+            return {"type": "say", "text": raw["text"][:2000]}
+        if kind == "audio":
+            b64 = raw.get("b64")
+            rate = raw.get("rate")
+            if not isinstance(rate, (int, float)) or not 8000 <= rate <= 48000:
+                self.violations.append(f"{turn_id}: audio with a bad rate")
+                return None
+            if not isinstance(b64, str) or not b64 or not re.fullmatch(r"[A-Za-z0-9+/]*={0,2}", b64):
+                self.violations.append(f"{turn_id}: audio that isn't base64")
+                return None
+            if len(b64) > MAX_AUDIO_B64 or len(b64) * 3 // 4 > MAX_AUDIO_PCM_BYTES:
+                self.violations.append(f"{turn_id}: an audio event over 64 KB")
+                return None
+            return {"type": "audio", "rate": int(rate), "b64": b64}
+        if kind == "done":
+            if not isinstance(raw.get("spoken"), bool) or not isinstance(raw.get("expects_reply"), bool):
+                self.violations.append(f"{turn_id}: done without spoken / expects_reply")
+            return {"type": "done", "spoken": raw.get("spoken") is True, "expects_reply": raw.get("expects_reply") is True}
+        if kind == "error":
+            message = raw.get("message")
+            if not isinstance(message, str) or not message.strip():
+                self.violations.append(f"{turn_id}: error without a message")
+            return {"type": "error", "message": (message or "Something went wrong.")[:200]}
+        self.violations.append(f"{turn_id}: unknown event type {kind!r}")
+        return None
+
+    def run_tool(self, body: Any) -> tuple[int, dict[str, Any]]:
+        if not isinstance(body, dict) or not isinstance(body.get("name"), str):
+            return 400, {"error": "Name the tool."}
+        name = body["name"]
+        if not any(tool["name"] == name for tool in self.tools):
+            return 404, {"error": f"There is no tool called {name}."}
+        arguments = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+        turn_id = body.get("turn_id") if isinstance(body.get("turn_id"), str) else None
+        self.tool_calls.append((name, arguments, turn_id))
+        return 200, self.tool_handler(name, arguments, turn_id)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    fake: FakeHub
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass
+
+    def _send(self, status: int, body: dict[str, Any] | None = None) -> None:
+        data = b"" if body is None else json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        if body is not None:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _gate(self) -> bool:
+        """503 while the hub is 'down'; 401 without the bridge's token."""
+        if self.fake.down:
+            self._send(503, {"error": "down"})
+            return False
+        if self.headers.get("Authorization") != f"Bearer {self.fake.token}":
+            self._send(401, {"error": "A valid Ember bridge token is required."})
+            return False
+        return True
+
+    def _json(self) -> Any:
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            return json.loads(self.rfile.read(length) or b"null")
+        except ValueError:
+            return None
+
+    def do_GET(self) -> None:  # noqa: N802
+        url = urlparse(self.path)
+        if url.path == "/api/ember/bridge/next":
+            self.fake.next_calls.append(time.monotonic())  # every try, answered or not
+        if not self._gate():
+            return
+        if url.path == "/api/ember/bridge/next":
+            try:
+                wait = min(50.0, max(0.05, float(parse_qs(url.query).get("wait", ["25"])[0])))
+            except ValueError:
+                wait = 25.0
+            turn = self.fake.take_next(wait, gone=lambda: _hung_up(self.connection))
+            try:
+                self._send(200, turn) if turn else self._send(204)
+            except OSError:
+                if turn:
+                    self.fake.give_back(turn["turn"]["id"])
+        elif url.path == "/api/ember/bridge/tools":
+            self._send(200, {"tools": self.fake.tools})
+        else:
+            self._send(404, {"error": "Not Found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = self._json()
+        if not self._gate():
+            return
+        url = urlparse(self.path)
+        match = re.fullmatch(r"/api/ember/bridge/turns/([^/]+)/events", url.path)
+        if match:
+            status, answer = self.fake.receive(match.group(1), body)
+            self._send(status, answer)
+        elif url.path == "/api/ember/bridge/tools":
+            status, answer = self.fake.run_tool(body)
+            self._send(status, answer)
+        else:
+            self._send(404, {"error": "Not Found"})
+
+
+def _hung_up(sock: Any) -> bool:
+    """True when the client has closed its end of the connection."""
+    import select
+    import socket
+
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        return bool(readable) and sock.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
+
+
+if __name__ == "__main__":
+    hub = FakeHub().start()
+    print(f"fake hub at {hub.url} (bridge_token: {hub.token}); type a question and press Enter")
+    try:
+        while True:
+            line = input("> ").strip()
+            if not line:
+                continue
+            turn = hub.add_turn(text=line)
+            for event in hub.wait_done(turn, 120):
+                shown = {**event, "b64": f"<{len(event['b64'])} chars>"} if event["type"] == "audio" else event
+                print("  ", shown)
+    except (EOFError, KeyboardInterrupt):
+        hub.stop()

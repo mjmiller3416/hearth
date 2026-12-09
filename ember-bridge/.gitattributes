@@ -1,0 +1,2 @@
+# The bridge runs in WSL: every file here stays LF, even in a Windows checkout.
+* text=auto eol=lf

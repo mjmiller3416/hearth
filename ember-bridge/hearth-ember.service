@@ -1,0 +1,40 @@
+# Ember's bridge: the home-server half of Hearth's voice assistant (speech to text, Claude,
+# the tools, the voice). Not installed by anything: see README.md in this folder.
+#
+#   install -m 644 /mnt/d/Dev/hearth/ember-bridge/hearth-ember.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hearth-ember.service
+[Unit]
+Description=Hearth Ember bridge (voice assistant)
+Documentation=file:///mnt/d/Dev/hearth/ember-bridge/README.md
+RequiresMountsFor=/mnt/d/Dev/hearth
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=notify
+# READY=1 and the watchdog pings come from the Python process itself.
+NotifyAccess=main
+WorkingDirectory=/mnt/d/Dev/hearth/ember-bridge
+# %h is the home directory. The venv lives outside the repo.
+ExecStart=%h/.local/share/hearth-ember/venv/bin/python -m ember_bridge run
+Environment=PYTHONUNBUFFERED=1
+# From the user manager, not WSL; no use here.
+UnsetEnvironment=SSH_AUTH_SOCK GPG_AGENT_INFO QT_ACCESSIBILITY
+Restart=always
+RestartSec=5
+# Exit 2 means the config is wrong or has no bridge token: restarting can't fix that.
+RestartPreventExitStatus=2
+TimeoutStartSec=2min
+TimeoutStopSec=20
+# The bridge pings every 20 seconds; a stuck event loop is restarted.
+WatchdogSec=90
+# Stopping the unit kills everything in its cgroup, the Claude processes included.
+KillMode=control-group
+# Normal use is about 1 GB (the speech model plus a few Claude processes). WSL as a whole is
+# capped near 30 GB and shared, so a leak here is stopped long before it hurts anything else.
+MemoryHigh=3G
+MemoryMax=4G
+
+[Install]
+WantedBy=default.target

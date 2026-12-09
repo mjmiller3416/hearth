@@ -1,0 +1,140 @@
+"""Cutting a reply into pieces to speak, as Claude writes it.
+
+Speech starts on the first whole sentence while the rest is still being written, so the text
+stream is cut at sentence ends. A piece is what one request to the voice worker says.
+"""
+
+from __future__ import annotations
+
+import re
+
+#: A piece shorter than this waits for the next sentence ("Sure!" alone sounds clipped).
+MIN_PIECE_CHARS = 12
+#: A run with no sentence end is cut at a comma or a space once it is this long.
+MAX_PIECE_CHARS = 240
+
+#: Words whose full stop doesn't end a sentence.
+_ABBREVIATIONS = frozenset(
+    "mr mrs ms dr st jr sr vs etc eg ie approx no mt ave blvd rd ft lb oz a.m p.m e.g i.e u.s".split()
+)
+
+#: Sentence end: . ! ? or an ellipsis, any closing quote or bracket, then white space.
+_END = re.compile(r"([.!?…]+[\"'”’)\]]*)(\s+)")
+#: A line break always ends a piece (a list said one line at a time).
+_NEWLINE = re.compile(r"\s*\n\s*")
+#: Where a too-long run may be cut.
+_CLAUSE = re.compile(r"[,;:]\s+|\s[–—-]\s")
+
+
+def _ends_with_abbreviation(text: str) -> bool:
+    """True when `text` ends in an abbreviation or an initial rather than a sentence."""
+    if not text.endswith("."):
+        return False
+    words = text[:-1].split()
+    if not words:
+        return False
+    last = words[-1].lower().lstrip("\"'“‘(")
+    if last in _ABBREVIATIONS:
+        return True
+    # A single capital letter: an initial ("J. K. Rowling").
+    return len(last) == 1 and last.isalpha() and words[-1].isupper()
+
+
+class SentenceSplitter:
+    """Feed it text as it arrives; it hands back whole pieces, each ending in its white space.
+
+    Joining every piece it returns (from `feed` and `flush`) gives back the text it was fed
+    (bar white space at the very end), so nothing is lost or said twice.
+    """
+
+    def __init__(self, min_chars: int = MIN_PIECE_CHARS, max_chars: int = MAX_PIECE_CHARS) -> None:
+        self.min_chars = min_chars
+        self.max_chars = max_chars
+        self._buffer = ""
+
+    def feed(self, text: str) -> list[str]:
+        """Add text; returns the pieces that are now complete (often none)."""
+        self._buffer += text
+        return self._take()
+
+    def flush(self) -> list[str]:
+        """The reply (or this stretch of it) is over: returns whatever is left."""
+        pieces = self._take()
+        if self._buffer.strip():
+            pieces.append(self._buffer)
+        elif self._buffer and pieces:
+            pieces[-1] += self._buffer
+        self._buffer = ""
+        return pieces
+
+    def _take(self) -> list[str]:
+        """Cut every complete piece off the front of the buffer."""
+        pieces: list[str] = []
+        while True:
+            cut = self._next_cut()
+            if cut is None:
+                break
+            pieces.append(self._buffer[:cut])
+            self._buffer = self._buffer[cut:]
+        return pieces
+
+    def _next_cut(self) -> int | None:
+        """Where the first complete piece of the buffer ends, or None when there isn't one yet."""
+        buffer = self._buffer
+        start = 0
+        while True:
+            end = _END.search(buffer, start)
+            newline = _NEWLINE.search(buffer, start)
+            if newline and (not end or newline.start() < end.start()):
+                cut = newline.end()
+                if len(buffer[:cut].strip()) >= self.min_chars:
+                    return cut
+                start = cut
+                continue
+            if not end:
+                break
+            cut = end.end()
+            sentence = buffer[: end.end(1)]
+            if _ends_with_abbreviation(sentence) or len(sentence.strip()) < self.min_chars:
+                start = cut
+                continue
+            return cut
+        if len(buffer) > self.max_chars:
+            clauses = [m.end() for m in _CLAUSE.finditer(buffer, self.min_chars, self.max_chars)]
+            if clauses:
+                return clauses[-1]
+            space = buffer.rfind(" ", self.min_chars, self.max_chars)
+            return space + 1 if space > 0 else self.max_chars
+        return None
+
+
+_URL = re.compile(r"https?://([^\s/)\]]+)[^\s)\]]*", re.IGNORECASE)
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_BULLET = re.compile(r"(?m)^\s*(?:[-*•+]|\d+[.)])\s+")
+_MARKS = re.compile(r"[*_`#~|>]+")
+#: Emoji and pictographs: a voice shouldn't try to read them.
+_PICTURES = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\U00002B00-\U00002BFF️‍]"
+)
+
+
+def speakable(text: str) -> str:
+    """Text as it should be sent to the voice: no markdown marks, no raw links, no emoji.
+
+    The system prompt asks Claude for plain spoken sentences; this is the safety net for when
+    a mark slips through. Returns "" when nothing sayable is left.
+    """
+    text = _MD_LINK.sub(r"\1", text)
+    text = _URL.sub(lambda m: m.group(1).removeprefix("www."), text)
+    text = _BULLET.sub("", text)
+    text = _MARKS.sub("", text)
+    text = _PICTURES.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if re.search(r"\w", text) else ""
+
+
+def asks_question(reply: str) -> bool:
+    """True when the reply ends by asking the person something (the screen then listens again)."""
+    text = _PICTURES.sub("", reply or "")
+    text = _MARKS.sub("", text).rstrip(" \t\r\n\"'”’)]")
+    return text.endswith("?")

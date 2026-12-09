@@ -1,0 +1,128 @@
+"""Command line: `python -m ember_bridge [run | token | check]`.
+
+* `run` (the default): serve turns until stopped. This is what the systemd unit starts.
+* `token`: put a new random bridge token in the config file and print ONLY its SHA-256
+  digest, for Hearth's `HEARTH_EMBER_BRIDGE_SHA256`.
+* `check`: look at each piece (config, hub, Claude, voice, speech model, lights) and say
+  what is ready. Prints no secrets.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import subprocess
+import sys
+
+from .config import Config, ConfigError, config_path, load_config, make_token, token_digest
+from .log import EmberLogger
+
+
+def _run(config: Config, log: EmberLogger) -> int:
+    """Serve turns until stopped."""
+    from .service import Bridge
+
+    if not config.bridge_token:
+        log.error("config.no_token", hint="run `python -m ember_bridge token` and give Hearth the digest")
+        return 2
+    asyncio.run(Bridge(config, log).run())
+    return 0
+
+
+def _token() -> int:
+    """Make a bridge token; print only its digest."""
+    digest = make_token()
+    # The command's whole output: the digest and nothing else. It is not a secret; the token
+    # itself stays in the config file and is never shown.
+    sys.stdout.write(digest + "\n")
+    return 0
+
+
+async def _check(config: Config, log: EmberLogger) -> int:
+    """Report what is ready, one line each. Returns 0 when everything needed to run is."""
+    from .hub import HubClient, HubRefused, HubUnavailable
+    from .tts import VoiceClient, VoiceError
+
+    ok = True
+
+    def line(name: str, good: bool, detail: str) -> None:
+        nonlocal ok
+        ok = ok and good
+        (log.info if good else log.error)(f"check.{name}", ready=good, detail=detail)
+
+    line("config", bool(config.bridge_token), f"{config_path()}" + ("" if config.bridge_token else " has no bridge_token"))
+    if config.bridge_token:
+        log.info("check.digest", sha256=token_digest(config.bridge_token))
+
+    hub = HubClient(config.hub_url, config.bridge_token, log)
+    try:
+        tools = await hub.list_tools()
+        line("hub", True, f"{config.hub_url} answered with {len(tools)} tools")
+    except HubRefused as exc:
+        hint = "Ember is off there (no digest set)" if exc.status == 404 else "the token isn't one Hearth accepts"
+        line("hub", False, f"{config.hub_url} said {exc.status}: {hint}")
+    except HubUnavailable as exc:
+        line("hub", False, f"{config.hub_url} can't be reached ({exc})")
+    finally:
+        await hub.aclose()
+
+    claude = config.claude_path()
+    try:
+        version = subprocess.run([claude, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
+        line("claude", bool(version), f"{claude}: {version or 'no answer'}")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        line("claude", False, f"{claude}: {type(exc).__name__}")
+
+    voice = VoiceClient(config.voice_url, config.voice_token_file, config.voice, log)
+    try:
+        health = await voice.health()
+        names = [str(v) for v in health.get("voices") or []]
+        known = config.voice.casefold() in [n.casefold() for n in names]
+        line("voice", known, f"{config.voice_url} is up, model loaded: {health.get('loaded')}, voice {config.voice}: {'found' if known else 'NOT in ' + ', '.join(names)}")
+        line("voice_token", os.access(config.voice_token_file, os.R_OK), config.voice_token_file)
+    except VoiceError as exc:
+        line("voice", False, f"{config.voice_url} can't be reached ({exc}); replies will be text only")
+    finally:
+        await voice.aclose()
+
+    try:
+        from faster_whisper.utils import download_model
+
+        download_model(config.stt_model, local_files_only=True)
+        line("stt", True, f"{config.stt_model} is in the Hugging Face cache")
+    except Exception:
+        # Not an error: the first start downloads it.
+        log.warning("check.stt", ready=False, detail=f"{config.stt_model} isn't downloaded yet; the first start fetches it")
+
+    log.info("check.lights", ready=bool(config.govee_api_key), detail="Govee key set" if config.govee_api_key else "no govee_api_key: the light tools will say the lights aren't set up")
+    return 0 if ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point."""
+    parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check"))
+    args = parser.parse_args(argv)
+
+    if args.command == "token":
+        try:
+            return _token()
+        except ConfigError as exc:
+            sys.stderr.write(f"{exc}\n")
+            return 2
+
+    log = EmberLogger()
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        log.error("config.invalid", detail=str(exc))
+        return 2
+    log.set_level(config.log_level)
+    if args.command == "check":
+        return asyncio.run(_check(config, log))
+    return _run(config, log)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

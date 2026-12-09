@@ -9,3 +9,4 @@ README.md
 .env
 .env*.local
 docs
+ember-bridge
