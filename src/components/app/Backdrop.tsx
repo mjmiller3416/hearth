@@ -18,6 +18,8 @@ const AREA_SCENES: [prefix: string, scene: string][] = [
   ["/chores", "scene-grape"],
   ["/kitchen", "scene-leaf"],
   ["/settings", "scene-slate"],
+  // The lights: the warm evening sky (no area color is left, and it suits them).
+  ["/lights", "scene-dusk"],
 ];
 
 /** The scene class for Home at a given household hour. */

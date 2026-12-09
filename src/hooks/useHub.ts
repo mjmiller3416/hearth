@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useUpstream, type UpstreamState } from "@/hooks/useUpstream";
 import { useMounted } from "@/lib/prefs";
 import type {
@@ -27,6 +27,7 @@ import type { SchedulePayload } from "@/lib/tandem/types";
 import type { OfficePayload } from "@/lib/office/types";
 import type { PhotosPayload } from "@/lib/photos/types";
 import type { WeatherPayload } from "@/lib/weather/types";
+import type { LightsChange, LightsChangeResult, LightsPayload, LightView } from "@/lib/govee/types";
 
 // One hook per household source. Each owns its polling (on the stale-data
 // contract in useUpstream) and its optimistic writes, so Today's cards and the
@@ -602,5 +603,102 @@ export function useShoppingList(): ShoppingList {
       setNotice(null);
       setFresh(null);
     }, []),
+  };
+}
+
+// ── Lights (Govee) ──────────────────────────────────────────────────────────
+
+/** True while the page is on screen. The lights poll only then: Govee's limits are tight. */
+function usePageVisible(): boolean {
+  return useSyncExternalStore(
+    (notify) => {
+      document.addEventListener("visibilitychange", notify);
+      return () => document.removeEventListener("visibilitychange", notify);
+    },
+    () => document.visibilityState === "visible",
+    () => false,
+  );
+}
+
+/** What a light will look like once `patch` lands, drawn at once (optimistic). */
+function predict(light: LightView, patch: Omit<LightsChange, "lights">): Partial<LightView> {
+  if (patch.power !== undefined) return { on: patch.power };
+  if (patch.brightness !== undefined) return { brightness: patch.brightness, on: true };
+  if (patch.rgb !== undefined) return { rgb: patch.rgb, kelvin: null, on: true };
+  if (patch.kelvin !== undefined && light.can.kelvin) {
+    const [lo, hi] = light.can.kelvin;
+    return { kelvin: Math.round(Math.min(Math.max(patch.kelvin, lo), hi)), rgb: null, on: true };
+  }
+  return {};
+}
+
+/**
+ * The household's Govee lights: polled every 30 s while the page is visible,
+ * with optimistic changes. A change that Govee refuses snaps back and leaves a
+ * message naming the light.
+ */
+export function useLights() {
+  const mounted = useMounted();
+  const visible = usePageVisible();
+  const fetcher = useCallback(() => getJson<LightsPayload>("/api/lights"), []);
+  const state = useUpstream<LightsPayload>(fetcher, { enabled: mounted && visible, intervalMs: 30_000 });
+  const { refetch } = state;
+  const [overrides, setOverrides] = useState<Record<string, { seq: number; patch: Partial<LightView> }>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+  const seqRef = useRef(0);
+
+  const lights = useMemo(
+    () => (state.data?.lights ?? []).map((l) => (overrides[l.id] ? { ...l, ...overrides[l.id].patch } : l)),
+    [state.data, overrides],
+  );
+
+  const change = useCallback(
+    async (targets: LightView[], patch: Omit<LightsChange, "lights">) => {
+      const ready = targets.filter((l) => l.online);
+      if (ready.length === 0) return;
+      const seq = ++seqRef.current;
+      setNotice(null);
+      setOverrides((prev) => {
+        const next = { ...prev };
+        for (const l of ready) next[l.id] = { seq, patch: { ...prev[l.id]?.patch, ...predict(l, patch) } };
+        return next;
+      });
+      let failed: LightsChangeResult["failed"] = [];
+      try {
+        const res = await fetch("/api/lights", {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ lights: ready.map((l) => l.id), ...patch } satisfies LightsChange),
+        });
+        const body = (await res.json().catch(() => null)) as (LightsChangeResult & { error?: string }) | null;
+        if (!res.ok) {
+          setNotice(body?.error ?? "Couldn't change the lights just now.");
+        } else {
+          failed = body?.failed ?? [];
+          if (failed.length === 1) setNotice(`${failed[0].name}: ${failed[0].error}`);
+          else if (failed.length > 1) setNotice(`${failed.length} lights didn't change: ${failed.map((f) => f.name).join(", ")}.`);
+        }
+      } catch {
+        setNotice("Couldn't reach Hearth just now.");
+      }
+      // The server remembers what it set, so this read is answered from its cache.
+      await refetch();
+      // Retire this change's overrides, unless a newer change to the same light is in flight.
+      setOverrides((prev) => {
+        const next = { ...prev };
+        for (const l of ready) if (next[l.id]?.seq === seq) delete next[l.id];
+        return next;
+      });
+    },
+    [refetch],
+  );
+
+  return {
+    state,
+    configured: state.data?.configured ?? false,
+    lights,
+    change,
+    notice,
+    clearNotice: useCallback(() => setNotice(null), []),
   };
 }

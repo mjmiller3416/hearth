@@ -209,6 +209,12 @@ Mitchell asked for music by voice, Spotify preferred. What shapes it:
 - **A screen can be a speaker.** "Play music on this screen" is per device and off by default. It is the one place an upstream token reaches a browser: Spotify's in-page player cannot start without the account's hour-long access token, so a paired screen with the switch on may fetch it (`GET /api/music/token`). The refresh token never leaves the server.
 - **The sign-in expires.** Spotify ends it about six months after it was made. Settings shows the date.
 
+**D17 — The wall has a Lights page for the Govee lights.** *(Added 2026-12-08, Mitchell: "add a dedicated page on the wall for govee controls".)*
+- **Hearth calls Govee itself.** The page reads and changes the lights through Govee's developer API from Hearth's server, with the household key in `GOVEE_API_KEY`, not through the home server: the lights stay usable from the wall when the bridge is down. The key never reaches a browser. Ember keeps its own light tools in the bridge, with the same key.
+- **Rooms come from names.** Govee's API has no rooms, so a room is a light's name without its trailing number. Renaming lights in the Govee Home app is how rooms change; Hearth stores nothing about them.
+- **Light on Govee's limits.** The page polls only while it is on screen, and the server shares one short cache among every screen.
+- **Not in the ChatGPT connector.** Switching the house's lights is the wall's and Ember's; widening that to the connector is a spec amendment.
+
 **D12 — Family colors are customizable, and that preference is Hearth's one piece of persisted state.** *(Added in Phase 2. As of D13 it is one of two.)*
 Member color is load-bearing (D3, §7), so the household can tune it. The Settings view (§4.7) lets anyone recolor each member — and the shared "Family" color — from a fixed set of swatches. The choice is written to the single shared file in D1 (`HEARTH_DATA_DIR`) and injected as CSS custom-property overrides at first paint on every device, so the wall and a phone/laptop always agree and there is no recolor flash. This is the deliberate, bounded exception to "no persistence": it holds a preference, not household data, and nothing computes on it. Swatch set, the write path, and the fallback-when-no-volume behavior are all fixed; widening this file to hold anything else is a spec amendment.
 

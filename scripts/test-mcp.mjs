@@ -45,6 +45,7 @@ const TEST_ENV = {
   HEARTH_MEALS_MOCK: "1",
   HEARTH_SCHEDULE_MOCK: "1",
   HEARTH_WEATHER_MOCK: "1",
+  HEARTH_LIGHTS_MOCK: "1",
   HOUSEHOLD_TIMEZONE: "America/New_York",
 };
 
@@ -592,6 +593,43 @@ async function run() {
     check("wall: GET /api/schedule → 200", sched.status === 200 && (await sched.json()).weekStart === "2026-11-16");
     const card = await req("/api/meals/nope", { headers: cookie });
     check("wall: GET /api/meals/[id] → 200", card.status === 200);
+
+    // The Lights page (mock lights keep their changes in memory).
+    const lightsRes = await req("/api/lights", { headers: cookie });
+    const lightsBody = await lightsRes.json();
+    const all = lightsBody.lights ?? [];
+    check("wall: GET /api/lights lists the mock lights", lightsRes.status === 200 && lightsBody.configured === true && all.length === 8);
+    const bedroom = all.filter((l) => l.room === "Master Bedroom");
+    check("wall: lights are grouped into rooms by name", bedroom.length === 3);
+    const hall = all.find((l) => l.name === "Hallway");
+    check("wall: an unreachable light is offline", hall && hall.online === false);
+    const offRes = await jsonPost("/api/lights", "POST", { lights: bedroom.map((l) => l.id), power: false });
+    const offBody = await offRes.json();
+    check("wall: switching a room off", offRes.status === 200 &&
+      offBody.lights.filter((l) => l.room === "Master Bedroom").every((l) => l.on === false) && offBody.failed.length === 0);
+    const dim = await (await jsonPost("/api/lights", "POST", { lights: [bedroom[0].id], brightness: 35 })).json();
+    const dimmed = dim.lights.find((l) => l.id === bedroom[0].id);
+    check("wall: brightness sets the level and turns the light on", dimmed.brightness === 35 && dimmed.on === true);
+    const warm = await (await jsonPost("/api/lights", "POST", { lights: [bedroom[0].id], kelvin: 1500 })).json();
+    const warmed = warm.lights.find((l) => l.id === bedroom[0].id);
+    check("wall: a white is kept inside the light's range", warmed.kelvin === 2000 && warmed.rgb === null);
+    const red = await (await jsonPost("/api/lights", "POST", { lights: [bedroom[0].id], rgb: [255, 0, 0] })).json();
+    const reddened = red.lights.find((l) => l.id === bedroom[0].id);
+    check("wall: a color replaces the white", reddened.rgb?.join(",") === "255,0,0" && reddened.kelvin === null);
+    const withHall = await (await jsonPost("/api/lights", "POST", { lights: "all", power: true })).json();
+    check("wall: all on reports the offline light as failed",
+      withHall.failed.length === 1 && withHall.failed[0].name === "Hallway" &&
+      withHall.lights.filter((l) => l.online).every((l) => l.on));
+    const twoChanges = await jsonPost("/api/lights", "POST", { lights: "all", power: true, brightness: 50 });
+    check("wall: two changes at once → 400", twoChanges.status === 400);
+    const badLevel = await jsonPost("/api/lights", "POST", { lights: "all", brightness: 0 });
+    check("wall: brightness 0 → 400", badLevel.status === 400);
+    const badColor = await jsonPost("/api/lights", "POST", { lights: "all", rgb: [300, 0, 0] });
+    check("wall: a color out of range → 400", badColor.status === 400);
+    const unknown = await jsonPost("/api/lights", "POST", { lights: ["nope"], power: true });
+    check("wall: an unknown light → 404", unknown.status === 404);
+    const lightsNoCookie = await req("/api/lights");
+    check("wall: lights without the device cookie → 401", lightsNoCookie.status === 401);
   }
 
   console.log("Refresh, expiry, revocation");

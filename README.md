@@ -225,6 +225,8 @@ components, and never reaches the browser bundle.
 | `HEARTH_EMBER_BRIDGE_SHA256` | Ember | SHA-256 (hex) of the key Ember's helper on the home server uses. Unset: Ember is off, the bridge's routes answer 404 and no screen shows a microphone (timers still work). Comma-separate two to rotate. |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Music | The household's own Spotify developer app (see Music). Unset: music is off, Ember has no music tools and Settings says it isn't set up. |
 | `HEARTH_MUSIC_EXPLICIT` | Music | `1` lets a song Spotify marks explicit be picked by name. Unset: those are skipped. |
+| `GOVEE_API_KEY` | Lights | The household's Govee developer key, for the Lights page. The Ember bridge holds the same key; a new key from Govee switches the old one off, so it goes to both. Unset: the Lights page says the lights aren't connected. |
+| `HEARTH_LIGHTS_MOCK` | Lights | Local dev only: eight pretend lights that keep changes in memory. Ignored in production. |
 
 ## Calendar (Phase 1)
 
@@ -466,13 +468,33 @@ home server is never opened to the internet. The contract between them is
   then no screen shows a microphone. With the variable set and the bridge not
   running, the microphone is greyed and says Ember is out.
 - **The lights** need a Govee API key in the bridge's config (`govee_api_key`).
-  Without one Ember says the lights aren't set up.
+  Without one Ember says the lights aren't set up. The wall's Lights page uses
+  the same key from `GOVEE_API_KEY` (see Lights).
 - **Turn it off:** remove the variable. The bridge's routes then answer 404 and
   the microphone leaves every screen; timers keep working.
 - A phone or laptop can also type to Ember in the panel; the wall cannot (it has
   no keyboard for it).
 
 `npm run test:ember` runs the hub end to end with a stand-in bridge.
+
+## Lights (Govee)
+
+The lightbulb in the wall's bar opens the Lights page (`/lights`; phones have
+no button for it, the address works on any paired device). One tile per room:
+a room is the lights' names without their numbers, so "Master Bedroom 1" to
+"Master Bedroom 3" are one tile. Name lights in the Govee Home app to make
+rooms. Each tile switches and dims its whole room and sets a white or a color;
+a room with several lights lists them, and tapping one opens it on its own.
+All on / All off are at the top. A light Govee can't reach shows as offline.
+
+- **Turn it on:** set `GOVEE_API_KEY` on Railway (the same key as the bridge's
+  `govee_api_key`).
+- Hearth talks to Govee's developer API itself (`src/lib/govee/`); it doesn't go
+  through the home server, so the page works with the bridge down. It keeps the
+  device list 10 minutes and each light's state 20 seconds, and the page polls
+  every 30 seconds only while it is on screen: Govee's limits are per account
+  and Ember spends from the same account.
+- The ChatGPT connector has no light tools (Ember has its own, in the bridge).
 
 ## Music (Spotify)
 

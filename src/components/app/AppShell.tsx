@@ -10,6 +10,7 @@ import {
   CookingPot,
   Flame,
   House,
+  Lightbulb,
   ListChecks,
   Settings,
   type LucideIcon,
@@ -32,7 +33,7 @@ import { useHousehold } from "./Household";
 //
 //   wide   the bottom bar holds the people (who's looking), the five
 //          destinations as a dock, and any running timer, the countdown,
-//          Ember's microphone and Settings.
+//          Ember's microphone, the Lights page and Settings.
 //   phone  a slim top line (date, a running timer, the microphone, who's
 //          looking, Settings), the page scrolling beneath, and the same five
 //          destinations as a floating tab bar.
@@ -225,6 +226,7 @@ function Dock() {
 function WideBar() {
   const isActive = useIsActive();
   const settings = isActive("/settings");
+  const lights = isActive("/lights");
   // The bar is full: while a timer's chip or the music button is showing, the
   // countdown gives up its name.
   const timing = useTimersRunning();
@@ -240,6 +242,16 @@ function WideBar() {
         <TimerChips />
         <HeaderCountdown compact={timing || music} />
         <EmberButton />
+        <Link
+          href="/lights"
+          aria-label="Lights"
+          aria-current={lights ? "page" : undefined}
+          className={`dock flex size-[3.75rem] shrink-0 items-center justify-center rounded-full transition-transform active:scale-90 ${
+            lights ? "text-fg" : "text-fg-soft"
+          }`}
+        >
+          <Lightbulb className="size-6" strokeWidth={lights ? 2.4 : 2} aria-hidden />
+        </Link>
         <Link
           href="/settings"
           aria-label="Settings"

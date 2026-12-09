@@ -207,7 +207,9 @@ get a key. To set them up:
 
 1. In the Govee Home app: Profile, then Settings, then Apply for API Key. The key comes by
    email. Asking for a new key cancels the old one.
-2. Put it in the config as `govee_api_key` and restart the service.
+2. Put it in the config as `govee_api_key` and restart the service. The wall's Lights page
+   uses the same key (`GOVEE_API_KEY` on Railway); asking Govee for a new key switches the old
+   one off, so a new key goes to both places.
 
 Ember can then list the lights with their state, turn them on or off, and set brightness,
 a color (by name or red, green, blue) or a color temperature, for one light, several, or
@@ -217,8 +219,9 @@ every light with that word in its name: name the lights in the Govee app accordi
 The bridge keeps the list of lights for 10 minutes and stays under Govee's limits by
 waiting when it has to. The facts it relies on (the address, the header, the limits) are
 at the top of `ember_bridge/govee.py` with the pages they came from. The requests are
-tested against a fake; they have not been tried against Govee itself, because there is no
-key yet.
+tested against a fake. Against Govee itself (key set 2026-12-08), listing the lights and
+reading their state work (11 lights); turning one on or off, brightness, color and color
+temperature have not been tried yet.
 
 ## Satellites (Voice PE)
 

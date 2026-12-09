@@ -8,7 +8,7 @@ Tandem and Enchanted Spoon through its own route handlers. The only things it
 stores itself are the family colors, the town the weather is for, the
 parent-entered allowance amounts and the family photos Home shows (see Storage). Weather comes
 from Open-Meteo (free, no key). README.md is the operator guide;
-`docs/app-spec.md` holds the decisions (D1–D13) and phase status;
+`docs/app-spec.md` holds the decisions (D1–D17) and phase status;
 `docs/enchanted-spoon-integration.md` and `docs/tada-integration-requirements.md`
 are the upstream contracts.
 
@@ -261,6 +261,27 @@ Run from PowerShell, or from WSL as
   machine, the home network and the tailnet). The bridge checks the CLI's own
   tool list every turn and kills a process that has anything else. Change those
   flags only with that test (`tests/test_e2e_real.py`) passing.
+
+## Lights (Govee, spec D17)
+
+- The lightbulb in the WIDE bar (beside Settings) opens `/lights`; the bar had no
+  room, so the countdown's name truncates sooner. Phones have no entry.
+- `src/lib/govee/`: `client.ts` (Govee's developer API, the same calls as the
+  bridge's `govee.py`), `actions.ts` (cache: device list 10 min, states 20 s on
+  `globalThis`; after a change it stores what it set instead of reading back;
+  a brightness/white/color for an off light sends power on first),
+  `mock.ts` (`HEARTH_LIGHTS_MOCK=1`, keeps changes in memory), `types.ts`
+  (`roomOf`: a room is the name minus its trailing number). One route,
+  `/api/lights` (GET list, POST one change for `[ids] | "all"`), in
+  `UNCOVERED_ROUTES`: the connector gets no house controls. Hook `useLights` in
+  `useHub.ts` polls every 30 s only while the page is visible.
+- Key: `GOVEE_API_KEY` on Railway AND `govee_api_key` in the bridge's config,
+  the same key. A new key from Govee switches the old one off: update both.
+- Govee facts (checked against the household account 2026-12-08): 11 lights
+  (H16B0, H600B, H6008); Kelvin ranges differ by model (1000-10000, 2700-6500,
+  2000-9000), so whites are clamped per light; a light in white mode reports
+  `colorRgb` 0. Limits: device list 30/min per account, state 30/min per light,
+  control 2/s per light.
 
 ## Music (Spotify, spec D16)
 

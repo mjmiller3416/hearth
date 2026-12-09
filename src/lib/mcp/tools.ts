@@ -100,6 +100,8 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "DELETE /api/music/connect": "Signing Spotify out is done by a person, in Settings → Music.",
   "GET /api/music/callback": "Where Spotify sends that browser back after sign-in.",
   "GET /api/music/token": "A screen that plays music itself asks for a short-lived Spotify token: plumbing, not an action.",
+  "GET /api/lights": "The Govee lights page on the wall. ChatGPT has no house controls; Ember has the lights through its own bridge tools.",
+  "POST /api/lights": "Switching the Govee lights from the wall. ChatGPT has no house controls; Ember has the lights through its own bridge tools.",
   "POST /api/allowance/pin":
     "The parent PIN guards the wall's screens; the connector is already limited to a parent by its connect password.",
 };
