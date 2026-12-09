@@ -494,6 +494,15 @@ them is a decision Mitchell has not made (spec D13).
   localabstract:webview_devtools_remote_<pid>`, then `/json`).
 - Still off: `websiteIntegration` (Fully's JavaScript interface, which
   `ScreenKeepers` calls) and `autoplayAudio`.
+- Its touchscreen takes a pen, so the browser reports `any-pointer: fine` and
+  `useDeviceClass()` guessed "personal". The wall's `hearth.device` is set to
+  `wall` (2026-12-09); a reset tablet needs it again.
+- Sound goes to a paired WONDERBOOM 4 (Bluetooth, music profile only). An open
+  microphone WITH echo cancellation puts Android in call mode and pulls every
+  sound back to the built-in speaker, so on the wall the microphone opens
+  without it (`Microphone.wantsEchoCancellation()` in `ember/audio.ts`). Its
+  local prefs: `emberWake` and `musicSpeaker` on; "Hearth Wall" is the usual
+  Spotify speaker.
 
 ## Git and deploy
 

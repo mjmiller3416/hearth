@@ -100,6 +100,11 @@ function subscribeDevice(listener: () => void): () => void {
   };
 }
 
+/** This screen's class, read now (browser only; for code outside React). */
+export function currentDeviceClass(): DeviceClass {
+  return detect();
+}
+
 /** This screen's class. "personal" during SSR and hydration. */
 export function useDeviceClass(): DeviceClass {
   return useSyncExternalStore(subscribeDevice, detect, () => "personal");

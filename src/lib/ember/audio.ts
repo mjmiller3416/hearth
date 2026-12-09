@@ -6,6 +6,8 @@
 // short silence. That is enough for someone talking to a screen; the bridge
 // does the real work of understanding.
 
+import { currentDeviceClass } from "@/lib/prefs";
+
 /** What the bridge's speech-to-text wants. */
 const TARGET_RATE = 16_000;
 /** One measuring frame, in seconds. */
@@ -116,6 +118,21 @@ export class Microphone {
   /** Ends the recording in progress, if any. */
   private endListen: (() => void) | null = null;
 
+  /**
+   * Whether to ask the browser for echo cancellation. Not on the wall: on
+   * Android, an open microphone with echo cancellation puts the tablet in
+   * "call" audio mode (MODE_IN_COMMUNICATION), which sends ALL of its sound,
+   * music and Ember's voice included, to the built-in speaker instead of the
+   * Bluetooth speaker the wall plays through (checked on the wall 2026-12-09;
+   * noise suppression and gain control don't do this). The wall listens all
+   * the time, so it would never leave call mode. The price: the wall hears
+   * its own music, so its name is harder to catch over loud music. Ember's
+   * own voice doesn't matter: the wake loop is paused during a turn.
+   */
+  static wantsEchoCancellation(): boolean {
+    return currentDeviceClass() !== "wall";
+  }
+
   /** True when this browser can record at all (needs HTTPS or localhost). */
   static supported(): boolean {
     return typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof AudioWorkletNode !== "undefined";
@@ -145,7 +162,12 @@ export class Microphone {
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: {
+          channelCount: 1,
+          echoCancellation: Microphone.wantsEchoCancellation(),
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
       });
     } catch (err) {
       const name = (err as DOMException)?.name;
