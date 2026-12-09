@@ -35,9 +35,13 @@ export type ListenResult =
 
 /** Why the microphone couldn't be used, in words for the screen. */
 export class MicError extends Error {
-  constructor(message: string) {
+  /** True when the browser refused permission (a setting), as opposed to having no microphone. */
+  readonly blocked: boolean;
+
+  constructor(message: string, blocked = false) {
     super(message);
     this.name = "MicError";
+    this.blocked = blocked;
   }
 }
 
@@ -145,10 +149,12 @@ export class Microphone {
       });
     } catch (err) {
       const name = (err as DOMException)?.name;
+      const refused = name === "NotAllowedError" || name === "SecurityError";
       throw new MicError(
-        name === "NotAllowedError" || name === "SecurityError"
+        refused
           ? "I need the microphone. Allow it for Hearth in this browser's settings."
           : "I couldn't find a microphone on this screen.",
+        refused,
       );
     }
     const ctx = new AudioContext();

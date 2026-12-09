@@ -12,7 +12,7 @@ import { setPref, usePref } from "@/lib/prefs";
 // someone turns it on here, because it means an open microphone in the room.
 
 export function EmberSettings() {
-  const { status, canListen, wakeArmed } = useEmber();
+  const { status, canListen, wakeArmed, micBlocked } = useEmber();
   const wake = usePref("emberWake") === "on";
 
   if (!status) return <p className="text-body text-fg-soft">Checking…</p>;
@@ -34,6 +34,13 @@ export function EmberSettings() {
           ? `${WAKE_WORD} is ready. Tap the microphone in the bar and ask.`
           : `${WAKE_WORD} can\u2019t reach the home server right now.`}
       </p>
+      {micBlocked && (
+        <p className="text-small text-bad">
+          This browser is blocking the microphone, so {WAKE_WORD} can&rsquo;t hear on this screen. In a kiosk
+          browser, turn on microphone access for web pages in its settings and give the app Android&rsquo;s
+          microphone permission, then reload. Until then, tap the microphone and type your question.
+        </p>
+      )}
 
       <div className="flex flex-col gap-2 border-t border-line pt-5">
         <div className="flex items-center justify-between gap-4">
@@ -55,7 +62,9 @@ export function EmberSettings() {
             : wake
               ? wakeArmed
                 ? `On. This screen\u2019s microphone stays open. Each thing it hears is sent through Hearth to the home server, which checks for \u201c${WAKE_WORD}\u201d. Nothing is kept, and only a question for ${WAKE_WORD} goes any further.`
-                : "On, but the microphone isn\u2019t open yet. Touch the screen once to start it."
+                : micBlocked
+                  ? "On, but it can\u2019t listen while this browser blocks the microphone."
+                  : "On, but the microphone isn\u2019t open yet. Touch the screen once to start it."
               : `Off: ${WAKE_WORD} only listens after you tap the microphone.`}
         </p>
       </div>

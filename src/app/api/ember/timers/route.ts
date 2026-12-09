@@ -2,6 +2,7 @@ import { requireDevice } from "@/lib/auth";
 import { fail, NOT_JSON, readJson, toResponse } from "@/lib/action";
 import { changedStamps } from "@/lib/ember/changes";
 import { listTimers, setTimer } from "@/lib/ember/timers";
+import { noteScreen } from "@/lib/screens";
 
 // GET  /api/ember/timers : the timers and alarms running or ringing, plus
 //                          `changed`: when Ember last changed each area with no
@@ -13,6 +14,8 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const denied = await requireDevice();
   if (denied) return denied;
+  // Every open screen asks here, which makes it the place to see what they are.
+  await noteScreen();
   const listed = await listTimers();
   if (listed.status >= 400) return toResponse(listed);
   return toResponse({ ...listed, body: { ...(listed.body as object), changed: changedStamps() } });

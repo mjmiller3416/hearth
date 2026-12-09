@@ -38,6 +38,12 @@ export interface EmberState {
   wakeArmed: boolean;
   /** False when this browser can't record (no microphone, or not HTTPS). */
   canListen: boolean;
+  /**
+   * True when the browser refused the microphone even though the page has been
+   * touched: a setting is in the way (a kiosk browser's, usually), not a
+   * missing first tap.
+   */
+  micBlocked: boolean;
 }
 
 const QUESTION = { noSpeechMs: 7000, silenceMs: 850, maxMs: 15_000 };
@@ -57,6 +63,7 @@ let state: EmberState = {
   error: null,
   wakeArmed: false,
   canListen: false,
+  micBlocked: false,
 };
 const listeners = new Set<() => void>();
 
@@ -321,6 +328,17 @@ function pauseWake(): void {
 }
 
 /**
+ * Remember whether the browser itself is refusing the microphone. A refusal on
+ * a page nobody has touched yet may only be the browser waiting for a tap, so
+ * it counts only once the page has been touched. Pass nothing after a success.
+ */
+function noteMic(err?: unknown): void {
+  const touched = navigator.userActivation?.hasBeenActive ?? true;
+  const blocked = err instanceof MicError && err.blocked && touched;
+  if (blocked !== state.micBlocked) set({ micBlocked: blocked });
+}
+
+/**
  * Turn "listen for your name" on or off for this page. Turning it on opens the
  * microphone, so it must come from a tap (the browser asks permission).
  */
@@ -338,11 +356,13 @@ export async function armWake(on: boolean, silent = false): Promise<boolean> {
   } catch (err) {
     wakeWanted = false;
     set({ wakeArmed: false });
+    noteMic(err);
     // On a page that has just loaded the browser may want a tap first: the
     // caller tries again then, so there is nothing to show yet.
     if (!silent && err instanceof MicError) fail(err.message);
     return false;
   }
+  noteMic();
   set({ wakeArmed: true });
   resumeWake();
   return true;
@@ -364,8 +384,10 @@ export async function ask(): Promise<void> {
     await mic.open();
   } catch (err) {
     fail(err instanceof MicError ? err.message : "I couldn't open the microphone.");
+    noteMic(err);
     return;
   }
+  noteMic();
   await listenAndAsk();
 }
 
