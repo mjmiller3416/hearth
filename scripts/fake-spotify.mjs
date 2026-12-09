@@ -34,10 +34,21 @@ const track = (id, name, artist, album, explicit = false) => ({
 });
 
 /** What a search answers, by kind. The words in `q` pick special cases (see `find`). */
-function find(q, kind) {
+function find(q, kind, offset) {
   const text = q.toLowerCase();
   if (text.includes("nothing")) return [];
   if (kind === "track") {
+    // More by one artist (Hearth's songs after a requested song): 10 a page, two pages.
+    const byArtist = text.match(/^artist:"(.+)"$/);
+    if (byArtist) {
+      const who = byArtist[1] === "queen" ? "Queen" : byArtist[1];
+      const start = Number(offset ?? 0);
+      const page = [];
+      for (let i = start; i < Math.min(start + 10, 14); i++) page.push(track(`q${i}`, `${who} Song ${i}`, who, "Greatest Hits"));
+      // The requested song again, and someone else's song that mentions them: neither belongs after it.
+      if (start === 0) page.unshift(track("bohemian-live", "Bohemian Rhapsody", who, "Live"), track("cover1", `A ${who} Tribute`, "Cover Band", "Covers"));
+      return page.slice(0, 10);
+    }
     if (text.includes("only explicit")) return [track("x1", "Only Explicit", "Loud Band", "Loud", true)];
     if (text.includes("explicit")) {
       return [track("x2", "Explicit Song", "Loud Band", "Loud", true), track("c2", "Explicit Song (Clean)", "Loud Band", "Loud")];
@@ -213,7 +224,7 @@ export async function startFakeSpotify(port) {
         const kind = query.type;
         if (!query.q || !kind) return apiError(res, 400, "No search query");
         if (Number(query.limit ?? 5) > 10) return apiError(res, 400, "Invalid limit");
-        return json(res, 200, { [`${kind}s`]: { items: find(query.q, kind) } });
+        return json(res, 200, { [`${kind}s`]: { items: find(query.q, kind, query.offset) } });
       }
       case "PUT /me/player/play": {
         const device = target();

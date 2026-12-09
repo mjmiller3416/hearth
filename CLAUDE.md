@@ -211,6 +211,8 @@ Run from PowerShell, or from WSL as
   tools (`emberTools()`), run through `POST /api/ember/bridge/tools`, so the
   same allowlists hold. A tool that writes tells the screen which areas changed
   (`changed` event → `hearth:changed` on `window` → `useUpstream` refetches).
+- Her voice is **Nora** (Mitchell, 2026-12-09): `voice` in the bridge's
+  config.json, not the repo.
 - Her name is **Penelope** (Ember until 2026-12-09, Maryann's choice); the
   code keeps the ember names. The name is `WAKE_WORD` in
   `src/lib/ember/types.ts` and again in `ember-bridge/ember_bridge/wake.py`
@@ -353,10 +355,23 @@ Run from PowerShell, or from WSL as
   The wall IS a WebView: Fully Kiosk Browser (`de.ozerov.fully`, Android 16;
   seen in the `[screen]` log line, 2026-12-08), so it is the unproven case.
   Fully's DRM setting (`protectedContent`) is on since 2026-12-09 and the
-  wall's page then got Widevine (`requestMediaKeySystemAccess`); no song has
-  played there yet. Fully's "Autoplay Audio" only covers static `<audio>` tags.
+  wall's page then got Widevine (`requestMediaKeySystemAccess`). Songs play
+  there since 2026-12-09, including one sent to a freshly loaded, untouched
+  page (no "touch the screen" prompt). The WebView started sound without a
+  touch even with Fully's `autoplayAudio` off (`autoplayVideos` was on);
+  both are on now.
   A WONDERBOOM 4 Bluetooth speaker is paired to the tablet (2026-12-09), so
   the tablet's sound comes out of it while it's on.
+- A requested SONG is played with up to 20 more by its first artist after it
+  (`songsAfter` in `actions.ts`, two `artist:"…"` searches, shuffled).
+  Playing `uris: [one]` alone made "skip" restart the song and the music stop
+  at its end (Mitchell, 2026-12-09). Spotify's recommendations API is closed
+  to new apps, so this is the "radio".
+- Ducking (`duckScreenSpeaker`): the screen speaker drops to 20% while
+  Penelope is busy and fades back 2.5 s after she goes idle, so one exchange
+  is one dip. It was an instant jump at every phase change, which read as the
+  volume "going up and down" (2026-12-09). Keep the dip: the wall's mic has no
+  echo cancellation.
 - `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,
   search; records every request). `SPOTIFY_ACCOUNTS_URL` / `SPOTIFY_API_URL`
   point Hearth at it and are ignored in production. Run it alone for the
@@ -505,7 +520,7 @@ them is a decision Mitchell has not made (spec D13).
   DevTools are reachable over adb (`adb forward tcp:9333
   localabstract:webview_devtools_remote_<pid>`, then `/json`).
 - Still off: `websiteIntegration` (Fully's JavaScript interface, which
-  `ScreenKeepers` calls) and `autoplayAudio`.
+  `ScreenKeepers` calls). `autoplayAudio` on since 2026-12-09.
 - Its touchscreen takes a pen, so the browser reports `any-pointer: fine` and
   `useDeviceClass()` guessed "personal". The wall's `hearth.device` is set to
   `wall` (2026-12-09); a reset tablet needs it again.

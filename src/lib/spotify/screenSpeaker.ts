@@ -21,6 +21,17 @@ const SDK_TIMEOUT_MS = 15_000;
 const START_VOLUME = 0.8;
 /** While Ember listens or speaks, the music drops to this share of its volume. */
 const DUCK_TO = 0.2;
+/**
+ * The music comes back up only after Ember has been quiet this long, so one
+ * exchange (listen, think, answer, listen for a reply) is one dip rather than
+ * a swell between every step. The wall's microphone has no echo cancellation,
+ * so the dip itself has to stay: it is what lets the speech model hear over
+ * the music.
+ */
+const UNDUCK_AFTER_MS = 2500;
+/** Volume changes glide over this long instead of jumping. */
+const FADE_MS = 400;
+const FADE_STEPS = 8;
 /** How long a screen may say "Starting" before it says something more useful. */
 const READY_TIMEOUT_MS = 15_000;
 /** What a screen says when its browser has no protected playback at all. */
@@ -77,6 +88,11 @@ let generation = 0;
 let sdk: Promise<void> | null = null;
 /** The volume before Ember ducked it, or null when it isn't ducked. */
 let ducked: { from: number; to: number } | null = null;
+/** Whether Ember wants the music down; the volume follows it one change at a time. */
+let duckWanted = false;
+let unduckTimer: ReturnType<typeof setTimeout> | undefined;
+/** The volume change in progress: changes run one after another, never interleaved. */
+let duckChain: Promise<void> = Promise.resolve();
 
 function set(next: ScreenSpeakerState): void {
   state = next;
@@ -257,7 +273,9 @@ export function whenScreenSpeakerReady(timeoutMs: number): Promise<string | null
 export function stopScreenSpeaker(): void {
   generation++;
   window.removeEventListener("pointerdown", onTouch);
+  clearTimeout(unduckTimer);
   ducked = null;
+  duckWanted = false;
   if (player) {
     try {
       player.disconnect();
@@ -274,28 +292,50 @@ export function activateScreenSpeaker(): void {
   onTouch();
 }
 
-/**
- * Turn the music down while Ember listens or speaks, and back up after. If
- * someone changed the volume meanwhile ("Ember, turn it up"), their change
- * stands.
- */
-export async function duckScreenSpeaker(on: boolean): Promise<void> {
+/** Move the player's volume from `from` to `to` in small steps. */
+async function glide(p: SdkPlayer, from: number, to: number): Promise<void> {
+  for (let i = 1; i <= FADE_STEPS; i++) {
+    await p.setVolume(from + ((to - from) * i) / FADE_STEPS);
+    if (i < FADE_STEPS) await new Promise((r) => setTimeout(r, FADE_MS / FADE_STEPS));
+  }
+}
+
+/** Bring the player to what `duckWanted` says, once. Runs on `duckChain`. */
+async function settleDuck(): Promise<void> {
   const p = player;
-  if (!p || state.status !== "ready") return;
+  if (!p || state.status !== "ready") {
+    ducked = null;
+    return;
+  }
   try {
-    if (on) {
-      if (ducked) return;
+    if (duckWanted && !ducked) {
       const from = await p.getVolume();
       const to = from * DUCK_TO;
       ducked = { from, to };
-      await p.setVolume(to);
-    } else if (ducked) {
+      await glide(p, from, to);
+    } else if (!duckWanted && ducked) {
       const { from, to } = ducked;
       ducked = null;
       const current = await p.getVolume();
-      if (Math.abs(current - to) < 0.02) await p.setVolume(from);
+      // Someone changed the volume meanwhile ("Penelope, turn it up"): theirs stands.
+      if (Math.abs(current - to) < 0.02) await glide(p, current, from);
     }
   } catch {
     ducked = null;
   }
+}
+
+/**
+ * Turn the music down while Ember listens or speaks, and back up once she has
+ * been quiet for a moment (`UNDUCK_AFTER_MS`). If someone changed the volume
+ * meanwhile, their change stands.
+ */
+export function duckScreenSpeaker(on: boolean): void {
+  clearTimeout(unduckTimer);
+  const settle = (wanted: boolean) => {
+    duckWanted = wanted;
+    duckChain = duckChain.then(settleDuck);
+  };
+  if (on) settle(true);
+  else unduckTimer = setTimeout(() => settle(false), UNDUCK_AFTER_MS);
 }

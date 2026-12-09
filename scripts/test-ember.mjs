@@ -564,7 +564,10 @@ async function music() {
     const songSent = spotify.seen("PUT", "/v1/me/player/play").at(-1);
     check("a song with no speaker named goes to the usual one", song.body?.ok === true && song.body.result.speaker === "Living Room TV" &&
       song.body.result.playing.by === "Queen" && songSent.query.device_id === "dev-tv" && songSent.body.uris?.[0] === "spotify:track:bohemian", JSON.stringify(song.body));
-    check("the artist was part of the search", spotify.seen("GET", "/v1/search").at(-1).query.q === "Bohemian Rhapsody Queen");
+    check("the artist was part of the search", spotify.seen("GET", "/v1/search").some((s) => s.query.q === "Bohemian Rhapsody Queen"));
+    const after = songSent.body.uris?.slice(1) ?? [];
+    check("more songs by the same artist follow it, so skip moves on",
+      after.length >= 8 && after.length <= 20 && new Set(after).size === after.length && after.every((u) => /^spotify:track:q\d+$/.test(u)), JSON.stringify(songSent.body.uris));
     const artist = await tool("play_music", { query: "Queen", kind: "artist" }, null);
     check("an artist plays as an artist", artist.body?.ok === true && spotify.seen("PUT", "/v1/me/player/play").at(-1).body.context_uri === "spotify:artist:r1");
 

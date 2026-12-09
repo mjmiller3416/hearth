@@ -287,8 +287,45 @@ function byLine(item: RawItem, kind: MusicKind): string {
   return (item.artists ?? []).map((a) => a.name).join(", ");
 }
 
+/** How many songs follow a requested song, so it doesn't stop (or restart on "skip") after one. */
+const SONGS_AFTER = 20;
+
 /**
- * POST /api/music/play : find something by name and play it.
+ * Songs to play after `pick`: more by its first artist, shuffled, without the
+ * song itself or another version of it. Spotify's recommendations aren't open
+ * to new apps, so this is the household's "radio". Best effort: a failed
+ * search only means the song plays alone.
+ */
+async function songsAfter(pick: RawItem): Promise<string[]> {
+  const artist = pick.artists?.[0]?.name?.replace(/"/g, "");
+  if (!artist) return [];
+  try {
+    const pages = await Promise.all([0, 10].map((offset) => search(`artist:"${artist}"`, "track", 10, offset)));
+    const seen = new Set([pick.name.toLowerCase()]);
+    const songs: string[] = [];
+    for (const t of pages.flat()) {
+      const name = t.name.toLowerCase();
+      if (t.uri === pick.uri || seen.has(name)) continue;
+      if (t.explicit === true && !explicitAllowed()) continue;
+      // Only songs where that artist really is on it (search also matches by mention).
+      if (!(t.artists ?? []).some((a) => a.name.toLowerCase() === artist.toLowerCase())) continue;
+      seen.add(name);
+      songs.push(t.uri);
+    }
+    for (let i = songs.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [songs[i], songs[j]] = [songs[j], songs[i]];
+    }
+    return songs.slice(0, SONGS_AFTER);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * POST /api/music/play : find something by name and play it. A song is
+ * followed by more from the same artist (`songsAfter`), so skip moves on and
+ * the music doesn't stop when the song ends.
  * `{ query, kind: track|album|artist|playlist, artist?, speaker?, queue? }`.
  * A song Spotify marks explicit is skipped unless HEARTH_MUSIC_EXPLICIT=1.
  */
@@ -322,7 +359,10 @@ export async function playMusic(input: unknown): Promise<ActionResult> {
     }
     const where = await pickSpeaker(args.speaker);
     if (!where.ok) return where.result;
-    await startPlayback(where.speaker.id, kind === "track" ? { uris: [pick.uri] } : { contextUri: pick.uri });
+    await startPlayback(
+      where.speaker.id,
+      kind === "track" ? { uris: [pick.uri, ...(await songsAfter(pick))] } : { contextUri: pick.uri },
+    );
     invalidateNow();
     return ok({ playing, speaker: where.speaker.name });
   } catch (err) {

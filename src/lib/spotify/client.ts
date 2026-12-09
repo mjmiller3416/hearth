@@ -280,9 +280,9 @@ export async function getPlayer(): Promise<RawPlayer | null> {
 }
 
 /** The catalog's best matches of one kind, best first. */
-export async function search(query: string, kind: string, limit: number): Promise<RawItem[]> {
+export async function search(query: string, kind: string, limit: number, offset = 0): Promise<RawItem[]> {
   const body = await spotify<Record<string, { items?: (RawItem | null)[] }>>("GET", "/search", {
-    query: { q: query, type: kind, limit },
+    query: { q: query, type: kind, limit, ...(offset ? { offset } : {}) },
   });
   const items = body?.[`${kind}s`]?.items;
   // A playlist the account can't see comes back as null.

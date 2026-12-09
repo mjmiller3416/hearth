@@ -138,7 +138,7 @@ function ScreenSpeakerMount({ connected }: { connected: boolean }) {
   }, [mounted, on, connected, name]);
 
   useEffect(() => {
-    void duckScreenSpeaker(busy);
+    duckScreenSpeaker(busy);
   }, [busy]);
 
   if (!mounted || speaker.status !== "needs-tap") return null;
