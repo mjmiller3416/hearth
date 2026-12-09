@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { getPublicOrigin } from "@/lib/mcp/config";
-import { exchangeCode, getProfile } from "./client";
+import { exchangeCode, getProfile, holdAccess } from "./client";
 import { accountsBase, redirectUri, spotifyApp, SPOTIFY_SCOPES } from "./config";
 import { updateLink } from "./store";
 
@@ -101,6 +101,8 @@ export async function finishConnect(req: Request): Promise<Response> {
       // The chosen speaker survives signing the same account in again.
       speaker: current?.account.id === profile.id ? current.speaker : null,
     }));
+    // Only now is this the connected account: from here its token is the one to use.
+    holdAccess(tokens.accessToken, tokens.expiresIn);
     return back("connected", secure);
   } catch (err) {
     // Never the tokens or the code: only what kind of failure it was.

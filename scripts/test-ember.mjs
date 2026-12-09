@@ -550,6 +550,20 @@ async function music() {
     const back = new URL((await fetch(begin.headers.get("location"), { redirect: "manual" })).headers.get("location"));
     await asDevice(back.pathname + back.search, { headers: { cookie: `${cookie}; ${stateCookie}` } });
     check("connecting again works", (await status()).connected === true);
+
+    // A second sign-in that fails after Spotify handed over its tokens (the
+    // profile read breaks) must leave the first one in charge, token included.
+    await tool("list_speakers", {}, null);
+    const inUse = spotify.log.at(-1).token;
+    const again = await asDevice("/api/music/connect");
+    const againCookie = cookieOf(again, "hearth_spotify_state");
+    const againBack = new URL((await fetch(again.headers.get("location"), { redirect: "manual" })).headers.get("location"));
+    state.failProfile = true;
+    const failed = await asDevice(againBack.pathname + againBack.search, { headers: { cookie: `${cookie}; ${againCookie}` } });
+    const strayToken = `access-${state.counters.access}`;
+    check("a sign-in that breaks halfway says it failed", failed.headers.get("location") === "/settings?music=failed" && strayToken !== inUse, failed.headers.get("location") ?? "");
+    await tool("list_speakers", {}, null);
+    check("and the account already connected keeps its own token", (await status()).connected === true && spotify.log.at(-1).token === inUse, `${spotify.log.at(-1).token} vs ${inUse}`);
     check("disconnect needs a paired browser", (await fetch(`${BASE}/api/music/connect`, { method: "DELETE" })).status === 401);
     check("disconnect", (await asDevice("/api/music/connect", { method: "DELETE" })).status === 204 && (await status()).connected === false);
   }

@@ -78,7 +78,8 @@ async function tokenRequest(params: Record<string, string>): Promise<TokenRespon
   };
 }
 
-function remember(token: string, expiresIn: number): void {
+/** Hold an access token for the account whose sign-in is stored. */
+export function holdAccess(token: string, expiresIn: number): void {
   held.access = { token, expiresAt: Date.now() + expiresIn * 1000 };
 }
 
@@ -87,11 +88,16 @@ export function forgetAccess(): void {
   held.access = null;
 }
 
-/** Trade the code Spotify sent the browser back with for the account's tokens. */
-export async function exchangeCode(code: string, redirect: string): Promise<{ accessToken: string; refreshToken: string | null }> {
+/**
+ * Trade the code Spotify sent the browser back with for the account's tokens.
+ * The access token is NOT held here: the sign-in isn't stored yet and can
+ * still fail, and until it is stored these tokens may belong to a different
+ * account than the one Hearth is connected to. The caller holds it once the
+ * sign-in is saved (`holdAccess`).
+ */
+export async function exchangeCode(code: string, redirect: string): Promise<{ accessToken: string; refreshToken: string | null; expiresIn: number }> {
   const tokens = await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirect });
-  remember(tokens.access_token, tokens.expires_in);
-  return { accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? null };
+  return { accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? null, expiresIn: tokens.expires_in };
 }
 
 /** A fresh access token from the stored refresh token. One renewal at a time. */
@@ -114,11 +120,13 @@ function renew(): Promise<string> {
         throw err;
       }
       // Spotify sometimes hands out a new refresh token; the old one then stops working.
+      // Only for the sign-in this renewal was made with: if someone connected
+      // again meanwhile, their new token must not be overwritten by this one.
       const rotated = tokens.refresh_token;
       if (rotated && rotated !== link.refreshToken) {
-        await updateLink((current) => (current ? { ...current, refreshToken: rotated } : current));
+        await updateLink((current) => (current && current.refreshToken === link.refreshToken ? { ...current, refreshToken: rotated } : current));
       }
-      remember(tokens.access_token, tokens.expires_in);
+      holdAccess(tokens.access_token, tokens.expires_in);
       return tokens.access_token;
     } finally {
       held.refreshing = null;

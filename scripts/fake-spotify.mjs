@@ -70,6 +70,8 @@ function freshState() {
     counters: { code: 0, access: 0, refresh: 0, refreshes: 0 },
     /** Hand out a new refresh token on the next refresh (the old one then stops working). */
     rotateNext: false,
+    /** Answer the next profile read with a 500 (a sign-in that fails after its code was traded). */
+    failProfile: false,
     /** Answer the next N Web API calls with 429 and this Retry-After. */
     slowDown: { calls: 0, retryAfter: 1 },
   };
@@ -83,7 +85,7 @@ function activate(state, id) {
 
 export async function startFakeSpotify(port) {
   const state = freshState();
-  /** Every request received: { method, path, query, body, auth }. */
+  /** Every request received: { method, path, query, body, token }. */
   const log = [];
 
   const json = (res, status, body) => {
@@ -110,7 +112,8 @@ export async function startFakeSpotify(port) {
         body = raw;
       }
     }
-    log.push({ method: req.method, path: url.pathname, query, body });
+    // `token` is the stand-in's own made-up bearer ("access-3"), kept so a test can tell which was used.
+    log.push({ method: req.method, path: url.pathname, query, body, token: (req.headers.authorization ?? "").replace(/^Bearer /, "") });
 
     // ── Sign-in ──
     if (req.method === "GET" && url.pathname === "/authorize") {
@@ -177,6 +180,10 @@ export async function startFakeSpotify(port) {
 
     switch (route) {
       case "GET /me":
+        if (state.failProfile) {
+          state.failProfile = false;
+          return apiError(res, 500, "Server error");
+        }
         return json(res, 200, state.account);
       case "GET /me/player/devices":
         return json(res, 200, { devices: state.devices });
