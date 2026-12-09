@@ -445,6 +445,29 @@
   animation-play-state: paused !important;
 }
 
+/* What the black cover says for a few seconds ("touch to wake"), then nothing.
+   It is the one animation that runs while the screen is off, and it rests at
+   invisible, so a browser that skips animations shows plain black. */
+.screen-hint {
+  opacity: 0;
+  animation: screen-hint 10s ease-out forwards;
+}
+:root[data-screen="off"] .screen-hint {
+  animation-play-state: running !important;
+}
+@keyframes screen-hint {
+  0% {
+    opacity: 0;
+  }
+  6%,
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 /* The big faint icon in a tile's corner. */
 .watermark {
   position: absolute;

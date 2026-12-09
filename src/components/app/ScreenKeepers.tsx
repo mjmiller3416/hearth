@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { appConfig, IDLE_HOME_MS, NIGHT_END, NIGHT_START } from "@/lib/config";
 import { zonedFields } from "@/lib/calendar/dates";
 import { setPref, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
 import {
+  clockLabel,
   isScreenOff,
   minutesOf,
   parseScreenSchedule,
@@ -113,6 +114,13 @@ type FullyKiosk = { turnScreenOff?: (keepAlive?: boolean) => void; turnScreenOn?
  * off. A touch wakes it for a couple of minutes (so does a timer going off, or
  * Ember answering to its name); at the "back on" time it wakes for the day.
  *
+ * It never goes dark under a hand: whether the off hours begin by the clock or
+ * because someone has just switched the schedule on, the black waits until the
+ * screen has been left alone for as long as a waking touch buys. And the black
+ * says how to get back for a few seconds, each time it appears and each time
+ * the display is switched on while still in its off hours: a lit black screen
+ * with nothing on it looks broken.
+ *
  * A web page cannot cut a display's power itself. Where the wall's browser can
  * (Fully Kiosk exposes `fully.turnScreenOff()`), this asks it to; everywhere
  * else black plus a released wake lock is as off as a page can make a screen.
@@ -137,7 +145,38 @@ export function ScreenSleep() {
     }
   }
   const off = windowId !== null;
-  const asleep = off && wokenIn !== windowId;
+
+  // When this screen was last used while lit (see above: off hours wait for it
+  // to be left alone). The clock ticks once a minute, so the black arrives two
+  // to three quiet minutes after the last touch.
+  const [usedAt, setUsedAt] = useState(0);
+  const inUse = clock !== null && clock.getTime() - usedAt < SCREEN_WAKE_MS;
+  const asleep = off && wokenIn !== windowId && !inUse;
+  const asleepNow = useRef(false);
+  useLayoutEffect(() => {
+    asleepNow.current = asleep;
+  });
+  useEffect(() => {
+    const used = () => {
+      // A touch on the black is the wake itself, handled by the cover below.
+      if (!asleepNow.current) setUsedAt(Date.now());
+    };
+    const events: (keyof WindowEventMap)[] = ["pointerdown", "keydown"];
+    events.forEach((e) => window.addEventListener(e, used, { passive: true }));
+    return () => events.forEach((e) => window.removeEventListener(e, used));
+  }, []);
+
+  // The hint on the black is shown again whenever the display comes back on
+  // while still asleep (someone pressed the tablet's power button).
+  const [hintShown, setHintShown] = useState(0);
+  useEffect(() => {
+    if (!asleep) return;
+    const seen = () => {
+      if (document.visibilityState === "visible") setHintShown((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [asleep]);
 
   useIdleReset(() => setWokenIn(null), { timeoutMs: SCREEN_WAKE_MS, enabled: off && !asleep });
 
@@ -176,14 +215,23 @@ export function ScreenSleep() {
   );
 
   if (!asleep) return null;
+  const wake = () => setWokenIn(windowId);
   return (
     // Woken on the click, not the touch-down: the black stays under the finger
     // until it lifts, so the waking tap can't land on a control beneath it.
     <button
       type="button"
-      onClick={() => setWokenIn(windowId)}
+      onClick={wake}
+      // A long press or a swipe never becomes a click. The finger lifting wakes
+      // it too, a beat later for the same reason as above.
+      onPointerUp={() => setTimeout(wake, 150)}
+      onContextMenu={(e) => e.preventDefault()}
       aria-label="The screen is off. Touch to wake it."
-      className="fixed inset-0 z-[100] block cursor-none bg-black"
-    />
+      className="fixed inset-0 z-[100] flex cursor-none items-end justify-center bg-black pb-[18vh]"
+    >
+      <span key={hintShown} className="screen-hint font-display text-lead text-white/70">
+        Screen off{schedule ? ` until ${clockLabel(schedule.on)}` : ""}. Touch anywhere to wake it.
+      </span>
+    </button>
   );
 }

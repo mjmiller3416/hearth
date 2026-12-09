@@ -51,8 +51,10 @@ lights on. A screen can also be set to listen for "Hey Ember". See
 [Ember](#ember-the-voice-assistant).
 
 **Screen off hours.** Any screen can turn itself off on a schedule (Settings →
-This screen → Screen off: an off time and a back-on time). A touch wakes it for
-two minutes; so does a timer going off.
+This screen → Screen off: an off time and a back-on time). It goes black once
+the screen has been left alone for a couple of minutes inside those hours, never
+while someone is using it, and the black says "Touch anywhere to wake it" for a
+few seconds. A touch wakes it for two minutes; so does a timer going off.
 
 **Weather.** Choose the town once in Settings → Weather (type a town or ZIP
 code and pick the match). Home then shows the conditions under the clock, and

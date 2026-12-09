@@ -123,7 +123,7 @@ export function ScreenSettings() {
         )}
         <p className="text-small text-fg-faint">
           {schedule
-            ? "Between those times this screen goes black and stops keeping the display awake, so it can power down. Touch it to wake it for a couple of minutes. Only this screen follows the schedule."
+            ? "Between those times this screen goes black once it has been left alone for a couple of minutes, and stops keeping the display awake so it can power down. Touch it to wake it for a couple of minutes. Only this screen follows the schedule."
             : "Off: this screen stays on around the clock."}
         </p>
       </div>

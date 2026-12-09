@@ -166,6 +166,17 @@ Run from PowerShell, or from WSL as
   power any other way.
 - A touch wakes it for two minutes. Things that happen without a touch call
   `wakeScreen()` (a timer ringing, Ember answering to its name).
+- It never goes dark under a hand. On 2026-12-08 Mitchell switched the schedule
+  on at 10:30 PM, the default hours (10 PM to 6 AM) began at once and he could
+  not wake the wall. Since then the black waits until the screen has gone
+  untouched for two to three minutes (`usedAt` in `ScreenSleep`), wakes on a
+  click or on a finger lifting (a long press never becomes a click), and says
+  "Touch anywhere to wake it" for ten seconds each time it appears or the
+  display comes back on (`.screen-hint`, the one animation that runs while
+  off).
+- A wall that is stuck dark can be woken from here: set a short timer with
+  `POST /api/ember/timers` (device cookie, under `railway run`). A ringing
+  timer calls `wakeScreen()` on every open screen.
 - `useIdleHold(active, maxMs)` (`useIdleReset.ts`) is how something being read
   rather than touched (a recipe, the photo viewer, Ember talking) puts off every
   idle reset, the return to Today included.
@@ -195,7 +206,10 @@ Run from PowerShell, or from WSL as
   microphone, a stream and a speaker); `audio.ts` has the recorder (loudness
   endpointing, no model) and the PCM player; `src/components/ember/` draws it.
   `Microphone.open()` is single-flight: two callers once opened two streams
-  into one recorder and the audio came out interleaved.
+  into one recorder and the audio came out interleaved. A browser that refuses
+  the microphone (`MicError.blocked`; a kiosk WebView does unless its app
+  allows it) sets `micBlocked` in the store, only once the page has been
+  touched, and Settings then says a setting is in the way, not a missing tap.
 - `Permissions-Policy` in `next.config.ts` allows `microphone=(self)`.
   "Listen for Hey Ember" is per device, off by default (`hearth.emberWake`).
 - Timers (`timers.json` in the data dir) are Hearth's own and work without the
@@ -442,6 +456,10 @@ them is a decision Mitchell has not made (spec D13).
   what it polls in Railway's HTTP log (RailQL
   `http{client_ua:"; wv)"} rollup count by path`): on 2026-12-08 the wall was
   still on the 2026-12-02 build hours after Ember shipped (no `/api/ember/*`).
+- Which app a screen runs inside: `src/lib/screens.ts` writes
+  `[screen] browser="…" inside="…"` to the deploy log once per browser per
+  process, from the timers poll. `inside` is the WebView's `X-Requested-With`
+  header (the kiosk app's package name), which the HTTP log doesn't keep.
 - Enchanted Spoon's side of the integration (`backend/app/api/hearth.py`) lives in
   the enchanted-spoon repo and ships through that repo's own `/git` workflow;
   its rules and hooks don't load from here.
