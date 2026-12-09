@@ -41,6 +41,8 @@
 > - **Hearth has a voice, Ember** (D15): ask out loud for anything the wall can
 >   do, plus timers, the lights and looking things up. It is meant to take the
 >   place of the Alexa in the room.
+> - **Ember plays music from Spotify** (D16), against Spotify's rule on voice
+>   control, by Mitchell's decision.
 
 ---
 
@@ -196,6 +198,16 @@ Mitchell asked for Hearth to replace the family's Alexa. The assistant is called
 - **Listening is a choice made on each screen.** By default Ember hears nothing until its button is tapped. "Listen for Hey Ember" is a per-device setting, off until someone turns it on. While on, the screen's microphone stays open and each thing it hears is sent through Hearth to the bridge, which transcribes it and drops it unless it begins with the name. Nothing shows on screen and nothing is kept for speech that wasn't for Ember. The setting's own text says this in plain words.
 - **Timers belong to Hearth, not to the bridge.** A timer or alarm is kept in Hearth's data folder, shows as a chip on every screen and rings on every screen until someone taps Stop. They work with the bridge down, and the ChatGPT connector can set them too. A ringing timer wakes a screen that is in its off hours (§6.4).
 - **When the bridge is down** the microphone is greyed and says so; nothing else on the wall is affected (§6.2 holds for Ember as for every other source).
+
+**D16 — Ember plays music from Spotify, knowing Spotify's policy says not to.** *(Added 2026-12-08.)*
+Mitchell asked for music by voice, Spotify preferred. What shapes it:
+
+- **The decision.** Spotify's Developer Policy (III.3) forbids an assistant that lets a person control Spotify by voice, with no exception for a private household. Mitchell was shown the clause and the alternatives (radio by voice with Spotify by touch only; no Spotify) and chose Spotify by voice. The accepted risk is Spotify switching the household's developer app off, which ends music and nothing else. Nobody but Mitchell changes this decision.
+- **Kept as small as the request allows.** The music tools are Ember's alone; the ChatGPT connector has none. Hearth asks Spotify for playback permissions only (state, control, and `streaming` so a screen can be a speaker): not the library, playlists or history. Nothing of Spotify's is stored beyond the sign-in itself (`spotify.json`: the refresh token, the account's name, the usual speaker).
+- **Hearth plays nothing itself.** It asks Spotify to play on a speaker the account can see. Which one: the speaker named; else the household's usual one (Settings); else the one music is on; else the only one; otherwise Ember asks.
+- **A family screen.** A song marked explicit is not picked by name unless `HEARTH_MUSIC_EXPLICIT=1`. The now-playing sheet shows the cover and title with "On Spotify", as Spotify asks.
+- **A screen can be a speaker.** "Play music on this screen" is per device and off by default. It is the one place an upstream token reaches a browser: Spotify's in-page player cannot start without the account's hour-long access token, so a paired screen with the switch on may fetch it (`GET /api/music/token`). The refresh token never leaves the server.
+- **The sign-in expires.** Spotify ends it about six months after it was made. Settings shows the date.
 
 **D12 — Family colors are customizable, and that preference is Hearth's one piece of persisted state.** *(Added in Phase 2. As of D13 it is one of two.)*
 Member color is load-bearing (D3, §7), so the household can tune it. The Settings view (§4.7) lets anyone recolor each member — and the shared "Family" color — from a fixed set of swatches. The choice is written to the single shared file in D1 (`HEARTH_DATA_DIR`) and injected as CSS custom-property overrides at first paint on every device, so the wall and a phone/laptop always agree and there is no recolor flash. This is the deliberate, bounded exception to "no persistence": it holds a preference, not household data, and nothing computes on it. Swatch set, the write path, and the fallback-when-no-volume behavior are all fixed; widening this file to hold anything else is a spec amendment.

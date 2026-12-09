@@ -11,7 +11,9 @@
 // a typed turn and a spoken one end to end (hand-off, events in order, speech
 // intact, unknown events dropped), tools (the list, a write that tells the
 // screen what changed, a refusal, the ones Ember must not have), timers and
-// alarms, stopping a turn, and a turn nobody takes. About a minute.
+// alarms, music (Spotify, played by scripts/fake-spotify.mjs: the sign-in, a
+// renewed and a withdrawn token, speakers, play, controls, refusals), stopping
+// a turn, and a turn nobody takes. About a minute.
 // Don't run it alongside test:mcp or test:home-base: two `next dev`s can't share .next.
 
 import { spawn, execFileSync } from "node:child_process";
@@ -19,12 +21,14 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FAKE_CLIENT, startFakeSpotify } from "./fake-spotify.mjs";
 
 const args = process.argv.slice(2);
 const baseArg = args.includes("--base") ? args[args.indexOf("--base") + 1] : null;
 const PORT = 3919;
 const BASE = baseArg ?? `http://localhost:${PORT}`;
 
+const SPOTIFY_PORT = 3991;
 const DEVICE = "test-device-token";
 const BRIDGE = "test-ember-bridge-token";
 const DATA_DIR = baseArg ? null : mkdtempSync(join(tmpdir(), "hearth-ember-test-"));
@@ -39,7 +43,13 @@ const TEST_ENV = {
   HEARTH_SCHEDULE_MOCK: "1",
   HEARTH_WEATHER_MOCK: "1",
   HOUSEHOLD_TIMEZONE: "America/New_York",
+  SPOTIFY_CLIENT_ID: FAKE_CLIENT.id,
+  SPOTIFY_CLIENT_SECRET: FAKE_CLIENT.secret,
+  SPOTIFY_ACCOUNTS_URL: `http://127.0.0.1:${SPOTIFY_PORT}`,
+  SPOTIFY_API_URL: `http://127.0.0.1:${SPOTIFY_PORT}/v1`,
 };
+/** The stand-in Spotify (only when this script starts the server itself). */
+let spotify = null;
 
 let passed = 0;
 const failures = [];
@@ -328,6 +338,8 @@ async function run() {
     check("all cleared", ((await (await asDevice("/api/ember/timers")).json()).timers ?? []).length === 0);
   }
 
+  if (spotify) await music();
+
   console.log("Stopping");
   {
     const waiting = next(15);
@@ -357,8 +369,195 @@ async function run() {
   }
 }
 
+/** Music: Spotify, with scripts/fake-spotify.mjs standing in for it. */
+async function music() {
+  const state = spotify.state;
+  const status = async () => (await asDevice("/api/music")).json();
+  const cookieOf = (res, name) => (res.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).find((c) => c.startsWith(`${name}=`)) ?? "";
+
+  console.log("Music: before anyone signs in");
+  {
+    const before = await status();
+    check("set up but not connected", before.configured === true && before.connected === false && before.now === null);
+    const list = await (await asBridge("/api/ember/bridge/tools")).json();
+    const names = (list.tools ?? []).map((t) => t.name);
+    check("Ember has the music tools", ["play_music", "control_music", "get_now_playing", "list_speakers"].every((n) => names.includes(n)), names.join(","));
+    const early = await tool("play_music", { query: "jazz", kind: "playlist" }, null);
+    check("asking for music says to connect Spotify", early.body?.ok === false && /isn't connected/.test(early.body.error), JSON.stringify(early.body));
+    check("the screen's token is refused too", (await asDevice("/api/music/token")).status === 409);
+  }
+
+  console.log("Music: signing in");
+  {
+    check("only a paired browser can start", (await fetch(`${BASE}/api/music/connect`, { redirect: "manual" })).status === 401);
+    const begin = await asDevice("/api/music/connect");
+    const to = new URL(begin.headers.get("location") ?? "http://x/");
+    const stateCookie = cookieOf(begin, "hearth_spotify_state");
+    check("it sends the browser to Spotify", begin.status === 302 && to.pathname === "/authorize" && to.searchParams.get("client_id") === FAKE_CLIENT.id &&
+      to.searchParams.get("response_type") === "code", begin.headers.get("location") ?? "");
+    check("back to Hearth's own callback", to.searchParams.get("redirect_uri") === `${BASE}/api/music/callback`);
+    check("asking only to see and control playback", to.searchParams.get("scope") === "user-read-playback-state user-modify-playback-state user-read-currently-playing streaming");
+    check("with a one-time state, also kept in a cookie", (to.searchParams.get("state") ?? "").length >= 24 && stateCookie.endsWith(to.searchParams.get("state")));
+
+    // Spotify (the stand-in) says yes and sends the browser back with a code.
+    const granted = await fetch(to, { redirect: "manual" });
+    const back = new URL(granted.headers.get("location"));
+    const forged = new URL(back);
+    forged.searchParams.set("state", "someone-elses-state");
+    const wrong = await asDevice(forged.pathname + forged.search, { headers: { cookie: `${cookie}; ${stateCookie}` } });
+    check("a state that isn't this browser's is turned away", wrong.status === 303 && wrong.headers.get("location") === "/settings?music=expired");
+    const noCookie = await asDevice(back.pathname + back.search);
+    check("so is a return without the state cookie", noCookie.headers.get("location") === "/settings?music=expired" && (await status()).connected === false);
+    check("an unpaired browser can't finish", (await fetch(back, { redirect: "manual", headers: { cookie: stateCookie } })).status === 401);
+    const done = await asDevice(back.pathname + back.search, { headers: { cookie: `${cookie}; ${stateCookie}` } });
+    check("the right browser finishes it", done.status === 303 && done.headers.get("location") === "/settings?music=connected", done.headers.get("location") ?? "");
+    const after = await status();
+    check("connected, as the account's name", after.connected === true && after.account === "The Test Family" && after.now === null, JSON.stringify(after));
+    const days = (Date.parse(after.signInEnds) - Date.now()) / 86_400_000;
+    check("and it says when Spotify will ask again", days > 179 && days <= 180, String(days));
+    check("the code can't be used twice", (await asDevice(back.pathname + back.search, { headers: { cookie: `${cookie}; ${stateCookie}` } })).headers.get("location") === "/settings?music=failed");
+    check("the failed second try didn't undo the sign-in", (await status()).connected === true);
+    check("nothing of Spotify's tokens is in what a screen reads", !/access-|refresh-/.test(JSON.stringify(after)));
+  }
+
+  console.log("Music: speakers");
+  {
+    const listed = await tool("list_speakers", {}, null);
+    const speakers = listed.body?.result?.speakers ?? [];
+    check("the speakers that take commands are listed", speakers.map((s) => s.name).join() === "Kitchen,Living Room TV", JSON.stringify(listed.body));
+    const unsure = await tool("play_music", { query: "jazz", kind: "playlist" }, null);
+    check("with two and no usual one, it asks which", unsure.body?.ok === false && unsure.body.status === 409 && /Kitchen and Living Room TV/.test(unsure.body.error), JSON.stringify(unsure.body));
+    const unknown = await tool("play_music", { query: "jazz", kind: "playlist", speaker: "garage" }, null);
+    check("a speaker that isn't there is named as missing", unknown.body?.ok === false && /garage/.test(unknown.body.error) && /Kitchen/.test(unknown.body.error));
+    check("nothing was started by either", spotify.seen("PUT", "/v1/me/player/play").length === 0);
+  }
+
+  console.log("Music: playing");
+  {
+    const waiting = next(15);
+    await sleep(200);
+    const made = await typed("play some jazz in the kitchen");
+    const turn = await waiting;
+    const reading = readAll(made.body.id);
+    const mark = spotify.log.length;
+    const played = await tool("play_music", { query: "jazz", kind: "playlist", speaker: "the kitchen speaker" }, turn.id);
+    const sent = spotify.seen("PUT", "/v1/me/player/play", mark)[0];
+    check("a playlist plays on the speaker that was named", played.body?.ok === true && played.body.result.speaker === "Kitchen" &&
+      played.body.result.playing.kind === "playlist" && played.body.result.playing.name === "jazz mix", JSON.stringify(played.body));
+    check("Spotify was asked for exactly that", sent?.query.device_id === "dev-kitchen" && sent.body?.context_uri === "spotify:playlist:p1", JSON.stringify(sent));
+    check("the search stayed within Spotify's limit", spotify.seen("GET", "/v1/search", mark)[0]?.query.limit === "10");
+    await post(turn.id, [{ type: "say", text: "Playing." }, { type: "done", spoken: false, expects_reply: false }]);
+    const changed = (await reading).events.filter((e) => e.type === "changed");
+    check("the screens are told the music changed", changed.length === 1 && changed[0].areas.join() === "music", JSON.stringify(changed));
+
+    const now = await status();
+    check("every screen sees what is on", now.now?.playing === true && now.now.item?.name === "First Song" && now.now.speaker?.name === "Kitchen" &&
+      now.now.item.art === "https://i.scdn.co/image/ctx1-300" && now.now.speaker.volume === 40, JSON.stringify(now.now));
+
+    const chosen = await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "dev-tv" }) });
+    check("the usual speaker can be chosen", chosen.status === 204 && (await status()).defaultSpeaker?.name === "Living Room TV");
+    check("a speaker that isn't showing can't be", (await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "dev-gone" }) })).status === 404);
+    const song = await tool("play_music", { query: "Bohemian Rhapsody", kind: "track", artist: "Queen" }, null);
+    const songSent = spotify.seen("PUT", "/v1/me/player/play").at(-1);
+    check("a song with no speaker named goes to the usual one", song.body?.ok === true && song.body.result.speaker === "Living Room TV" &&
+      song.body.result.playing.by === "Queen" && songSent.query.device_id === "dev-tv" && songSent.body.uris?.[0] === "spotify:track:bohemian", JSON.stringify(song.body));
+    check("the artist was part of the search", spotify.seen("GET", "/v1/search").at(-1).query.q === "Bohemian Rhapsody Queen");
+    const artist = await tool("play_music", { query: "Queen", kind: "artist" }, null);
+    check("an artist plays as an artist", artist.body?.ok === true && spotify.seen("PUT", "/v1/me/player/play").at(-1).body.context_uri === "spotify:artist:r1");
+
+    const clean = await tool("play_music", { query: "explicit song", kind: "track" }, null);
+    check("a song marked explicit is passed over for a clean one", clean.body?.ok === true && clean.body.result.playing.name === "Explicit Song (Clean)", JSON.stringify(clean.body));
+    const none = await tool("play_music", { query: "only explicit", kind: "track" }, null);
+    check("and refused when there is no clean one", none.body?.ok === false && none.body.status === 403 && /explicit/.test(none.body.error));
+    const missing = await tool("play_music", { query: "nothing here", kind: "album" }, null);
+    check("something Spotify doesn't have is said so", missing.body?.ok === false && missing.body.status === 404 && /couldn't find an album/.test(missing.body.error), JSON.stringify(missing.body));
+    check("a kind that isn't one is refused", (await tool("play_music", { query: "x", kind: "podcast" }, null)).body?.status === 400);
+    const queued = await tool("play_music", { query: "Next Up", kind: "track", queue: true }, null);
+    check("a song can be queued instead", queued.body?.ok === true && queued.body.result.queued.name === "Next Up" && state.player.queue.at(-1) === "spotify:track:t1");
+    const viaRoute = await asDevice("/api/music/play", json({ query: "dinner", kind: "playlist" }));
+    check("the wall's own route does the same", viaRoute.status === 200 && (await viaRoute.json()).speaker === "Living Room TV");
+  }
+
+  console.log("Music: controls");
+  {
+    const paused = await tool("control_music", { action: "pause" }, null);
+    check("pause", paused.body?.ok === true && state.player.is_playing === false);
+    const resumed = await tool("control_music", { action: "resume" }, null);
+    check("resume", resumed.body?.ok === true && state.player.is_playing === true);
+    await tool("control_music", { action: "next" }, null);
+    check("next", state.player.item.name === "Next Song");
+    const louder = await tool("control_music", { action: "louder" }, null);
+    check("louder is a step up from where it was", louder.body?.result?.volume === 70 && state.devices[1].volume_percent === 70, JSON.stringify(louder.body));
+    const set = await tool("control_music", { action: "volume", volume: 30 }, null);
+    check("a volume by number", set.body?.result?.volume === 30 && state.devices[1].volume_percent === 30);
+    check("volume without a number is refused", (await tool("control_music", { action: "volume" }, null)).body?.status === 400);
+    check("so is an action that isn't one", (await tool("control_music", { action: "explode" }, null)).body?.status === 400);
+    await tool("control_music", { action: "shuffle_on" }, null);
+    check("shuffle", state.player.shuffle === true);
+    const moved = await tool("control_music", { action: "move", speaker: "kitchen" }, null);
+    check("the music moves to another speaker", moved.body?.result?.speaker === "Kitchen" && state.devices[0].is_active === true && state.devices[1].is_active === false);
+    const asked = await tool("get_now_playing", {}, null);
+    check("what's playing, in words Ember can say", asked.body?.result?.item?.name === "Next Song" && asked.body.result.speaker === "Kitchen" && asked.body.result.playing === true, JSON.stringify(asked.body));
+    const touch = await asDevice("/api/music/control", json({ action: "pause" }));
+    check("a tap on the screen pauses it", touch.status === 200 && state.player.is_playing === false);
+    const token = await asDevice("/api/music/token");
+    const body = await token.json();
+    check("a paired screen can get the short-lived token to play music itself", token.status === 200 && /^access-/.test(body.token) && token.headers.get("cache-control") === "no-store");
+    check("an unpaired browser can't", (await fetch(`${BASE}/api/music/token`)).status === 401);
+  }
+
+  console.log("Music: when Spotify pushes back");
+  {
+    const before = state.counters.refreshes;
+    spotify.expireAccess();
+    const again = await tool("control_music", { action: "resume" }, null);
+    check("an expired token is renewed without anyone noticing", again.body?.ok === true && state.counters.refreshes === before + 1, JSON.stringify(again.body));
+    state.rotateNext = true;
+    spotify.expireAccess();
+    await tool("control_music", { action: "pause" }, null);
+    spotify.expireAccess();
+    const rotated = await tool("control_music", { action: "resume" }, null);
+    check("a replaced refresh token is kept and used next time", rotated.body?.ok === true && state.counters.refreshes === before + 3, `${state.counters.refreshes - before} renewals`);
+
+    state.slowDown = { calls: 1, retryAfter: 1 };
+    const slow = await tool("control_music", { action: "next" }, null);
+    check("a short \"slow down\" is waited out", slow.body?.ok === true);
+    state.slowDown = { calls: 5, retryAfter: 30 };
+    const busy = await tool("control_music", { action: "next" }, null);
+    state.slowDown.calls = 0;
+    check("a long one is said plainly", busy.body?.ok === false && /busy/.test(busy.body.error), JSON.stringify(busy.body));
+
+    for (const d of state.devices) d.is_active = false;
+    const quiet = await tool("control_music", { action: "pause" }, null);
+    check("pausing when nothing is on says so", quiet.body?.ok === false && /Nothing is playing/.test(quiet.body.error), JSON.stringify(quiet.body));
+    check("and the screens show nothing playing", (await status()).now === null);
+    const saved = state.devices;
+    state.devices = [];
+    const nowhere = await tool("play_music", { query: "jazz", kind: "playlist" }, null);
+    state.devices = saved;
+    check("no speaker at all is explained", nowhere.body?.ok === false && /can't see a speaker/.test(nowhere.body.error));
+
+    spotify.revoke();
+    const gone = await tool("play_music", { query: "jazz", kind: "playlist" }, null);
+    check("a sign-in Spotify withdrew reads as not connected", gone.body?.ok === false && /isn't connected/.test(gone.body.error), JSON.stringify(gone.body));
+    check("and Settings shows it needs connecting again", (await status()).connected === false);
+  }
+
+  console.log("Music: signing out");
+  {
+    const begin = await asDevice("/api/music/connect");
+    const stateCookie = cookieOf(begin, "hearth_spotify_state");
+    const back = new URL((await fetch(begin.headers.get("location"), { redirect: "manual" })).headers.get("location"));
+    await asDevice(back.pathname + back.search, { headers: { cookie: `${cookie}; ${stateCookie}` } });
+    check("connecting again works", (await status()).connected === true);
+    check("disconnect needs a paired browser", (await fetch(`${BASE}/api/music/connect`, { method: "DELETE" })).status === 401);
+    check("disconnect", (await asDevice("/api/music/connect", { method: "DELETE" })).status === 204 && (await status()).connected === false);
+  }
+}
+
 try {
   if (!baseArg) {
+    spotify = await startFakeSpotify(SPOTIFY_PORT);
     console.log(`Starting next dev on :${PORT} with mocks…`);
     await startServer();
   }
@@ -368,6 +567,7 @@ try {
   console.error(err);
 } finally {
   stopServer();
+  await spotify?.close();
   if (DATA_DIR) rmSync(DATA_DIR, { recursive: true, force: true });
 }
 

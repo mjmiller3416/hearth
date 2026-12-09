@@ -221,6 +221,8 @@ components, and never reaches the browser bundle.
 | `HEARTH_OFFICE_MEMBER` | Office | Optional member key whose page gets the tile. Default `mitchell`. |
 | `HEARTH_OFFICE_MOCK` | Office | Local dev only: a canned summary, no feed. Ignored in production. |
 | `HEARTH_EMBER_BRIDGE_SHA256` | Ember | SHA-256 (hex) of the key Ember's helper on the home server uses. Unset: Ember is off, the bridge's routes answer 404 and no screen shows a microphone (timers still work). Comma-separate two to rotate. |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Music | The household's own Spotify developer app (see Music). Unset: music is off, Ember has no music tools and Settings says it isn't set up. |
+| `HEARTH_MUSIC_EXPLICIT` | Music | `1` lets a song Spotify marks explicit be picked by name. Unset: those are skipped. |
 
 ## Calendar (Phase 1)
 
@@ -469,6 +471,64 @@ home server is never opened to the internet. The contract between them is
   no keyboard for it).
 
 `npm run test:ember` runs the hub end to end with a stand-in bridge.
+
+## Music (Spotify)
+
+"Ember, play some jazz", "play Bohemian Rhapsody by Queen", "pause", "turn it
+up", "what song is this?", "move the music to the kitchen". Hearth looks the
+music up on Spotify and asks Spotify to play it on a **speaker**: any Spotify
+Connect device the account can see at that moment (a smart speaker, a TV, a
+phone or computer with Spotify open, or a Hearth screen with "Play music on
+this screen" on). While something is playing, a button in the bar opens the
+cover, pause, skip, volume and the speakers, for when the room is too loud to
+be heard.
+
+**Know this first.** Spotify's Developer Policy (section III.3) says not to
+build an assistant that lets a person control Spotify with their voice, and it
+makes no exception for private or household use. Mitchell was shown the rule
+and chose to build this for the family anyway (2026-12-08). The realistic
+consequence is Spotify switching the developer app off: music then stops
+working and nothing else in Hearth is affected. To keep it small, the music
+tools are Ember's only (the ChatGPT connector has none), Hearth asks Spotify
+only for playback permissions, and songs marked explicit are skipped.
+
+Set it up once:
+
+1. At developer.spotify.com, Dashboard, create an app. Give it this Redirect
+   URI, exactly: `https://hearth-production-e964.up.railway.app/api/music/callback`.
+   Tick "Web API" and "Web Playback SDK". The account that owns the app needs
+   Spotify Premium. If the family's Spotify account is a different one, add it
+   under the app's User Management (up to five people).
+2. Put the app's Client ID and Client secret on Railway as `SPOTIFY_CLIENT_ID`
+   and `SPOTIFY_CLIENT_SECRET`.
+3. On a phone or computer, open Hearth, Settings, Music, **Connect Spotify**,
+   and sign in with the family's account. (The wall has no keyboard for
+   Spotify's sign-in page.)
+4. In the same tile, pick the **usual speaker**: where music goes when nobody
+   names one. Without one, Hearth uses the speaker music is already on, or
+   asks which.
+
+Things to know:
+
+- **Spotify ends the sign-in after about six months**, whatever happens in
+  between. Settings shows the date; connect again before it. If Spotify
+  withdraws it earlier, Settings says it needs connecting and Ember says so.
+- **A Hearth screen as a speaker** ("Play music on this screen", per device,
+  off by default) uses Spotify's in-page player. It needs a browser with
+  protected playback, and browsers hold sound back until the page has been
+  touched once after loading. In Fully Kiosk, the settings to try are "Enable
+  DRM protected content" and "Autoplay audio". It has not been tried on the
+  wall: if the browser can't, the tile says so in words. The other way to make
+  a tablet a speaker is to install the Spotify app on it.
+- **Explicit songs** asked for by name are skipped unless
+  `HEARTH_MUSIC_EXPLICIT=1`. Albums, artists and playlists play as Spotify has
+  them: the account's own "Allow explicit content" switch is the full control.
+- The Home Assistant Voice puck cannot be a Spotify speaker (Spotify doesn't
+  know it). Ask it for music and the music plays on the usual speaker.
+- **Turn it off:** remove the two variables, or Disconnect in Settings.
+
+`npm run test:ember` covers music end to end against `scripts/fake-spotify.mjs`
+(the sign-in, renewed and withdrawn tokens, speakers, play, controls, refusals).
 
 ## Deploy (Railway)
 

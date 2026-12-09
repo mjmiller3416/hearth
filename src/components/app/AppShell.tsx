@@ -19,6 +19,7 @@ import { useTimeZone } from "@/components/common/TimeZone";
 import { useClock } from "@/hooks/useNow";
 import { EmberButton, EmberMount } from "@/components/ember/Ember";
 import { TimerChips, TimersProvider, useTimersRunning } from "@/components/ember/Timers";
+import { MusicChip, MusicProvider, useMusicShowing } from "@/components/music/Music";
 import { HeaderCountdown } from "@/components/layout/HeaderCountdown";
 import { Avatar, FamilyAvatar } from "@/components/ui/Avatar";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
@@ -224,8 +225,10 @@ function Dock() {
 function WideBar() {
   const isActive = useIsActive();
   const settings = isActive("/settings");
-  // The bar is full: while a timer's chip is showing, the countdown gives up its name.
+  // The bar is full: while a timer's chip or the music button is showing, the
+  // countdown gives up its name.
   const timing = useTimersRunning();
+  const music = useMusicShowing();
   return (
     <footer className="relative hidden h-[5.5rem] shrink-0 items-center justify-between gap-4 px-7 wide:flex">
       <div className="flex shrink-0 items-center">
@@ -233,8 +236,9 @@ function WideBar() {
       </div>
       <Dock />
       <div className="flex min-w-0 flex-1 items-center justify-end gap-2.5">
+        <MusicChip />
         <TimerChips />
-        <HeaderCountdown compact={timing} />
+        <HeaderCountdown compact={timing || music} />
         <EmberButton />
         <Link
           href="/settings"
@@ -286,9 +290,11 @@ function PhoneBar() {
   const date = now
     ? now.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone })
     : "";
-  // A phone's top line is full: while a timer's chip is showing, the date and
-  // the name beside the avatar step aside for it.
-  const timing = useTimersRunning();
+  // A phone's top line is full: while a timer's chip or the music button is
+  // showing, the date and the name beside the avatar step aside for it.
+  const running = useTimersRunning();
+  const music = useMusicShowing();
+  const timing = running || music;
   return (
     <header className="relative flex h-14 shrink-0 items-center justify-between gap-3 px-4 wide:hidden">
       <span className="flex min-w-0 items-center gap-2 font-display text-lead font-medium text-fg">
@@ -296,6 +302,7 @@ function PhoneBar() {
         {!timing && <span className="truncate">{date || "Hearth"}</span>}
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
+        <MusicChip className="size-11" />
         <TimerChips className="h-11 text-body" />
         <EmberButton size="sm" />
         <PeopleButton compact={timing} />
@@ -318,14 +325,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   const scene = useScene();
   return (
     <TimersProvider>
-      <div className={`scene ${scene} relative flex h-dvh w-full flex-col overflow-hidden text-fg`}>
-        <Backdrop />
-        <PhoneBar />
-        <main className="relative min-h-0 flex-1 overflow-y-auto wide:overflow-hidden">{children}</main>
-        <WideBar />
-        <TabBar />
-      </div>
-      <EmberMount />
+      <MusicProvider>
+        <div className={`scene ${scene} relative flex h-dvh w-full flex-col overflow-hidden text-fg`}>
+          <Backdrop />
+          <PhoneBar />
+          <main className="relative min-h-0 flex-1 overflow-y-auto wide:overflow-hidden">{children}</main>
+          <WideBar />
+          <TabBar />
+        </div>
+        <EmberMount />
+      </MusicProvider>
     </TimersProvider>
   );
 }

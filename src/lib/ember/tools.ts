@@ -1,4 +1,5 @@
-import { TOOLS, type ToolDef } from "@/lib/mcp/tools";
+import { EMBER_ONLY_TOOLS, TOOLS, type ToolDef } from "@/lib/mcp/tools";
+import { hasSpotifyApp } from "@/lib/spotify/config";
 import { addHubEvent } from "./hub";
 
 // The Hearth tools Ember may use, and running one for the bridge. SERVER-ONLY.
@@ -7,7 +8,8 @@ import { addHubEvent } from "./hub";
 // It uses the same registry as the ChatGPT connector (so the same action
 // functions and the same allowlists), minus the tools that are parent-only
 // there: the connector is behind a password a parent typed, but Ember listens
-// to whoever is in the room.
+// to whoever is in the room. Music goes the other way: Ember has it and the
+// connector doesn't (EMBER_ONLY_TOOLS).
 
 const NOT_FOR_EMBER = new Set([
   // Money: the connector trusts a signed-in parent; a voice in the living room isn't one.
@@ -21,7 +23,10 @@ const NOT_FOR_EMBER = new Set([
 
 /** The tools offered to Ember. */
 export function emberTools(): ToolDef[] {
-  return TOOLS.filter((t) => !NOT_FOR_EMBER.has(t.name));
+  const shared = TOOLS.filter((t) => !NOT_FOR_EMBER.has(t.name));
+  // Music is offered only once the household's Spotify app is on the server,
+  // so until then Ember simply has no music tools to reach for.
+  return hasSpotifyApp() ? [...shared, ...EMBER_ONLY_TOOLS] : shared;
 }
 
 /** The list as the bridge receives it (docs/ember.md). */
@@ -43,6 +48,7 @@ function areaOf(route: string): string | null {
   if (path.startsWith("/api/meals")) return "meals";
   if (path.startsWith("/api/shopping")) return "shopping";
   if (path.startsWith("/api/ember/timers")) return "timers";
+  if (path.startsWith("/api/music")) return "music";
   return null;
 }
 

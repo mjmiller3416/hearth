@@ -25,6 +25,7 @@ import { cancelTimerByWords, listTimers, setTimer } from "@/lib/ember/timers";
 import { addItem, markCooked, mealCard, mealPlan, shoppingList } from "@/lib/spoon/actions";
 import { hasSpoonCredentials } from "@/lib/spoon/config";
 import { isMealsMockEnabled } from "@/lib/spoon/mock";
+import { controlMusic, listSpeakers, nowPlaying, playMusic } from "@/lib/spotify/actions";
 import type { ShoppingListPayload } from "@/lib/spoon/types";
 import { complete, doneToday, kidsChores, listRooms, nextTask, undo } from "@/lib/tada/actions";
 import {
@@ -93,6 +94,11 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "GET /api/office":
     "Mitchell's business staff at a glance, for his own page; it isn't household data and ChatGPT has no part in it.",
   "POST /api/office/glance": "Mission Control's own feed route (its token, not the wall's).",
+  "PUT /api/music/speakers": "The household's usual speaker is chosen once, in Settings → Music.",
+  "GET /api/music/connect": "Signing the household's Spotify account in is done by a person, in a browser.",
+  "DELETE /api/music/connect": "Signing Spotify out is done by a person, in Settings → Music.",
+  "GET /api/music/callback": "Where Spotify sends that browser back after sign-in.",
+  "GET /api/music/token": "A screen that plays music itself asks for a short-lived Spotify token: plumbing, not an action.",
   "POST /api/allowance/pin":
     "The parent PIN guards the wall's screens; the connector is already limited to a parent by its connect password.",
 };
@@ -887,5 +893,90 @@ export const TOOLS: ToolDef[] = [
     annotations: write(false, true),
     routes: ["PUT /api/allowance"],
     run: (args) => setBalanceTrusted({ member: args.member, amount: args.amount, note: args.note }),
+  },
+];
+
+/**
+ * Tools only Ember gets (src/lib/ember/tools.ts adds them to its list). They
+ * are NOT offered to the ChatGPT connector: music is asked for out loud in the
+ * house, on a speaker in the house, and nothing about it should pass through a
+ * second assistant. They sit here so the coverage rule above still counts
+ * their routes.
+ */
+export const EMBER_ONLY_TOOLS: ToolDef[] = [
+  {
+    name: "play_music",
+    title: "Play music",
+    description:
+      "Find something on Spotify by name and play it on a speaker in the house. Choose `kind` from what " +
+      "was said: \"track\" for a named song, \"album\" for a named album, \"artist\" when they just name a " +
+      "singer or band (\"play Taylor Swift\"), \"playlist\" for a mood, genre or activity (\"some jazz\", " +
+      "\"dinner music\", \"something for cleaning\"). Give `artist` when they said who a song or album is " +
+      "by. Leave `speaker` out unless they named one: Hearth then uses the household's usual speaker. Set " +
+      "`queue` to true to add a song after the one playing instead of replacing it. It returns what it " +
+      "started and on which speaker: say that in a few words. Songs marked explicit are skipped. When it " +
+      "answers \"Which speaker?\", ask the person, then call it again with `speaker`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "The name to look for: a song, album, artist, or a mood or genre for a playlist." },
+        kind: { type: "string", enum: ["track", "album", "artist", "playlist"], description: "What kind of thing `query` names." },
+        artist: { type: "string", description: "Who the song or album is by, when it was said. Optional." },
+        speaker: { type: "string", description: "The speaker's name as spoken, e.g. \"kitchen\". Optional." },
+        queue: { type: "boolean", description: "True to add a song to the queue instead of playing it now." },
+      },
+      required: ["query", "kind"],
+      additionalProperties: false,
+    },
+    annotations: { ...write(false, false), openWorldHint: true },
+    routes: ["POST /api/music/play"],
+    run: (args) => playMusic(args),
+  },
+  {
+    name: "control_music",
+    title: "Control the music",
+    description:
+      "Control the music that is playing. `action` is one of: pause, resume, next, previous, volume (with " +
+      "`volume` from 0 to 100), louder, quieter, shuffle_on, shuffle_off, or move (with `speaker`: carry " +
+      "the music to another speaker). \"Stop the music\" is pause. \"Turn it up\" is louder; \"turn it " +
+      "down a lot\" is volume with a low number.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["pause", "resume", "next", "previous", "volume", "louder", "quieter", "shuffle_on", "shuffle_off", "move"],
+        },
+        volume: { type: "integer", minimum: 0, maximum: 100, description: "For action \"volume\": how loud, 0 to 100." },
+        speaker: { type: "string", description: "For \"move\" (and optionally \"resume\"): the speaker's name as spoken." },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+    annotations: write(false, false),
+    routes: ["POST /api/music/control"],
+    run: (args) => controlMusic(args),
+  },
+  {
+    name: "get_now_playing",
+    title: "See what is playing",
+    description:
+      "What is playing right now: the song and who it is by, the speaker it is on, how loud, and whether " +
+      "it is paused. Use it for \"what song is this?\".",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: READ,
+    routes: ["GET /api/music"],
+    run: () => nowPlaying(),
+  },
+  {
+    name: "list_speakers",
+    title: "List the speakers",
+    description:
+      "The speakers Spotify can play on right now: each one's name and type, whether music is on it, and " +
+      "which is the household's usual one. Use it when someone asks where music can play.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: READ,
+    routes: ["GET /api/music/speakers"],
+    run: () => listSpeakers(),
   },
 ];

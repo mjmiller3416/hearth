@@ -37,7 +37,8 @@ Run from PowerShell, or from WSL as
   tokens, refresh, revoke, MCP tool calls) plus the wall routes, including the
   allowance PIN rules. Uses a throwaway `HEARTH_DATA_DIR`. ~1 minute.
 - `npm run test:ember`: Ember's hub end to end (:3919, this script plays the
-  bridge; ~1 minute). Same rule: not alongside the other two suites.
+  bridge; ~1.5 minutes), and music against `scripts/fake-spotify.mjs` (:3991,
+  started by the script). Same rule: not alongside the other two suites.
 - `npm run lint`: clean (0 errors) as of 2026-11-20; keep it that
   way. The rules that bite: no `setState` straight in an effect body (use
   `useMounted()`/`usePref()` from `src/lib/prefs.ts`, which read through
@@ -223,6 +224,49 @@ Run from PowerShell, or from WSL as
   tool list every turn and kills a process that has anything else. Change those
   flags only with that test (`tests/test_e2e_real.py`) passing.
 
+## Music (Spotify, spec D16)
+
+- **Against Spotify's Developer Policy III.3** (no assistant that controls
+  Spotify by voice; no private-use exception). Mitchell's informed decision,
+  2026-12-08. Don't widen it (no library or playlist scopes, no music tools in
+  the connector) and don't remove it without him.
+- `src/lib/spotify/`: `config.ts` (env, scopes), `store.ts` (`spotify.json`:
+  refresh token, account name, usual speaker; held in memory, one write at a
+  time), `client.ts` (token renewal single-flight, 12 s limit, one retry on 401
+  and on a short 429), `oauth.ts` (authorization code flow; state in a
+  10-minute cookie; both routes need the device cookie), `actions.ts` (the
+  rules), `screenSpeaker.ts` (client-only store around Spotify's Web Playback
+  SDK), `types.ts`. Routes under `/api/music/*`; components in
+  `src/components/music/` and `settings/MusicSettings.tsx`.
+- The four tools (`play_music`, `control_music`, `get_now_playing`,
+  `list_speakers`) are `EMBER_ONLY_TOOLS` in `src/lib/mcp/tools.ts`: Ember gets
+  them (only while `SPOTIFY_CLIENT_ID`/`SECRET` are set), the connector never
+  does (`test:mcp` checks). They live in that file so `check:mcp` counts their
+  routes.
+- Spotify facts that bit or will (checked 2026-12-08; its docs moved to
+  `/personal/documentation/` that day): search `limit` is 10 at most; `/me` no
+  longer returns `product`, so Premium can't be checked at sign-in (a 403 on a
+  command is how it shows); refresh tokens die 180 days after sign-in and
+  refreshing doesn't extend them (`SIGN_IN_LASTS_MS`, shown in Settings); a
+  refresh may return a new refresh token that replaces the old; a speaker's id
+  can change, so the usual speaker also matches by name; a read straight after
+  a command can show the old song (`SETTLE_MS` in `actions.ts`, `SETTLE_AT_MS`
+  in `Music.tsx`). Branch on status and `reason`, never on `message`.
+- `GET /api/music/token` hands the account's hour-long ACCESS token (playback
+  scopes only) to any paired device that asks; the screens ask only with "Play
+  music on this screen" on. It is the only upstream token that reaches a
+  browser (the SDK can't start without it). Never the refresh token.
+- The screen-as-speaker path has only been run in headless Chrome with a fake
+  token (the SDK loads and answers `authentication_error`; headless has no key
+  system, and the SDK itself then throws two page errors, "No supported
+  keysystem" and one in its `_getListeners`: its own, not Hearth's). On the
+  wall it needs EME in the WebView and a touch (or the kiosk's autoplay
+  setting) before sound. Untested there.
+- `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,
+  search; records every request). `SPOTIFY_ACCOUNTS_URL` / `SPOTIFY_API_URL`
+  point Hearth at it and are ignored in production. Run it alone for the
+  screens: `node scripts/fake-spotify.mjs 3991` (a song is already playing).
+
 ## Design system (src/app/globals.css)
 
 Rebuilt 2026-11-20 at Mitchell's request ("lively, colorful, like an Echo
@@ -279,7 +323,8 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   `settings.json` is the family colors (spec D12) and the weather town;
   `allowance.json` is the
   parent-entered balances and the hashed parent PIN (spec D13); `timers.json`
-  is the running timers and alarms; `photos/` is below.
+  is the running timers and alarms; `spotify.json` is the Spotify sign-in
+  (spec D16); `photos/` is below.
 - `readDataFile(name, forWrite)`: a read for display treats an unreadable file
   as empty; a read that is about to be written back passes `forWrite` and
   throws instead, so a disk blip can't replace a file with an empty one.
@@ -380,7 +425,7 @@ them is a decision Mitchell has not made (spec D13).
   production has the same values.
 - Kill switch: `HEARTH_MCP_ENABLED=0` (every connector route 404s). Disconnect
   everyone: set a new `HEARTH_MCP_SECRET` on Railway.
-- Tools (26) call the same action functions as the wall's routes, so the
+- Tools (26, plus four music tools that only Ember gets) call the same action functions as the wall's routes, so the
   allowlists hold (member calendars, read-set allowlist on edit/delete, the
   Tada! acting-member allowlist). A new wall route needs a tool or an
   `UNCOVERED_ROUTES` entry, or the build fails. Settings (colors) and the parent

@@ -122,7 +122,8 @@ refresh; the bridge does nothing extra.
   bytes with `?wake=0|1&speaker=<key>&device=<class>&conversation=<id>`, or
   JSON `{ "text", "speaker", "device", "conversation" }`.
 - `GET /api/ember/turns/{id}/stream` → `text/event-stream`; each `data:` line is
-  one event above, plus `{ "type": "changed", "areas": ["shopping"] }` from the
+  one event above, plus `{ "type": "changed", "areas": ["shopping"] }` (areas:
+  `calendar`, `chores`, `meals`, `shopping`, `timers`, `music`) from the
   hub. Ends after `done`, `error` or `ignored`.
 - `DELETE /api/ember/turns/{id}` → stop (`204`).
 - Timers: `GET/POST /api/ember/timers`, `DELETE /api/ember/timers/{id}`.

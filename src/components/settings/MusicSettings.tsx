@@ -1,0 +1,232 @@
+"use client";
+
+import { useCallback, useState } from "react";
+import { CircleAlert, CircleCheck, RefreshCw } from "lucide-react";
+import { useMusic, useScreenSpeaker, useScreenSpeakerName } from "@/components/music/Music";
+import { Button, Toggle } from "@/components/ui/Button";
+import { useUpstream } from "@/hooks/useUpstream";
+import { WAKE_WORD } from "@/lib/ember/types";
+import { setPref, useMounted, usePref } from "@/lib/prefs";
+import { activateScreenSpeaker } from "@/lib/spotify/screenSpeaker";
+import type { SpeakersPayload } from "@/lib/spotify/types";
+
+// Settings → Music: connect the household's Spotify account, choose the usual
+// speaker, and decide whether THIS screen is a speaker too.
+
+/** What the address says after coming back from Spotify's sign-in (?music=…). */
+const OUTCOMES: Record<string, { good: boolean; text: string }> = {
+  connected: { good: true, text: "Spotify is connected." },
+  declined: { good: false, text: "The Spotify sign-in was cancelled." },
+  expired: { good: false, text: "That sign-in ran out of time, or was finished in a different browser. Try again from here." },
+  failed: { good: false, text: "Spotify didn't finish the sign-in. Check the app's secret and redirect address on the server." },
+  setup: { good: false, text: "Music isn't set up on the server yet." },
+};
+
+async function getSpeakers(): Promise<SpeakersPayload> {
+  const res = await fetch("/api/music/speakers", { cache: "no-store" });
+  if (!res.ok) throw new Error(`/api/music/speakers ${res.status}`);
+  return res.json() as Promise<SpeakersPayload>;
+}
+
+export function MusicSettings() {
+  const mounted = useMounted();
+  const { music, refetch } = useMusic();
+  const outcome = mounted ? (OUTCOMES[new URLSearchParams(window.location.search).get("music") ?? ""] ?? null) : null;
+
+  if (!music) return <p className="text-body text-fg-soft">Checking…</p>;
+
+  if (!music.configured) {
+    return (
+      <p className="text-body text-fg-soft">
+        Ask {WAKE_WORD} for a song, an artist or &ldquo;some jazz&rdquo; and it plays from Spotify on a speaker in
+        the house. It isn&rsquo;t set up yet: Hearth needs the household&rsquo;s own Spotify app (see the README).
+        {mounted && (
+          <>
+            {" "}
+            The address to give Spotify is{" "}
+            <code className="break-all rounded-md bg-fill px-1.5 py-0.5 text-[0.9em]">{window.location.origin}/api/music/callback</code>
+          </>
+        )}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      {outcome && (
+        <p className="flex items-start gap-2.5 text-body text-fg">
+          {outcome.good ? (
+            <CircleCheck className="mt-0.5 size-5 shrink-0 text-good" strokeWidth={2.4} aria-hidden />
+          ) : (
+            <CircleAlert className="mt-0.5 size-5 shrink-0 text-bad" strokeWidth={2.4} aria-hidden />
+          )}
+          {outcome.text}
+        </p>
+      )}
+      {music.connected ? <Connected account={music.account} signInEnds={music.signInEnds} error={music.error} defaultId={music.defaultSpeaker?.id ?? null} defaultName={music.defaultSpeaker?.name ?? null} refetch={refetch} /> : <NotConnected />}
+    </div>
+  );
+}
+
+function NotConnected() {
+  return (
+    <>
+      <p className="text-body text-fg-soft">
+        Connect the household&rsquo;s Spotify Premium account and {WAKE_WORD} can play music by name. Do this from
+        a phone or a computer: Spotify&rsquo;s sign-in page needs a keyboard.
+      </p>
+      {/* A plain link: the browser itself has to go to Spotify and come back. */}
+      <a
+        href="/api/music/connect"
+        className="inline-flex min-h-11 items-center justify-center self-start rounded-full bg-accent px-5 text-small font-semibold text-on-accent active:opacity-85"
+      >
+        Connect Spotify
+      </a>
+    </>
+  );
+}
+
+function Connected({
+  account,
+  signInEnds,
+  error,
+  defaultId,
+  defaultName,
+  refetch,
+}: {
+  account: string | null;
+  signInEnds: string | null;
+  error?: string;
+  defaultId: string | null;
+  defaultName: string | null;
+  refetch: () => Promise<void>;
+}) {
+  const speakers = useUpstream<SpeakersPayload>(getSpeakers, { intervalMs: 60_000 });
+  const reloadSpeakers = speakers.refetch;
+  const list = speakers.data?.speakers ?? null;
+  const [leaving, setLeaving] = useState(false);
+
+  const choose = useCallback(
+    async (id: string | null) => {
+      await fetch("/api/music/speakers", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id }),
+      }).catch(() => {});
+      await Promise.all([refetch(), reloadSpeakers()]);
+    },
+    [refetch, reloadSpeakers],
+  );
+  const disconnect = async () => {
+    await fetch("/api/music/connect", { method: "DELETE" }).catch(() => {});
+    setLeaving(false);
+    await refetch();
+  };
+
+  const ends = signInEnds
+    ? new Date(signInEnds).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })
+    : null;
+  // The usual speaker may not be switched on right now: still show it as the choice.
+  const usualIsShowing = list?.some((s) => s.isDefault) ?? false;
+
+  return (
+    <>
+      <div className="flex flex-col gap-1">
+        <p className="flex items-center gap-2.5 text-body text-fg">
+          <CircleCheck className="size-5 shrink-0 text-good" strokeWidth={2.4} aria-hidden />
+          Connected{account ? ` as ${account}` : ""}. Ask {WAKE_WORD} for a song, an artist or &ldquo;some jazz&rdquo;.
+        </p>
+        {ends && (
+          <p className="text-small text-fg-faint">Spotify asks for the sign-in again about every six months: next by {ends}.</p>
+        )}
+        {error && <p className="text-small text-bad">{error}</p>}
+      </div>
+
+      <div className="flex flex-col gap-2.5 border-t border-line pt-5">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-body text-fg">Usual speaker</span>
+          <Button size="sm" variant="ghost" onClick={() => void reloadSpeakers()}>
+            <RefreshCw className="size-4" strokeWidth={2.25} aria-hidden />
+            Look again
+          </Button>
+        </div>
+        <p className="text-small text-fg-soft">
+          Where music goes when nobody names a speaker. Only speakers Spotify can see right now are listed: a
+          phone or computer shows up while Spotify is open on it.
+        </p>
+        {list === null ? (
+          <p className="text-small text-fg-soft">{speakers.failed ? "The speakers can’t be listed right now." : "Looking for speakers…"}</p>
+        ) : (
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Usual speaker">
+            {list.map((s) => (
+              <Button key={s.id} size="sm" variant={s.isDefault ? "primary" : "secondary"} aria-pressed={s.isDefault} onClick={() => void choose(s.id)}>
+                {s.name}
+              </Button>
+            ))}
+            {defaultId && !usualIsShowing && (
+              <Button size="sm" variant="primary" aria-pressed disabled>
+                {defaultName} (not showing)
+              </Button>
+            )}
+            <Button size="sm" variant={defaultId ? "secondary" : "primary"} aria-pressed={!defaultId} onClick={() => void choose(null)}>
+              Whichever is playing
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <ThisScreen />
+
+      <div className="border-t border-line pt-5">
+        {leaving ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-small text-fg-soft">Sign Spotify out of Hearth on every screen?</span>
+            <Button size="sm" variant="danger" onClick={() => void disconnect()}>
+              Disconnect
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setLeaving(false)}>
+              Keep it
+            </Button>
+          </div>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => setLeaving(true)}>
+            Disconnect Spotify
+          </Button>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** "Play music on this screen": per device, off until someone turns it on here. */
+function ThisScreen() {
+  const on = usePref("musicSpeaker") === "on";
+  const name = useScreenSpeakerName();
+  const speaker = useScreenSpeaker();
+  const words =
+    !on || speaker.status === "off"
+      ? "Off. Music plays on other speakers only."
+      : speaker.status === "starting"
+        ? (speaker.detail ?? "Starting…")
+        : speaker.status === "ready"
+          ? `On. This screen shows among the speakers as “${name}”. Choose it above to make it the usual one.`
+          : (speaker.detail ?? "This screen can’t play right now.");
+  const bad = on && (speaker.status === "unsupported" || speaker.status === "refused");
+  return (
+    <div className="flex flex-col gap-2 border-t border-line pt-5">
+      <div className="flex items-center justify-between gap-4">
+        <span className="text-body text-fg">Play music on this screen</span>
+        <Toggle
+          on={on}
+          label="Play music on this screen"
+          onChange={(next) => {
+            setPref("musicSpeaker", next ? "on" : null);
+            // This tap is the touch the browser wants before it lets a page make sound.
+            if (next) setTimeout(activateScreenSpeaker, 1500);
+          }}
+        />
+      </div>
+      <p className={`text-small ${bad ? "text-bad" : "text-fg-soft"}`}>{words}</p>
+    </div>
+  );
+}

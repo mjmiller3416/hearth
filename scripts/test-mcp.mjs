@@ -338,6 +338,8 @@ async function run() {
     const list = await rpc(access, "tools/list");
     const tools = list.json?.result?.tools ?? [];
     check("tools/list returns 26 tools", tools.length === 26, `got ${tools.length}`);
+    check("music is Ember's alone: the connector has no music tools",
+      !tools.some((t) => ["play_music", "control_music", "get_now_playing", "list_speakers"].includes(t.name)));
     check("every tool has a schema and annotations", tools.every((t) =>
       t.inputSchema?.type === "object" && typeof t.annotations?.readOnlyHint === "boolean" &&
       t.annotations.openWorldHint === false && t.description));

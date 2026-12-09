@@ -11,7 +11,7 @@ import { useSyncExternalStore } from "react";
 // render both see `null`, then React re-renders with the stored value, so there
 // is no hydration mismatch and no setState-in-effect.
 
-export type PrefKey = "lens" | "theme" | "device" | "screenOff" | "fidgetSound" | "emberWake";
+export type PrefKey = "lens" | "theme" | "device" | "screenOff" | "fidgetSound" | "emberWake" | "musicSpeaker";
 
 const PREFIX = "hearth.";
 const listeners = new Set<() => void>();
