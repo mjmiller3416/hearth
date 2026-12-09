@@ -286,6 +286,8 @@ Run from PowerShell, or from WSL as
   page errors of its own, "No supported keysystem" and one in its
   `_getListeners`), and with the SDK faked by a Playwright route. Spotify
   documents Chrome on Android as supported and says nothing about WebView.
+  The wall IS a WebView (a kiosk app on Android 16, not Chrome; its user agent
+  in Railway's HTTP log, 2026-12-08), so it is the unproven case.
   Fully Kiosk: Advanced Web Settings → "Enable DRM protected content
   (experimental)"; its "Autoplay Audio" only covers static `<audio>` tags.
 - `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,
@@ -427,6 +429,12 @@ them is a decision Mitchell has not made (spec D13).
   shows Railpack instead of the Dockerfile stages, the builder setting was lost.
 - The service has a volume, so each deploy has a few seconds of downtime (the
   old container stops before the new one starts).
+- An open screen keeps the build it loaded. Nothing in Hearth reloads it; Next
+  does a full page load at the screen's next navigation (build id mismatch), so
+  a wall nobody touches stays behind. To see what a screen is running, look at
+  what it polls in Railway's HTTP log (RailQL
+  `http{client_ua:"; wv)"} rollup count by path`): on 2026-12-08 the wall was
+  still on the 2026-12-02 build hours after Ember shipped (no `/api/ember/*`).
 - Enchanted Spoon's side of the integration (`backend/app/api/hearth.py`) lives in
   the enchanted-spoon repo and ships through that repo's own `/git` workflow;
   its rules and hooks don't load from here.
