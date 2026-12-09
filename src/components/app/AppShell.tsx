@@ -32,8 +32,8 @@ import { useHousehold } from "./Household";
 // screen the way a photo frame does.
 //
 //   wide   the bottom bar holds the people (who's looking), the five
-//          destinations as a dock, and any running timer, the countdown,
-//          Ember's microphone, the Lights page and Settings.
+//          destinations plus Lights as a dock, and any running timer, the countdown,
+//          Ember's microphone and Settings. The dock adds Lights after the five.
 //   phone  a slim top line (date, a running timer, the microphone, who's
 //          looking, Settings), the page scrolling beneath, and the same five
 //          destinations as a floating tab bar.
@@ -197,13 +197,22 @@ function PersonRow({
 
 // ── Navigation ──────────────────────────────────────────────────────────────
 
-/** The destinations in the wide bar. */
+/**
+ * The wall's extra destination: Lights. Only the wide bar has it; the phone's
+ * tab bar stays at the five in NAV (the same list), which is why it isn't in NAV.
+ */
+const WIDE_ONLY: { id: string; label: string; href: string; icon: LucideIcon }[] = [
+  { id: "lights", label: "Lights", href: "/lights", icon: Lightbulb },
+];
+
+/** The destinations in the wide bar: the five in NAV, then the wall-only ones. */
 function Dock() {
   const isActive = useIsActive();
+  const items = [...NAV.map((item) => ({ ...item, icon: ICONS[item.id] })), ...WIDE_ONLY];
   return (
     <nav aria-label="Primary" className="dock flex items-center gap-1 rounded-full p-1.5">
-      {NAV.map((item) => {
-        const Icon = ICONS[item.id];
+      {items.map((item) => {
+        const Icon = item.icon;
         const active = isActive(item.href);
         return (
           <Link
@@ -226,7 +235,6 @@ function Dock() {
 function WideBar() {
   const isActive = useIsActive();
   const settings = isActive("/settings");
-  const lights = isActive("/lights");
   // The bar is full: while a timer's chip or the music button is showing, the
   // countdown gives up its name.
   const timing = useTimersRunning();
@@ -240,18 +248,15 @@ function WideBar() {
       <div className="flex min-w-0 flex-1 items-center justify-end gap-2.5">
         <MusicChip />
         <TimerChips />
-        <HeaderCountdown compact={timing || music} />
+        {/* The countdown takes what's left of the bar. On a narrow wall (the root
+            font stops shrinking below about 1250px) that can be too little for its
+            numbers: it steps aside then instead of sliding under Settings. */}
+        <div className="@container flex min-w-0 flex-1 justify-end">
+          <div className="hidden min-w-0 max-w-full @min-[16rem]:flex">
+            <HeaderCountdown compact={timing || music} />
+          </div>
+        </div>
         <EmberButton />
-        <Link
-          href="/lights"
-          aria-label="Lights"
-          aria-current={lights ? "page" : undefined}
-          className={`dock flex size-[3.75rem] shrink-0 items-center justify-center rounded-full transition-transform active:scale-90 ${
-            lights ? "text-fg" : "text-fg-soft"
-          }`}
-        >
-          <Lightbulb className="size-6" strokeWidth={lights ? 2.4 : 2} aria-hidden />
-        </Link>
         <Link
           href="/settings"
           aria-label="Settings"

@@ -479,8 +479,8 @@ home server is never opened to the internet. The contract between them is
 
 ## Lights (Govee)
 
-The lightbulb in the wall's bar opens the Lights page (`/lights`; phones have
-no button for it, the address works on any paired device). One tile per room:
+The Lights tab in the wall's dock (after Kitchen) opens the Lights page
+(`/lights`; phones have no tab for it, the address works on any paired device). One tile per room:
 a room is the lights' names without their numbers, so "Master Bedroom 1" to
 "Master Bedroom 3" are one tile. Name lights in the Govee Home app to make
 rooms. Each tile switches and dims its whole room and sets a white or a color;

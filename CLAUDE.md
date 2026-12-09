@@ -264,8 +264,14 @@ Run from PowerShell, or from WSL as
 
 ## Lights (Govee, spec D17)
 
-- The lightbulb in the WIDE bar (beside Settings) opens `/lights`; the bar had no
-  room, so the countdown's name truncates sooner. Phones have no entry.
+- A **Lights** tab in the WIDE dock, after Kitchen (`WIDE_ONLY` in `AppShell.tsx`,
+  not in `NAV`, so the phone tab bar keeps five). It was first a round lightbulb
+  beside Settings; Mitchell looked for it in the dock and missed it (2026-12-08).
+  The countdown's name truncates sooner for the room. Phones have no entry.
+- The wide bar's countdown sits in a container query (`@container`,
+  `@min-[16rem]:flex` in `WideBar`): below ~1250px the root font stops
+  shrinking (13px floor), and at 1024×768 its numbers slid under Settings; now
+  it steps aside when what's left of the bar is under 16rem.
 - `src/lib/govee/`: `client.ts` (Govee's developer API, the same calls as the
   bridge's `govee.py`), `actions.ts` (cache: device list 10 min, states 20 s on
   `globalThis`; after a change it stores what it set instead of reading back;
