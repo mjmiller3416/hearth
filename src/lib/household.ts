@@ -9,7 +9,7 @@ import type { TandemChild } from "@/lib/tandem/types";
 // view can go from "Lincoln" to his Tada! id or his Tandem lane without asking.
 //
 // This is what lets one "who's looking" choice (the lens) mean the same person
-// on the calendar, the school week, the chore list and the allowance card.
+// on the calendar, the school week, the chore list and each person's own tiles.
 
 export interface HouseholdMember {
   /** The shared MEMBERS key, e.g. "lincoln". */
@@ -25,6 +25,8 @@ export interface HouseholdMember {
   tandemChild: TandemChild | null;
   /** True for the adult whose cleaning session the wall runs (HEARTH_ADULT_ID). */
   cleans: boolean;
+  /** True for the person whose page shows the Office (HEARTH_OFFICE_MEMBER, default "mitchell"). */
+  office: boolean;
 }
 
 export interface Household {
@@ -38,6 +40,7 @@ export function getHousehold(): Household {
     key: getMemberKeyForChild(k.child),
   }));
   const adultId = getAdultId();
+  const officeKey = process.env.HEARTH_OFFICE_MEMBER?.trim().toLowerCase() || "mitchell";
 
   const members = getMembers().map((m): HouseholdMember => {
     const t = tada.find((x) => x.key === m.key) ?? null;
@@ -50,6 +53,7 @@ export function getHousehold(): Household {
       tadaId: t?.id ?? null,
       tandemChild: lane?.child ?? null,
       cleans: t !== null && t.id === adultId,
+      office: m.key === officeKey,
     };
   });
   return { members };

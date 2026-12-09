@@ -1,17 +1,17 @@
 "use client";
 
-import { CloudSun, Images, MonitorSmartphone, Palette, PiggyBank, PlugZap, Smartphone } from "lucide-react";
-import { AllowanceSettings } from "@/components/allowance/AllowanceSettings";
+import { CloudSun, Images, Mic, MonitorSmartphone, Palette, PlugZap, Smartphone } from "lucide-react";
 import { Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
 import { PhotoSettings } from "@/components/photos/PhotoSettings";
+import { EmberSettings } from "./EmberSettings";
 import { WeatherSettings } from "@/components/weather/WeatherSettings";
 import { ColorSettings, type ColorEntry } from "./ColorSettings";
 import { Connections, ScreenSettings } from "./ScreenSettings";
 
-// Settings, laid out: how this screen behaves, the family's colors, the kids'
-// allowance (parents), what Hearth is connected to, and how a new screen is
-// paired. The page (a server component) resolves the colors and hands them in.
+// Settings, laid out: how this screen behaves, the family's colors, the
+// weather town, the photos, Ember (the voice), what Hearth is connected to, and
+// how a new screen is paired. The page (a server component) resolves the colors and hands them in.
 
 export function SettingsView({ entries }: { entries: ColorEntry[] }) {
   return (
@@ -36,8 +36,8 @@ export function SettingsView({ entries }: { entries: ColorEntry[] }) {
           <PhotoSettings />
         </Tile>
 
-        <Tile tone="paper" title="Allowance" icon={PiggyBank}>
-          <AllowanceSettings />
+        <Tile tone="paper" title="Ember" icon={Mic}>
+          <EmberSettings />
         </Tile>
 
         <Tile tone="paper" title="Connected apps" icon={PlugZap}>

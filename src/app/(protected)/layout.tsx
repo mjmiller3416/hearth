@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { isAuthorizedDevice } from "@/lib/auth";
 import { AppShell } from "@/components/app/AppShell";
 import { HouseholdProvider } from "@/components/app/Household";
-import { IdleHome, ThemeKeeper } from "@/components/app/ScreenKeepers";
+import { IdleHome, ScreenSleep, ThemeKeeper } from "@/components/app/ScreenKeepers";
 import { TimeZoneProvider } from "@/components/common/TimeZone";
 import { ColorProvider } from "@/components/common/ColorProvider";
 import { CountdownProvider } from "@/components/common/Countdown";
@@ -45,6 +45,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               <ThemeKeeper />
               <IdleHome />
               <AppShell>{children}</AppShell>
+              <ScreenSleep />
             </CountdownProvider>
           </HouseholdProvider>
         </ColorProvider>

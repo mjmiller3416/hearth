@@ -1,0 +1,445 @@
+import { Microphone, MicError, SpeechPlayer } from "./audio";
+import { wakeScreen } from "@/lib/screenSchedule";
+import { EMBER_CHANGED_EVENT, type EmberEvent, type EmberStatus } from "./types";
+
+// Ember on a screen: one conversation at a time, from the tap (or the name)
+// to the last spoken word. CLIENT-ONLY.
+//
+// This is a small store outside React (read with useSyncExternalStore in
+// components/ember) because a turn is a long asynchronous thing with a
+// microphone, a stream and a speaker attached, and none of that belongs in
+// render. Components read `getState()` and call `ask()`, `say()` and `stop()`.
+
+export type EmberPhase =
+  /** Nothing happening. */
+  | "idle"
+  /** The microphone is open for a question. */
+  | "listening"
+  /** The question is with the bridge. */
+  | "thinking"
+  /** The answer is being spoken. */
+  | "speaking";
+
+export interface EmberState {
+  /** Null until the first status check. */
+  status: EmberStatus | null;
+  phase: EmberPhase;
+  /** Whether the panel is showing. */
+  open: boolean;
+  /** What Ember heard. */
+  heard: string;
+  /** The answer so far. */
+  reply: string;
+  /** A few words about what it is doing ("Checking the calendar"). */
+  label: string | null;
+  /** A sentence to show when something went wrong. */
+  error: string | null;
+  /** True while this screen is listening for its name. */
+  wakeArmed: boolean;
+  /** False when this browser can't record (no microphone, or not HTTPS). */
+  canListen: boolean;
+}
+
+const QUESTION = { noSpeechMs: 7000, silenceMs: 850, maxMs: 15_000 };
+/** A follow-up belongs to the same conversation for this long after the last answer. */
+const CONVERSATION_MS = 90_000;
+/** How long an answer stays on screen after it has been spoken. */
+const LINGER_MS = 7000;
+const STATUS_EVERY_MS = 30_000;
+
+let state: EmberState = {
+  status: null,
+  phase: "idle",
+  open: false,
+  heard: "",
+  reply: "",
+  label: null,
+  error: null,
+  wakeArmed: false,
+  canListen: false,
+};
+const listeners = new Set<() => void>();
+
+function set(patch: Partial<EmberState>): void {
+  state = { ...state, ...patch };
+  listeners.forEach((l) => l());
+}
+
+export function getState(): EmberState {
+  return state;
+}
+
+export function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** The server's view before anything is known (also the server render). */
+export const INITIAL_STATE: EmberState = state;
+
+// ── What the turn needs to know about this screen ───────────────────────────
+
+let context: { speaker: string | null; device: string } = { speaker: null, device: "personal" };
+
+/** Who's looking and what kind of screen this is; kept current by <EmberMount>. */
+export function setContext(next: { speaker: string | null; device: string }): void {
+  context = next;
+}
+
+// ── Machinery ───────────────────────────────────────────────────────────────
+
+const mic = typeof window === "undefined" ? null : new Microphone();
+const player = typeof window === "undefined" ? null : new SpeechPlayer();
+
+let turn: { abort: AbortController; id: string | null } | null = null;
+let conversation: { id: string; at: number } | null = null;
+let lingerTimer: ReturnType<typeof setTimeout> | undefined;
+let wakeWanted = false;
+let wakeLoop: AbortController | null = null;
+
+/** Loudness goes straight to a CSS variable: it changes too often for React. */
+function level(value: number): void {
+  document.documentElement.style.setProperty("--ember-level", value.toFixed(3));
+}
+
+function conversationId(): string | null {
+  return conversation && Date.now() - conversation.at < CONVERSATION_MS ? conversation.id : null;
+}
+
+/** Say a sentence with the browser's own voice (when the bridge sent no audio). */
+function speakLocally(text: string, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof speechSynthesis === "undefined" || !text.trim()) return resolve();
+    const utterance = new SpeechSynthesisUtterance(text);
+    const finish = () => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    };
+    const cancel = () => {
+      speechSynthesis.cancel();
+      finish();
+    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
+    signal.addEventListener("abort", cancel, { once: true });
+    speechSynthesis.speak(utterance);
+  });
+}
+
+/** Read a turn's event stream, calling `onEvent` for each event in order. */
+async function readStream(id: string, signal: AbortSignal, onEvent: (e: EmberEvent) => void): Promise<void> {
+  const res = await fetch(`/api/ember/turns/${id}/stream`, { signal, cache: "no-store" });
+  if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += decoder.decode(value, { stream: true });
+    let cut: number;
+    while ((cut = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      for (const line of block.split("\n")) {
+        if (line.startsWith("data: ")) onEvent(JSON.parse(line.slice(6)) as EmberEvent);
+      }
+    }
+  }
+}
+
+function scheduleClose(): void {
+  clearTimeout(lingerTimer);
+  lingerTimer = setTimeout(() => {
+    if (state.phase === "idle") set({ open: false, heard: "", reply: "", label: null, error: null });
+  }, LINGER_MS);
+}
+
+/** Show an error for a few seconds (and say it, when sound is allowed). */
+function fail(message: string, signal?: AbortSignal): void {
+  set({ phase: "idle", open: true, error: message, label: null });
+  if (signal && !signal.aborted) void speakLocally(message, signal);
+  scheduleClose();
+}
+
+/**
+ * One turn: send the recording or the words, then follow the reply to its
+ * end. `quiet` is a turn made by the name-listener: nothing shows unless the
+ * bridge says it really was for Ember.
+ */
+async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean }): Promise<void> {
+  const abort = new AbortController();
+  turn = { abort, id: null };
+  const { signal } = abort;
+  clearTimeout(lingerTimer);
+  if (!input.quiet) set({ phase: "thinking", open: true, error: null, label: null, reply: "" });
+
+  let ended: Extract<EmberEvent, { type: "done" | "error" | "ignored" }> | null = null;
+  let gotAudio = false;
+  try {
+    const query = new URLSearchParams({ device: context.device, wake: input.quiet ? "1" : "0" });
+    if (context.speaker) query.set("speaker", context.speaker);
+    const known = conversationId();
+    if (known) query.set("conversation", known);
+    const res = input.wav
+      ? await fetch(`/api/ember/turns?${query}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: input.wav, signal })
+      : await fetch("/api/ember/turns", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: input.text, speaker: context.speaker, device: context.device, conversation: known }),
+          signal,
+        });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!input.quiet) fail(body?.error ?? "I can't reach my brain right now.", signal);
+      return;
+    }
+    const made = (await res.json()) as { id: string; conversation: string };
+    turn.id = made.id;
+
+    await readStream(made.id, signal, (event) => {
+      switch (event.type) {
+        case "heard":
+          // A name-listener's turn becomes visible here: it was for Ember. If
+          // the screen is in its off hours, that wakes it.
+          if (input.quiet) wakeScreen();
+          set({ heard: event.text, open: true, phase: "thinking", error: null, reply: input.quiet ? "" : state.reply });
+          break;
+        case "thinking":
+          set({ label: event.label });
+          break;
+        case "say":
+          set({ reply: state.reply + event.text, label: null });
+          break;
+        case "audio":
+          gotAudio = true;
+          player?.enqueue(event.b64, event.rate);
+          if (state.phase !== "speaking") set({ phase: "speaking", label: null });
+          break;
+        case "changed":
+          window.dispatchEvent(new CustomEvent(EMBER_CHANGED_EVENT, { detail: { areas: event.areas } }));
+          break;
+        case "done":
+        case "error":
+        case "ignored":
+          ended = event;
+          break;
+      }
+    });
+
+    const end = ended as Extract<EmberEvent, { type: "done" | "error" | "ignored" }> | null;
+    if (signal.aborted || !end || end.type === "ignored") return;
+    conversation = { id: made.conversation, at: Date.now() };
+    if (end.type === "error") {
+      fail(end.message, signal);
+      return;
+    }
+    // Speak: the bridge's voice when it came, the browser's own when it didn't.
+    if (gotAudio && player) {
+      await player.whenIdle();
+    } else if (state.reply) {
+      set({ phase: "speaking" });
+      await speakLocally(state.reply, signal);
+    }
+    if (signal.aborted) return;
+    conversation = { id: made.conversation, at: Date.now() };
+    set({ phase: "idle", label: null });
+    if (end.expects_reply && mic?.isOpen) {
+      // It asked something back: listen for the answer without another tap.
+      turn = null;
+      void listenAndAsk();
+      return;
+    }
+    scheduleClose();
+  } catch (err) {
+    if (!signal.aborted && !input.quiet) {
+      console.error("[ember] turn failed:", err);
+      fail("I lost the connection. Try that again.", signal);
+    }
+  } finally {
+    if (turn?.abort === abort) turn = null;
+    if (state.phase !== "idle" && state.phase !== "listening" && !turn) set({ phase: "idle" });
+    if (!turn) resumeWake();
+  }
+}
+
+/** Open the microphone for one question, then ask it. */
+async function listenAndAsk(): Promise<void> {
+  if (!mic) return;
+  const abort = new AbortController();
+  turn = { abort, id: null };
+  clearTimeout(lingerTimer);
+  set({ phase: "listening", open: true, error: null, heard: "", label: null });
+  const result = await mic.listen({ ...QUESTION, onLevel: level, signal: abort.signal });
+  if (turn?.abort !== abort) return;
+  turn = null;
+  if (result.kind === "speech") {
+    await runTurn({ wav: result.wav, quiet: false });
+    return;
+  }
+  set({ phase: "idle" });
+  if (result.kind === "silence") {
+    set({ open: false, heard: "", reply: "", label: null });
+  }
+  resumeWake();
+}
+
+// ── Listening for the name ──────────────────────────────────────────────────
+
+/**
+ * While armed and nothing else is going on: record each thing said near the
+ * screen and send it for the bridge to check for "Ember". Most come back
+ * ignored and nothing shows.
+ */
+function resumeWake(): void {
+  if (!wakeWanted || wakeLoop || turn || !mic?.isOpen || !state.status?.online) return;
+  const loop = new AbortController();
+  wakeLoop = loop;
+  void (async () => {
+    try {
+      while (!loop.signal.aborted && wakeWanted && !turn) {
+        const result = await mic.listen({
+          noSpeechMs: Number.POSITIVE_INFINITY,
+          silenceMs: 700,
+          maxMs: 12_000,
+          signal: loop.signal,
+        });
+        if (result.kind !== "speech" || loop.signal.aborted || turn) break;
+        wakeLoop = null;
+        await runTurn({ wav: result.wav, quiet: true });
+        return; // runTurn's own end resumes the loop
+      }
+    } finally {
+      if (wakeLoop === loop) wakeLoop = null;
+    }
+  })();
+}
+
+function pauseWake(): void {
+  wakeLoop?.abort();
+  wakeLoop = null;
+}
+
+/**
+ * Turn "listen for your name" on or off for this page. Turning it on opens the
+ * microphone, so it must come from a tap (the browser asks permission).
+ */
+export async function armWake(on: boolean, silent = false): Promise<boolean> {
+  wakeWanted = on;
+  if (!on) {
+    pauseWake();
+    if (!turn) mic?.close();
+    set({ wakeArmed: false });
+    return true;
+  }
+  try {
+    await mic?.open();
+    await player?.unlock();
+  } catch (err) {
+    wakeWanted = false;
+    set({ wakeArmed: false });
+    // On a page that has just loaded the browser may want a tap first: the
+    // caller tries again then, so there is nothing to show yet.
+    if (!silent && err instanceof MicError) fail(err.message);
+    return false;
+  }
+  set({ wakeArmed: true });
+  resumeWake();
+  return true;
+}
+
+// ── What components call ────────────────────────────────────────────────────
+
+/** The microphone button: start listening, or stop whatever is going on. */
+export async function ask(): Promise<void> {
+  if (state.phase !== "idle") {
+    stop();
+    return;
+  }
+  if (!mic || !player) return;
+  pauseWake();
+  try {
+    // Both need the tap that got us here.
+    await player.unlock();
+    await mic.open();
+  } catch (err) {
+    fail(err instanceof MicError ? err.message : "I couldn't open the microphone.");
+    return;
+  }
+  await listenAndAsk();
+}
+
+/** Ask in writing (a phone in a quiet room, or a browser with no microphone). */
+export async function say(text: string): Promise<void> {
+  const words = text.trim();
+  if (!words || !player) return;
+  if (turn) stop();
+  pauseWake();
+  await player.unlock();
+  set({ heard: words });
+  await runTurn({ text: words, quiet: false });
+}
+
+/** Stop: the microphone, the thinking, the talking. */
+export function stop(): void {
+  const current = turn;
+  turn = null;
+  current?.abort.abort();
+  if (current?.id) void fetch(`/api/ember/turns/${current.id}`, { method: "DELETE", keepalive: true }).catch(() => {});
+  player?.stop();
+  if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+  clearTimeout(lingerTimer);
+  level(0);
+  set({ phase: "idle", open: false, heard: "", reply: "", label: null, error: null });
+  if (!wakeWanted) mic?.close();
+  resumeWake();
+}
+
+/** Show the panel with nothing going on (for typing, or to say why it can't listen). */
+export function openPanel(): void {
+  clearTimeout(lingerTimer);
+  set({ open: true, error: null });
+}
+
+/** Close the panel without stopping anything that isn't there. */
+export function dismiss(): void {
+  if (state.phase === "idle") {
+    clearTimeout(lingerTimer);
+    set({ open: false, heard: "", reply: "", label: null, error: null });
+    if (!wakeWanted) mic?.close();
+  } else {
+    stop();
+  }
+}
+
+// ── Status ──────────────────────────────────────────────────────────────────
+
+let statusUsers = 0;
+let statusTimer: ReturnType<typeof setInterval> | undefined;
+
+async function checkStatus(): Promise<void> {
+  try {
+    const res = await fetch("/api/ember/status", { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const status = (await res.json()) as EmberStatus;
+    const was = state.status;
+    if (!was || was.configured !== status.configured || was.online !== status.online) set({ status });
+    if (status.online) resumeWake();
+  } catch {
+    if (state.status?.online) set({ status: { ...state.status, online: false } });
+  }
+}
+
+/** Keep the status current while something on the page cares. Returns the undo. */
+export function watchStatus(): () => void {
+  if (statusUsers++ === 0) {
+    if (!state.canListen && Microphone.supported()) set({ canListen: true });
+    void checkStatus();
+    statusTimer = setInterval(() => {
+      if (document.visibilityState === "visible") void checkStatus();
+    }, STATUS_EVERY_MS);
+  }
+  return () => {
+    if (--statusUsers === 0) clearInterval(statusTimer);
+  };
+}

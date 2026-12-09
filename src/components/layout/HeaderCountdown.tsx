@@ -19,11 +19,15 @@ import { ON_LIGHT } from "@/components/ui/Avatar";
 // only exists while a countdown event does, so a screen with no countdown set
 // has no second hand anywhere.
 
-export function HeaderCountdown({ className = "" }: { className?: string }) {
+/**
+ * `compact` is for when the bar is short of room (a timer's chip is showing):
+ * no name, and only the two largest units ("11d 04h").
+ */
+export function HeaderCountdown({ className = "", compact = false }: { className?: string; compact?: boolean }) {
   const event = useCountdownEvent();
   if (!event) return null;
   // Keyed by id so a change of event restarts the ticker from a fresh "now".
-  return <Ticker key={event.id} event={event} className={className} />;
+  return <Ticker key={event.id} event={event} className={className} compact={compact} />;
 }
 
 function pad(n: number): string {
@@ -39,7 +43,7 @@ function Segment({ value, unit }: { value: string | number; unit: string }) {
   );
 }
 
-function Ticker({ event, className }: { event: CalendarEvent; className: string }) {
+function Ticker({ event, className, compact }: { event: CalendarEvent; className: string; compact: boolean }) {
   const timeZone = useTimeZone();
   const textOn = useTextOn();
   // Client-only by construction (mounted only after the calendar read lands),
@@ -78,16 +82,16 @@ function Ticker({ event, className }: { event: CalendarEvent; className: string 
       >
         <Hourglass className="size-5" strokeWidth={2.25} />
       </span>
-      <span className="min-w-0 truncate text-small font-semibold text-fg">{event.title}</span>
+      {!compact && <span className="min-w-0 truncate text-small font-semibold text-fg">{event.title}</span>}
       <span className="flex shrink-0 items-baseline gap-2 font-display text-lead font-medium leading-none tabular-nums text-fg">
         {arrived ? (
           "Today"
         ) : (
           <>
             {parts.days > 0 && <Segment value={parts.days} unit="d" />}
-            <Segment value={pad(parts.hours)} unit="h" />
-            <Segment value={pad(parts.minutes)} unit="m" />
-            <Segment value={pad(parts.seconds)} unit="s" />
+            {(!compact || parts.days > 0 || parts.hours > 0) && <Segment value={pad(parts.hours)} unit="h" />}
+            {(!compact || parts.days === 0) && <Segment value={pad(parts.minutes)} unit="m" />}
+            {(!compact || (parts.days === 0 && parts.hours === 0)) && <Segment value={pad(parts.seconds)} unit="s" />}
           </>
         )}
       </span>

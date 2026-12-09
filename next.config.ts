@@ -9,8 +9,9 @@ const securityHeaders = [
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   {
     key: "Permissions-Policy",
-    // Screen Wake Lock is used to keep the display awake; everything else off.
-    value: "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+    // Screen Wake Lock keeps the display awake, and the microphone is for
+    // Ember (the voice assistant), this site only; everything else off.
+    value: "camera=(), microphone=(self), geolocation=(), interest-cohort=()",
   },
 ];
 

@@ -38,6 +38,12 @@ const OAUTH_GUARDED = {
   // The bulk photo importer on the home server: its own bearer token.
   "src/app/api/photos/import/route.ts": { name: "requirePhotosToken", module: "@/lib/photos/auth" },
   "src/app/api/photos/import/[id]/route.ts": { name: "requirePhotosToken", module: "@/lib/photos/auth" },
+  // Ember's half on the home server (the bridge): its own bearer token.
+  "src/app/api/ember/bridge/next/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  "src/app/api/ember/bridge/turns/[id]/events/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  "src/app/api/ember/bridge/tools/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  // Mission Control's Office summary, pushed from the home server: its own bearer token.
+  "src/app/api/office/glance/route.ts": { name: "requireOfficeToken", module: "@/lib/office/auth" },
 };
 
 const PUBLIC = {

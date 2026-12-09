@@ -15,6 +15,11 @@
 //
 // Refresh tokens live only in the environment and never leave the server.
 
+// How long one call may take. Without a limit, an upstream that accepts the
+// connection and then says nothing holds the request for minutes; the wall is
+// better served by a quick failure (it keeps showing what it last had).
+const UPSTREAM_TIMEOUT_MS = 12_000;
+
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 
 // Refresh a bit early so an in-flight request never races the expiry.
@@ -65,6 +70,7 @@ async function refresh(slot: TokenSlot): Promise<string> {
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body,
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
 
   if (!res.ok) {

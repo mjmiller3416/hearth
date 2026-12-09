@@ -1,0 +1,378 @@
+// End-to-end test of Ember's hub (the voice assistant's half inside Hearth),
+// against a real `next dev` with every upstream mocked and this script playing
+// the bridge. The contract under test is docs/ember.md.
+//
+//   npm run test:ember                # starts next dev on a spare port, runs, stops it
+//   node scripts/test-ember.mjs --base http://localhost:3000
+//                                     # against a server started with TEST_ENV below
+//
+// Covers: the bridge token (and that the device cookie doesn't open the bridge
+// routes, nor the token the screen routes), status and the bridge's heartbeat,
+// a typed turn and a spoken one end to end (hand-off, events in order, speech
+// intact, unknown events dropped), tools (the list, a write that tells the
+// screen what changed, a refusal, the ones Ember must not have), timers and
+// alarms, stopping a turn, and a turn nobody takes. About a minute.
+// Don't run it alongside test:mcp or test:home-base: two `next dev`s can't share .next.
+
+import { spawn, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const args = process.argv.slice(2);
+const baseArg = args.includes("--base") ? args[args.indexOf("--base") + 1] : null;
+const PORT = 3919;
+const BASE = baseArg ?? `http://localhost:${PORT}`;
+
+const DEVICE = "test-device-token";
+const BRIDGE = "test-ember-bridge-token";
+const DATA_DIR = baseArg ? null : mkdtempSync(join(tmpdir(), "hearth-ember-test-"));
+const TEST_ENV = {
+  ...(DATA_DIR ? { HEARTH_DATA_DIR: DATA_DIR } : {}),
+  HEARTH_EMBER_BRIDGE_SHA256: createHash("sha256").update(BRIDGE, "utf8").digest("hex"),
+  HEARTH_DEVICE_TOKEN: DEVICE,
+  HEARTH_MCP_ENABLED: "0",
+  HEARTH_CALENDAR_MOCK: "1",
+  HEARTH_TASKS_MOCK: "1",
+  HEARTH_MEALS_MOCK: "1",
+  HEARTH_SCHEDULE_MOCK: "1",
+  HEARTH_WEATHER_MOCK: "1",
+  HOUSEHOLD_TIMEZONE: "America/New_York",
+};
+
+let passed = 0;
+const failures = [];
+function check(name, cond, detail = "") {
+  if (cond) {
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failures.push(name);
+    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── Callers ──
+let cookie = "";
+const asDevice = (path, opts = {}) =>
+  fetch(`${BASE}${path}`, { redirect: "manual", ...opts, headers: { cookie, ...(opts.headers ?? {}) } });
+const asBridge = (path, opts = {}, token = BRIDGE) =>
+  fetch(`${BASE}${path}`, {
+    redirect: "manual",
+    ...opts,
+    headers: { authorization: `Bearer ${token}`, ...(opts.headers ?? {}) },
+  });
+const json = (body) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+/** The bridge asks for work. */
+async function next(wait = 10) {
+  const res = await asBridge(`/api/ember/bridge/next?wait=${wait}`);
+  return res.status === 200 ? (await res.json()).turn : null;
+}
+/** The bridge posts events. */
+async function post(id, events) {
+  const res = await asBridge(`/api/ember/bridge/turns/${id}/events`, json({ events }));
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+/** The bridge runs a tool. */
+async function tool(name, argumentsObj, turnId) {
+  const res = await asBridge("/api/ember/bridge/tools", json({ name, arguments: argumentsObj, turn_id: turnId }));
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+/** A screen reads a turn's stream to its end. */
+async function readAll(id) {
+  const res = await asDevice(`/api/ember/turns/${id}/stream`);
+  const events = [];
+  if (!res.ok) return { status: res.status, events, type: "" };
+  const text = await res.text();
+  for (const block of text.split("\n\n")) {
+    for (const line of block.split("\n")) {
+      if (line.startsWith("data: ")) events.push(JSON.parse(line.slice(6)));
+    }
+  }
+  return { status: res.status, events, type: res.headers.get("content-type") ?? "" };
+}
+/** A screen asks in writing. */
+async function typed(text, extra = {}) {
+  const res = await asDevice("/api/ember/turns", json({ text, device: "wall", ...extra }));
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+/** A short, silent 16 kHz mono WAV. */
+function wav(seconds = 0.5) {
+  const samples = Math.round(16000 * seconds);
+  const b = Buffer.alloc(44 + samples * 2);
+  b.write("RIFF", 0, "latin1");
+  b.writeUInt32LE(36 + samples * 2, 4);
+  b.write("WAVE", 8, "latin1");
+  b.write("fmt ", 12, "latin1");
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(16000, 24);
+  b.writeUInt32LE(32000, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36, "latin1");
+  b.writeUInt32LE(samples * 2, 40);
+  return b;
+}
+
+// ── Server lifecycle ──
+let server = null;
+async function startServer() {
+  const nextBin = join("node_modules", "next", "dist", "bin", "next");
+  server = spawn(process.execPath, [nextBin, "dev", "-p", String(PORT)], {
+    env: { ...process.env, ...TEST_ENV, NODE_ENV: "development" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let log = "";
+  server.stdout.on("data", (d) => (log += d));
+  server.stderr.on("data", (d) => (log += d));
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    try {
+      if ((await fetch(`${BASE}/health`)).ok) return;
+    } catch {
+      // not up yet
+    }
+    if (server.exitCode !== null) throw new Error(`next dev exited:\n${log}`);
+    await sleep(500);
+  }
+  throw new Error(`next dev didn't come up:\n${log}`);
+}
+function stopServer() {
+  if (!server || server.exitCode !== null) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      // already gone
+    }
+  } else server.kill("SIGTERM");
+}
+
+// ── The tests ──
+async function run() {
+  const setup = await fetch(`${BASE}/setup?token=${DEVICE}`, { redirect: "manual" });
+  cookie = (setup.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
+
+  console.log("Who gets in");
+  {
+    check("bridge route without a token → 401", (await fetch(`${BASE}/api/ember/bridge/next?wait=1`)).status === 401);
+    check("bridge route with a wrong token → 401", (await asBridge("/api/ember/bridge/next?wait=1", {}, "nope")).status === 401);
+    check("the device cookie doesn't open the bridge routes", (await asDevice("/api/ember/bridge/tools")).status === 401);
+    check("the bridge token doesn't open the screen routes", (await asBridge("/api/ember/status")).status === 401);
+    check("status without a device cookie → 401", (await fetch(`${BASE}/api/ember/status`)).status === 401);
+  }
+
+  console.log("Status and the heartbeat");
+  {
+    const before = await (await asDevice("/api/ember/status")).json();
+    check("set up, but nobody home yet", before.configured === true && before.online === false && before.wake_word === "Ember");
+    const refused = await typed("hello");
+    check("a turn with no bridge is refused with a sentence", refused.status === 503 && typeof refused.body?.error === "string");
+    check("an empty poll answers 204", (await asBridge("/api/ember/bridge/next?wait=1")).status === 204);
+    const after = await (await asDevice("/api/ember/status")).json();
+    check("asking for work marks the bridge online", after.online === true);
+  }
+
+  console.log("A typed turn");
+  let conversation = null;
+  {
+    const waiting = next(15);
+    await sleep(300);
+    const made = await typed("what's for dinner", { speaker: "lincoln" });
+    check("the screen gets an id and a conversation", made.status === 201 && /^t_/.test(made.body?.id) && /^c_/.test(made.body?.conversation));
+    const turn = await waiting;
+    conversation = made.body?.conversation;
+    check("the waiting bridge is handed it at once", turn?.id === made.body?.id && turn.kind === "text" && turn.text === "what's for dinner");
+    check("the speaker is resolved from the household", turn?.speaker?.key === "lincoln" && turn.speaker.role === "kid" && turn.speaker.name === "Lincoln");
+    check("the household travels with it", turn?.household?.timezone === "America/New_York" &&
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[-+]\d\d:\d\d$/.test(turn.household.now) && turn.household.members?.length >= 4,
+      JSON.stringify(turn?.household));
+    check("a typed turn is never a wake turn", turn?.wake === false && turn.audio_b64 === null && turn.device === "wall");
+
+    const reading = readAll(turn.id);
+    const pcm = Buffer.from([1, 2, 3, 4, 5, 6, 7]).toString("base64"); // an odd count is allowed
+    const sent = await post(turn.id, [
+      { type: "heard", text: "what's for dinner" },
+      { type: "thinking", label: "Checking the meal plan" },
+      { type: "nonsense", text: "dropped" },
+      { type: "say", text: "Spaghetti " },
+      { type: "say", text: "Bolognese." },
+      { type: "audio", rate: 24000, b64: pcm },
+      { type: "audio", rate: 24000, b64: "not base64!" },
+      { type: "done", spoken: true, expects_reply: false, extra: "ignored" },
+    ]);
+    check("events are accepted", sent.status === 200 && sent.body?.cancelled === false);
+    const { events, type } = await reading;
+    check("the stream is server-sent events", type.startsWith("text/event-stream"), type);
+    check("the screen gets them in order, unknown and malformed ones dropped",
+      events.map((e) => e.type).join(",") === "heard,thinking,say,say,audio,done", events.map((e) => e.type).join(","));
+    check("spaces between pieces of the reply survive", events.filter((e) => e.type === "say").map((e) => e.text).join("") === "Spaghetti Bolognese.");
+    check("speech arrives intact", events.find((e) => e.type === "audio")?.b64 === pcm);
+    const done = events.at(-1);
+    check("done carries only its own fields", done?.spoken === true && done.expects_reply === false && !("extra" in done));
+    const late = await post(turn.id, [{ type: "say", text: "more" }]);
+    check("a finished turn takes no more", late.status === 200 && (await readAll(turn.id)).events.length === 6);
+    check("events for an unknown turn → 404", (await post("t_000000000000000000000000", [{ type: "ignored" }])).status === 404);
+  }
+
+  console.log("A follow-up keeps its conversation");
+  {
+    const waiting = next(15);
+    await sleep(200);
+    const made = await typed("and tomorrow?", { conversation });
+    const turn = await waiting;
+    check("the same conversation id comes back", made.body?.conversation === conversation && turn?.conversation === conversation);
+    const other = next(15);
+    await sleep(200);
+    const forged = await typed("hi", { conversation: "c_not-a-real-id" });
+    const turn2 = await other;
+    check("a made-up conversation id is replaced", forged.body?.conversation !== "c_not-a-real-id" && /^c_[0-9a-f]{24}$/.test(turn2?.conversation ?? ""));
+    await post(turn.id, [{ type: "done", spoken: false, expects_reply: false }]);
+    await post(turn2.id, [{ type: "done", spoken: false, expects_reply: false }]);
+  }
+
+  console.log("A spoken turn");
+  {
+    const recording = wav();
+    const waiting = next(15);
+    await sleep(200);
+    const res = await asDevice("/api/ember/turns?wake=1&speaker=maryann&device=wall", {
+      method: "POST",
+      headers: { "content-type": "audio/wav" },
+      body: recording,
+    });
+    const made = await res.json();
+    const turn = await waiting;
+    check("the recording reaches the bridge whole", res.status === 201 && turn?.kind === "audio" &&
+      Buffer.from(turn.audio_b64 ?? "", "base64").equals(recording));
+    check("a name-listening turn says so", turn?.wake === true && turn.speaker?.key === "maryann" && turn.speaker.role === "adult");
+    const reading = readAll(made.id);
+    await post(turn.id, [{ type: "ignored" }]);
+    const { events } = await reading;
+    check("ignored ends it with nothing else", events.length === 1 && events[0].type === "ignored");
+
+    const notWav = await asDevice("/api/ember/turns", { method: "POST", headers: { "content-type": "audio/wav" }, body: Buffer.from("hello there, not audio at all, just some words in a row") });
+    check("something that isn't a WAV → 415", notWav.status === 415);
+    const huge = await asDevice("/api/ember/turns", { method: "POST", headers: { "content-type": "audio/wav" }, body: wav(40) });
+    check("a recording over 30 seconds → 413", huge.status === 413);
+    const empty = await typed("   ");
+    check("nothing typed → 400", empty.status === 400);
+  }
+
+  console.log("Tools");
+  {
+    const list = await (await asBridge("/api/ember/bridge/tools")).json();
+    const names = (list.tools ?? []).map((t) => t.name);
+    check("the list has the wall's tools and the timers", ["list_events", "add_shopping_item", "complete_task", "get_weather", "set_timer", "list_timers", "cancel_timer"].every((n) => names.includes(n)), names.join(","));
+    check("money and Maryann's own reminders are not Ember's to touch",
+      !names.some((n) => ["get_allowance", "set_allowance_balance", "get_event_reminders", "update_event_reminders", "check_appointment_reminders"].includes(n)));
+    check("each tool says what it takes", (list.tools ?? []).every((t) => t.description && t.input_schema?.type === "object" && typeof t.read_only === "boolean"));
+
+    const waiting = next(15);
+    await sleep(200);
+    const made = await typed("add apples to the list");
+    const turn = await waiting;
+    const reading = readAll(made.body.id);
+    const added = await tool("add_shopping_item", { name: "uitest-ember-apples" }, turn.id);
+    check("a write runs and answers ok", added.status === 200 && added.body?.ok === true, JSON.stringify(added.body));
+    const read = await tool("get_shopping_list", {}, turn.id);
+    check("a read sees it", read.body?.ok === true && JSON.stringify(read.body.result).includes("uitest-ember-apples"));
+    // Someone who isn't in the household can't be the one who did a chore.
+    const refused = await tool("complete_task", { task_id: "nope", member_id: "not-a-family-member" }, turn.id);
+    check("a refusal is an answer, not a failed request", refused.status === 200 && refused.body?.ok === false && typeof refused.body.error === "string", JSON.stringify(refused.body));
+    check("a tool Ember doesn't have → 404", (await tool("set_allowance_balance", { member: "lincoln", amount: "1000" }, turn.id)).status === 404);
+    check("an unknown tool → 404", (await tool("launch_rocket", {}, turn.id)).status === 404);
+    await post(turn.id, [{ type: "say", text: "Added." }, { type: "done", spoken: false, expects_reply: false }]);
+    const { events } = await reading;
+    const changed = events.filter((e) => e.type === "changed");
+    check("the screen is told what changed, once per write", changed.length === 1 && changed[0].areas.join() === "shopping", JSON.stringify(changed));
+  }
+
+  console.log("Timers and alarms");
+  {
+    const set = await tool("set_timer", { seconds: 600, label: "pasta" }, null);
+    const id = set.body?.result?.timer?.id;
+    check("a timer starts", set.body?.ok === true && /^tm_/.test(id ?? "") && set.body.result.timer.kind === "timer");
+    const eggs = await tool("set_timer", { seconds: 180, label: "eggs" }, null);
+    const listed = await (await asDevice("/api/ember/timers")).json();
+    check("every screen sees them, soonest first", listed.timers?.length === 2 && listed.timers[0].label === "eggs" && typeof listed.now === "string");
+    const ends = Date.parse(listed.timers[1].endsAt) - Date.parse(listed.now);
+    check("it rings when it should", ends > 590_000 && ends <= 600_000, String(ends));
+
+    const alarm = await tool("set_timer", { at: "06:30", label: "wake up" }, null);
+    const alarmEnds = new Date(alarm.body?.result?.timer?.endsAt ?? 0);
+    const local = alarmEnds.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    check("an alarm is the next 6:30 on the household's clock", alarm.body?.ok === true && alarm.body.result.timer.kind === "alarm" &&
+      local === "06:30" && alarmEnds.getTime() > Date.now() && alarmEnds.getTime() - Date.now() <= 24 * 3600_000 + 60_000, local);
+
+    check("both a duration and a time is refused", (await tool("set_timer", { seconds: 60, at: "07:00" }, null)).body?.ok === false);
+    check("neither is refused", (await tool("set_timer", { label: "x" }, null)).body?.ok === false);
+    check("a bad time is refused", (await tool("set_timer", { at: "half past" }, null)).body?.ok === false);
+
+    const unsure = await tool("cancel_timer", {}, null);
+    check("cancel with three running asks which", unsure.body?.ok === false && unsure.body.status === 409 && unsure.body.error.includes("pasta"), JSON.stringify(unsure.body));
+    const byLabel = await tool("cancel_timer", { label: "Pasta" }, null);
+    check("cancel by its label", byLabel.body?.ok === true && byLabel.body.result.cancelled.id === id);
+    const touch = await asDevice(`/api/ember/timers/${eggs.body.result.timer.id}`, { method: "DELETE" });
+    check("a tap cancels one", touch.status === 204);
+    check("cancelling it again → 404", (await asDevice(`/api/ember/timers/${eggs.body.result.timer.id}`, { method: "DELETE" })).status === 404);
+    const made = await asDevice("/api/ember/timers", json({ seconds: 5 }));
+    check("a screen can start one itself", made.status === 201);
+    const left = await (await asDevice("/api/ember/timers")).json();
+    for (const t of left.timers ?? []) await asDevice(`/api/ember/timers/${t.id}`, { method: "DELETE" });
+    check("all cleared", ((await (await asDevice("/api/ember/timers")).json()).timers ?? []).length === 0);
+  }
+
+  console.log("Stopping");
+  {
+    const waiting = next(15);
+    await sleep(200);
+    const made = await typed("tell me a very long story");
+    const turn = await waiting;
+    await post(turn.id, [{ type: "heard", text: "tell me a very long story" }, { type: "say", text: "Once " }]);
+    const reading = readAll(made.body.id);
+    await sleep(200);
+    const stopped = await asDevice(`/api/ember/turns/${made.body.id}`, { method: "DELETE" });
+    check("stop answers 204", stopped.status === 204);
+    const told = await post(turn.id, [{ type: "say", text: "upon a time" }]);
+    check("the bridge is told to stop", told.body?.cancelled === true);
+    const { events } = await reading;
+    check("the stream ends without the rest", events.map((e) => e.type).join(",") === "heard,say");
+  }
+
+  console.log("A turn nobody takes");
+  {
+    // The bridge was just seen, so the turn is accepted; then it goes quiet.
+    const made = await typed("anyone there?");
+    const started = Date.now();
+    const { events } = await readAll(made.body.id);
+    const took = Date.now() - started;
+    check("it ends with a sentence instead of hanging", events.length === 1 && events[0].type === "error" && events[0].message.length > 10, JSON.stringify(events));
+    check("after about twenty seconds", took > 15_000 && took < 35_000, `${took} ms`);
+  }
+}
+
+try {
+  if (!baseArg) {
+    console.log(`Starting next dev on :${PORT} with mocks…`);
+    await startServer();
+  }
+  await run();
+} catch (err) {
+  failures.push(`crashed: ${err.stack ?? err}`);
+  console.error(err);
+} finally {
+  stopServer();
+  if (DATA_DIR) rmSync(DATA_DIR, { recursive: true, force: true });
+}
+
+console.log(`\n${passed} passed, ${failures.length} failed`);
+if (failures.length) {
+  for (const f of failures) console.log(`  ✗ ${f}`);
+  process.exit(1);
+}

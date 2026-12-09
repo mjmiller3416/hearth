@@ -74,6 +74,11 @@ export function reminderMember(): { key: string; name: string } | null {
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 
+// How long one call may take. Without a limit, an upstream that accepts the
+// connection and then says nothing holds the request for minutes; the wall is
+// better served by a quick failure (it keeps showing what it last had).
+const UPSTREAM_TIMEOUT_MS = 12_000;
+
 /** Call Google as the reminder account, refreshing the token once on a 401. */
 async function call(url: string, init: RequestInit = {}): Promise<Response> {
   const go = async (token: string) =>
@@ -81,6 +86,7 @@ async function call(url: string, init: RequestInit = {}): Promise<Response> {
       ...init,
       headers: { ...(init.headers ?? {}), authorization: `Bearer ${token}` },
       cache: "no-store",
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   let res = await go(await getReminderAccessToken());
   if (res.status === 401) res = await go(await getReminderAccessToken(true));

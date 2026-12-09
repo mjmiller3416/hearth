@@ -17,7 +17,19 @@ interface Overlay {
   event: CalendarEvent;
   /** The pre-edit id to hide meanwhile (a time edit can change the id). */
   supersedes: string | null;
+  /** When it was made (ms), so it can't outlive its purpose. */
+  at: number;
 }
+
+// An overlay is a bridge of a few seconds, not a second source of truth. A
+// screen stays open for days, so one that never retired would hide whatever
+// happened to the event afterwards (moved or deleted from a phone). So:
+//   - the poll has the event but disagrees: trust the overlay only this long
+//     (a read that hasn't caught up with the write), then the calendar wins;
+//   - the poll doesn't have the event at all: keep it this long (still on its
+//     way, or outside the range on screen), then let it go.
+const OVERLAY_SETTLE_MS = 30_000;
+const OVERLAY_MAX_MS = 10 * 60_000;
 
 /** Content signature: an overlay retires once the polled copy matches it. */
 function eventSig(e: CalendarEvent): string {
@@ -53,8 +65,14 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
   // Retire local state the poll now agrees with (see useUpstream's onData).
   const onData = useCallback((payload: CalendarPayload) => {
     const sigById = new Map(payload.events.map((e) => [e.id, eventSig(e)]));
+    const now = Date.now();
     setOverlays((prev) => {
-      const next = prev.filter((o) => sigById.get(o.event.id) !== eventSig(o.event));
+      const next = prev.filter((o) => {
+        const polled = sigById.get(o.event.id);
+        if (polled === undefined) return now - o.at < OVERLAY_MAX_MS;
+        if (polled === eventSig(o.event)) return false;
+        return now - o.at < OVERLAY_SETTLE_MS;
+      });
       return next.length === prev.length ? prev : next;
     });
     const liveGroups = new Set(payload.events.map((e) => e.hearthGroupId).filter(Boolean));
@@ -88,7 +106,10 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
 
   const created = useCallback(
     (event: CalendarEvent) => {
-      setOverlays((prev) => [...prev.filter((o) => o.event.id !== event.id), { event, supersedes: null }]);
+      setOverlays((prev) => [
+        ...prev.filter((o) => o.event.id !== event.id),
+        { event, supersedes: null, at: Date.now() },
+      ]);
       void refetch();
     },
     [refetch],
@@ -99,7 +120,7 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
       const supersedes = old.id === event.id ? null : old.id;
       setOverlays((prev) => [
         ...prev.filter((o) => o.event.id !== event.id && o.event.id !== old.id),
-        { event, supersedes },
+        { event, supersedes, at: Date.now() },
       ]);
       void refetch();
     },

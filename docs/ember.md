@@ -1,0 +1,142 @@
+# Ember: Hearth's voice assistant
+
+"Hey Ember" is the household's replacement for Alexa. You talk to a screen (the
+wall, or a phone), Ember answers out loud and does the thing: the calendar,
+chores, dinner, the shopping list, school, the weather, timers, the lights, a
+question from the web.
+
+This file is the contract between the two halves. Change both together.
+
+## The two halves
+
+- **The hub** is Hearth itself (Railway): `src/lib/ember/`, routes under
+  `/api/ember/*`. It takes a turn from a screen, hands it to the bridge, and
+  streams what comes back to the screen. It keeps turns in process memory only
+  and never stores audio.
+- **The bridge** runs on headless-server (`ember-bridge/`, Python, a systemd
+  user service in WSL). Railway can't reach the home server, so the bridge
+  calls out: it long-polls the hub for a turn, turns speech into text
+  (faster-whisper), asks Claude (the headless `claude` CLI on the household
+  subscription, with a closed set of tools), turns the answer into speech (the
+  Qwen3-TTS voice worker) and posts the pieces back as they are ready.
+
+Nothing leaves the household's own machines except the question to Claude, and
+what the lights and the web tools need.
+
+## Bridge authentication
+
+Every `/api/ember/bridge/*` request carries `Authorization: Bearer <token>`.
+Hearth holds only SHA-256 digests in `HEARTH_EMBER_BRIDGE_SHA256` (comma list
+for rotation; unset: every Ember route answers 404 and no screen shows the
+microphone). The token opens nothing else in Hearth, and the device cookie
+doesn't open the bridge routes.
+
+## Bridge API (bridge → hub)
+
+All bodies are JSON, UTF-8.
+
+### `GET /api/ember/bridge/next?wait=25`
+
+Long-poll for the next turn. `wait` is seconds (1 to 50). Answers `204` when
+none arrived in time; the bridge asks again at once. Each call also tells the
+hub the bridge is alive (screens show the microphone only while one has called
+in the last 90 seconds).
+
+`200`:
+
+```json
+{
+  "turn": {
+    "id": "t_9f2c…",
+    "conversation": "c_41aa…",
+    "kind": "audio",
+    "audio_b64": "<WAV, 16 kHz mono 16-bit, at most 30 s>",
+    "text": null,
+    "wake": false,
+    "device": "wall",
+    "speaker": { "key": "lincoln", "name": "Lincoln", "role": "kid" },
+    "household": {
+      "timezone": "America/New_York",
+      "now": "2026-12-08T18:42:10-05:00",
+      "members": [{ "key": "mitchell", "name": "Mitchell", "role": "adult" }]
+    }
+  }
+}
+```
+
+- `kind` is `audio` (then `audio_b64` is set) or `text` (then `text` is set:
+  someone typed, or a test).
+- `wake: true` means the screen was only listening for its name. The bridge
+  must transcribe, and unless the words address Ember (they start with "Ember"
+  or "Hey Ember", allowing for mishearings: "amber", "member", "timber",
+  "umber", "hey ember") it posts `ignored` and stops. The wake word is stripped
+  before the rest goes to Claude.
+- `speaker` is who the screen is set to ("who's looking"), or null for the
+  family view. It is attribution, not authentication.
+- `conversation` groups a turn with the ones just before it on that screen, so
+  a follow-up ("make it 20 minutes") has its context. A new id means start
+  fresh.
+
+A turn is handed out once. If the bridge dies mid-turn the hub ends it with an
+error after 90 seconds without an event.
+
+### `POST /api/ember/bridge/turns/{id}/events`
+
+Body: `{ "events": [ … ] }`, in order. Answers `200 { "cancelled": false }`.
+`cancelled: true` means the person stopped it: stop speaking and thinking, post
+nothing more. `404` means the hub no longer knows the turn (treat as cancelled).
+
+Events (anything else is dropped):
+
+| Event | Meaning |
+| --- | --- |
+| `{ "type": "heard", "text": "what's for dinner" }` | The transcript (wake word removed). Sent once, as soon as it is known. |
+| `{ "type": "ignored" }` | `wake` turn that didn't address Ember. Ends the turn silently. |
+| `{ "type": "thinking", "label": "Checking the calendar" }` | Optional. A few plain words about a tool being used. |
+| `{ "type": "say", "text": "Tacos. " }` | A piece of the reply, in order; the screen joins them. |
+| `{ "type": "audio", "rate": 24000, "b64": "<s16le mono PCM>" }` | Speech, in order. Keep each under 64 KB of PCM. Odd byte counts are fine. |
+| `{ "type": "done", "spoken": true, "expects_reply": false }` | The end. `spoken: false` = no audio was produced (the screen then uses its own voice). `expects_reply: true` = the reply asked a question; the screen listens again. |
+| `{ "type": "error", "message": "I couldn't reach my voice." }` | The end, with a sentence fit to show and say. |
+
+### `GET /api/ember/bridge/tools`
+
+`200 { "tools": [ { "name", "title", "description", "input_schema", "read_only" } ] }`:
+every Hearth tool Ember may use (the same registry as the ChatGPT connector,
+plus timers). The bridge offers these to Claude as they are.
+
+### `POST /api/ember/bridge/tools`
+
+Body: `{ "turn_id": "t_…", "name": "add_shopping_item", "arguments": { … } }`.
+`200 { "ok": true, "status": 200, "result": … }` or
+`200 { "ok": false, "status": 409, "error": "…" }` (a refusal is an answer for
+Claude to read, not a transport failure). Unknown tool: `404`.
+
+The hub runs the same action the wall's own routes run, so every allowlist
+holds. When a tool changed something, the hub tells the screen which area to
+refresh; the bridge does nothing extra.
+
+## Screen API (device cookie)
+
+- `GET /api/ember/status` → `{ "configured", "online", "wake_word": "Ember" }`.
+- `POST /api/ember/turns` → `{ "id", "conversation" }`. Either `audio/wav`
+  bytes with `?wake=0|1&speaker=<key>&device=<class>&conversation=<id>`, or
+  JSON `{ "text", "speaker", "device", "conversation" }`.
+- `GET /api/ember/turns/{id}/stream` → `text/event-stream`; each `data:` line is
+  one event above, plus `{ "type": "changed", "areas": ["shopping"] }` from the
+  hub. Ends after `done`, `error` or `ignored`.
+- `DELETE /api/ember/turns/{id}` → stop (`204`).
+- Timers: `GET/POST /api/ember/timers`, `DELETE /api/ember/timers/{id}`.
+
+## Tools Claude gets
+
+1. **Hearth's** (through the hub): calendar, chores, meals, shopping, school,
+   weather, timers.
+2. **Lights** (in the bridge, Govee's developer API): list, on/off, brightness,
+   color, color temperature. Needs `govee_api_key` in the bridge's config;
+   without it the tools answer that the lights aren't set up.
+3. **The web**: Claude Code's own `WebSearch` and `WebFetch`.
+
+Nothing else. The bridge starts `claude` with a strict tool list and no
+settings, so the account's other connectors (mail, the business's books) are
+never within Ember's reach. A voice in the living room must not be able to ask
+for them.

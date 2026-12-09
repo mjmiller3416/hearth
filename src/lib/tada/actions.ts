@@ -12,6 +12,7 @@ import {
   getKidsChores,
   getNextTask,
   getRooms,
+  getWins,
   undoCompletion,
 } from "@/lib/tada/client";
 import {
@@ -22,6 +23,7 @@ import {
   mockNextTask,
   mockRooms,
   mockUndo,
+  mockWins,
 } from "@/lib/tada/mock";
 import type {
   ChoresPayload,
@@ -32,14 +34,16 @@ import type {
   NextTaskPayload,
   RoomsPayload,
   UndoBody,
+  WinsPayload,
 } from "@/lib/tada/types";
 
 // Tada!'s actions (Clean and Chores): the reads behind both views and the one
 // closed write, completion + undo (spec D4/D5/D11). Shared by the wall's
 // /api/tasks/* route handlers and the MCP tools (src/lib/action.ts).
 //
-// Never expose a decay score, backlog, count or streak from here (spec D4): the
-// shapes in ./types carry none, on purpose.
+// Never expose a decay score, a backlog or any count of what is LEFT from here
+// (spec D4): the shapes in ./types carry none, on purpose. The one place numbers
+// appear is `myWins`, and those only ever count up (what she has done).
 //
 // SECURITY: callers authenticate first. Writes then validate the acting member
 // against the allowlist (the kids and Maryann, TADA_MEMBERS) before anything
@@ -88,6 +92,26 @@ export async function doneToday(): Promise<ActionResult> {
   } catch (err) {
     console.error("[tada] done-today upstream error:", err);
     return fail("upstream unavailable", 502);
+  }
+}
+
+/**
+ * What Tada! celebrates for the adult whose session the wall runs: her streak,
+ * what she has done today and this week, and her badges, for the tile on her
+ * own page. Counts-up only (spec D4). If Tada! can't answer (an older Tada!
+ * without the read, or a blip), `wins` is null and the tile shows just her
+ * task: a celebration is never worth an error on the wall.
+ */
+export async function myWins(): Promise<ActionResult> {
+  const mock = isTasksMockEnabled();
+  const configured = mock || hasTadaCredentials();
+  if (!configured) return ok({ wins: null, configured } satisfies WinsPayload);
+  try {
+    const wins = mock ? mockWins() : await getWins(getAdultId());
+    return ok({ wins, configured } satisfies WinsPayload);
+  } catch (err) {
+    console.error("[tada] wins upstream error:", err);
+    return ok({ wins: null, configured } satisfies WinsPayload);
   }
 }
 

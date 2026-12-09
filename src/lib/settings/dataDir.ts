@@ -77,11 +77,31 @@ export async function isDurable(): Promise<boolean> {
   return !(await resolve()).fellBack;
 }
 
-/** Read one JSON file from the data dir, or null if missing or unreadable. */
-export async function readDataFile<T>(name: string): Promise<T | null> {
+/**
+ * Read one JSON file from the data dir, or null when there isn't one.
+ *
+ * `forWrite` is for a read that is about to be changed and written back: there
+ * only "no such file" means empty, and any other failure to read (a disk or
+ * permission error) is thrown, because answering null would have the save
+ * replace the family's colors, photo list or PIN with a blank one. A read that
+ * is only shown answers null for those too, so a bad moment on the disk costs
+ * a default color rather than the page. A file that is there but isn't JSON
+ * can't be recovered by waiting, so it reads as empty either way, and says so.
+ */
+export async function readDataFile<T>(name: string, forWrite = false): Promise<T | null> {
+  let text: string;
   try {
-    return JSON.parse(await fs.readFile(path.join(await dataDir(), name), "utf8")) as T;
+    text = await fs.readFile(path.join(await dataDir(), name), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (forWrite) throw err;
+    console.error(`[data] couldn't read ${name}:`, (err as NodeJS.ErrnoException).code ?? err);
+    return null;
+  }
+  try {
+    return JSON.parse(text) as T;
   } catch {
+    console.error(`[data] ${name} is not valid JSON; treating it as empty`);
     return null;
   }
 }

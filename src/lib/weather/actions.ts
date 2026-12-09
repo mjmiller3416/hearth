@@ -41,7 +41,13 @@ export async function getWeather(): Promise<ActionResult> {
     cache = { key, at: now, payload };
     return ok(payload);
   } catch (e) {
-    console.error("[weather] forecast failed:", e instanceof Error ? e.message : e);
+    // The name and the cause's code tell a connection that never opened from an
+    // answer that came too slowly; the message alone ("aborted") does not.
+    const cause = e instanceof Error ? (e.cause as { code?: string } | undefined)?.code : undefined;
+    console.error(
+      "[weather] forecast failed:",
+      e instanceof Error ? `${e.name}: ${e.message}${cause ? ` (${cause})` : ""}` : e,
+    );
     if (cache && cache.key === key && now - cache.at < USABLE_MS) return ok(cache.payload);
     return fail("Couldn't reach the forecast service.", 502);
   }

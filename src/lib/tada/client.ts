@@ -5,6 +5,7 @@ import type {
   Focus,
   FocusTask,
   KidChore,
+  TadaWins,
 } from "./types";
 
 // The Tada! HTTP client (Phase 2). Server-side only: the device token is read
@@ -32,6 +33,11 @@ import type {
 
 const SOURCE = "hearth"; // stamped on every completion (spec §5.3).
 
+// How long one call may take. Without a limit, an upstream that accepts the
+// connection and then says nothing holds the request for minutes; the wall is
+// better served by a quick failure (it keeps showing what it last had).
+const UPSTREAM_TIMEOUT_MS = 12_000;
+
 function baseUrl(): string {
   const url = process.env.TADA_API_URL?.replace(/\/+$/, "");
   if (!url) throw new Error("TADA_API_URL is not set");
@@ -48,6 +54,7 @@ async function tadaGet<T>(path: string): Promise<T> {
   const res = await fetch(`${baseUrl()}${path}`, {
     headers: authHeaders(),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -62,6 +69,7 @@ async function tadaPost<T>(path: string, body: unknown): Promise<T> {
     headers: { ...authHeaders(), "content-type": "application/json" },
     body: JSON.stringify(body),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -194,4 +202,39 @@ export async function undoCompletion(
   memberId: string,
 ): Promise<void> {
   await tadaPost<void>("/undo", { completionId, memberId });
+}
+
+// Wire shape of GET /me (snake_case, as Tada! sends it).
+interface RawWins {
+  streak?: number;
+  done_today?: number;
+  done_this_week?: number;
+  minutes_this_week?: number;
+  badges?: Array<{ code?: string; name?: string; description?: string; emoji?: string; earned_at?: string }>;
+}
+
+const whole = (n: unknown): number => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+
+/**
+ * GET /me?member= → what Tada! celebrates for this member: her streak, what she
+ * has done today and this week, and her badges. Read-only, and every number
+ * only counts up (spec D4).
+ */
+export async function getWins(memberId: string): Promise<TadaWins> {
+  const data = await tadaGet<RawWins>(`/me?member=${encodeURIComponent(memberId)}`);
+  return {
+    streak: whole(data.streak),
+    doneToday: whole(data.done_today),
+    doneThisWeek: whole(data.done_this_week),
+    minutesThisWeek: whole(data.minutes_this_week),
+    badges: (data.badges ?? [])
+      .filter((b) => b && typeof b.name === "string" && typeof b.earned_at === "string")
+      .map((b) => ({
+        code: String(b.code ?? b.name),
+        name: String(b.name),
+        description: String(b.description ?? ""),
+        emoji: String(b.emoji ?? ""),
+        earnedAt: String(b.earned_at),
+      })),
+  };
 }

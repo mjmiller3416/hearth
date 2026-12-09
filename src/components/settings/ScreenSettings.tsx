@@ -1,22 +1,57 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CircleAlert, CircleCheck, CircleDashed, RefreshCw } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, Minus, Plus, RefreshCw } from "lucide-react";
 import { useTimeZone } from "@/components/common/TimeZone";
-import { Button, Segmented } from "@/components/ui/Button";
+import { Button, IconButton, Segmented, Toggle } from "@/components/ui/Button";
 import { NIGHT_END, NIGHT_START } from "@/lib/config";
 import { toDateParam, addDays, zonedNow } from "@/lib/calendar/dates";
 import { setPref, useDeviceClass, usePref } from "@/lib/prefs";
+import {
+  clockLabel,
+  DEFAULT_SCREEN_SCHEDULE,
+  formatScreenSchedule,
+  parseScreenSchedule,
+  SCREEN_SCHEDULE_STEP_MIN,
+  shiftTime,
+} from "@/lib/screenSchedule";
 import { shortTime } from "@/lib/tandem/week";
 
 // Settings that belong to THIS screen (kept in this browser, see lib/prefs) and
 // a live check of what Hearth is connected to.
 
-/** Theme and screen type for this device. */
+/** One time of day with a button either side to move it a quarter hour. */
+function TimeStep({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-2xl bg-fill px-4 py-2">
+      <span className="text-small text-fg-soft">{label}</span>
+      <span className="flex items-center gap-2">
+        <IconButton
+          label={`${label}: earlier`}
+          variant="secondary"
+          onClick={() => onChange(shiftTime(value, -SCREEN_SCHEDULE_STEP_MIN))}
+        >
+          <Minus className="size-5" strokeWidth={2.5} aria-hidden />
+        </IconButton>
+        <span className="w-[6.5rem] text-center font-display text-lead tabular-nums text-fg">{clockLabel(value)}</span>
+        <IconButton
+          label={`${label}: later`}
+          variant="secondary"
+          onClick={() => onChange(shiftTime(value, SCREEN_SCHEDULE_STEP_MIN))}
+        >
+          <Plus className="size-5" strokeWidth={2.5} aria-hidden />
+        </IconButton>
+      </span>
+    </div>
+  );
+}
+
+/** Theme, screen type and the screen's off hours for this device. */
 export function ScreenSettings() {
   const theme = usePref("theme") ?? "auto";
   const forced = usePref("device") ?? "auto";
   const device = useDeviceClass();
+  const schedule = parseScreenSchedule(usePref("screenOff"));
 
   return (
     <div className="flex flex-col gap-5">
@@ -57,9 +92,39 @@ export function ScreenSettings() {
         </div>
         <p className="text-small text-fg-faint">
           {device === "wall"
-            ? "Treated as a shared screen: it returns to Today when left alone, forgets who was looking, types with the on-screen keyboard and keeps allowance amounts covered."
+            ? "Treated as a shared screen: it returns to Today when left alone, forgets who was looking and types with the on-screen keyboard."
             : "Treated as a personal screen: it stays where you left it and remembers who's looking."}
           {forced === "auto" ? " Hearth guessed; change it here if that's wrong." : ""}
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-2 border-t border-line pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-body text-fg">Turn this screen off on a schedule</span>
+          <Toggle
+            label="Turn this screen off on a schedule"
+            on={schedule !== null}
+            onChange={(on) => setPref("screenOff", on ? formatScreenSchedule(DEFAULT_SCREEN_SCHEDULE) : null)}
+          />
+        </div>
+        {schedule && (
+          <div className="grid gap-2 wide:grid-cols-2">
+            <TimeStep
+              label="Off at"
+              value={schedule.off}
+              onChange={(off) => setPref("screenOff", formatScreenSchedule({ ...schedule, off }))}
+            />
+            <TimeStep
+              label="Back on at"
+              value={schedule.on}
+              onChange={(on) => setPref("screenOff", formatScreenSchedule({ ...schedule, on }))}
+            />
+          </div>
+        )}
+        <p className="text-small text-fg-faint">
+          {schedule
+            ? "Between those times this screen goes black and stops keeping the display awake, so it can power down. Touch it to wake it for a couple of minutes. Only this screen follows the schedule."
+            : "Off: this screen stays on around the clock."}
         </p>
       </div>
     </div>

@@ -1,7 +1,7 @@
 # Hearth — Family Hub
 
 **Status:** Living spec — reconciled with the codebase (Family Hub redesign, November 2026)
-**Date:** August 2026; amended 2026-11-20
+**Date:** August 2026; amended 2026-11-20 and 2026-12-08
 **Working name:** Hearth (placeholder — rename freely, it appears nowhere user-facing except the PWA manifest)
 **Names:** the meal planner is **Enchanted Spoon** (earlier drafts called it "MealGenie" — same app).
 
@@ -25,6 +25,22 @@
 > The ownership boundary did not move: Hearth still computes and decides
 > nothing. D4 (Maryann's surface shows one task, never the backlog) holds
 > everywhere the cleaning task now appears, including Today.
+
+> **Amended 2026-12-08 — personal pages, photos you can open, a screen that
+> sleeps.** At Mitchell's request:
+>
+> - **Each person's page has something of their own** (§4.0): the kids get
+>   fidgets in place of the allowance card, which is gone (D13); Maryann gets
+>   her Tada! wins around her one task (D4's amendment); Mitchell gets his
+>   Office at a glance (D14).
+> - **The photo on Home opens** (§4.0): tap it to see it whole and browse the
+>   rest.
+> - **A screen can turn itself off on a schedule** (§4.7, §6.4).
+> - **Repeating events** (D2): deleting one removes the whole series, and the
+>   ChatGPT connector must now say so explicitly.
+> - **Hearth has a voice, Ember** (D15): ask out loud for anything the wall can
+>   do, plus timers, the lights and looking things up. It is meant to take the
+>   place of the Alexa in the room.
 
 ---
 
@@ -69,7 +85,8 @@ Hearth does not build a calendar and maintains no copy of anything. Google holds
 What changed, and why the create-only line was loosened: the original amendment forbade edit and delete because editing a *recurring* event opens the this-instance / this-and-following / all-events question, plus multi-editor conflicts, and none of that is what a wall is for. The resolution keeps that carve-out and nothing more:
 
 - **Non-recurring events can be created, edited, and deleted from the wall** — including events made on a phone (they are allowlisted against the calendars Hearth reads and re-checked server-side; a synthetic wall id is never accepted).
-- **Recurring events are read-only on the wall.** Attempting to edit or delete one returns "Edit repeating events on your phone." The series question stays where it belongs.
+- **Recurring events can't be edited on the wall.** Attempting to returns "Edit repeating events on your phone." The series question stays where it belongs.
+- **A recurring event can be deleted, and only as a whole series** *(recorded 2026-12-08; the wall has offered "Delete every repeat?" since the Family Hub redesign)*. Hearth never removes a single date. That holds whether Hearth or a phone made the series: for a phone-made one the server deletes the series the tapped date belongs to, not the date. The ChatGPT connector can't show the wall's confirmation, so its `delete_event` refuses a repeating event unless it is told `whole_series: true`; one mistaken call would otherwise erase every occurrence from everyone's calendar with no undo.
 - **Conflicts are last-write-wins** as Google resolves them. Hearth attempts no merge and holds no copy to reconcile.
 
 **D3 — Assignment decides both an event's color and where it lives (per-member calendars; fan-out on write, de-dup on read).**
@@ -146,7 +163,11 @@ The write actions are a deliberately short, closed list:
 
 Any write beyond this list is a spec amendment, not a small addition. This note is the record of every time it has grown.
 
-**D13 — Allowance balances are parent-entered and kept by Hearth.** *(Added 2026-11-20.)*
+**D13 — Allowance balances are parent-entered and kept by Hearth.** *(Added 2026-11-20. Amended 2026-12-08: no screen shows them any more.)*
+*Amendment, 2026-12-08:* the allowance card on a kid's page and its panel in Settings were removed at Mitchell's request ("that didn't work out"); a kid's page has fidgets there instead (§4.0). What is left is the server side: the routes, `allowance.json` with any amounts and the PIN already entered, and the connector's two tools. Nothing on a screen reads them. Removing those too is a separate decision, not yet made; until then the rules below still bind that code.
+
+The decision as made:
+
 The kids' money is on Greenlight, and Greenlight gives a household no supported way to read balances: no consumer API, no aggregator listing, and terms that forbid scraping (README → Allowance and Greenlight records what was checked). So that the kids can still see what they have, a parent types the amount in, and Hearth stores it.
 
 This is the first *household data* Hearth holds, and D1's test ("stop and reconsider whether the state belongs in Tada! or Enchanted Spoon") was applied: it belongs in neither, because no upstream has it. The exception is kept as narrow as the color file's:
@@ -157,6 +178,24 @@ This is the first *household data* Hearth holds, and D1's test ("stop and recons
 - **No private Greenlight endpoints, scraping or Greenlight credentials, ever.**
 
 Widening this file (a ledger, chores-for-money, automatic allowance) is a spec amendment, and most of those ideas belong in Tada!, which owns reward state.
+
+**D14 — The Office on Mitchell's page is a glance that Mission Control pushes, and it carries no one's words.** *(Added 2026-12-08.)*
+Mitchell's business runs through Mission Control's Office (AI staff on the home server). His page on Hearth shows it at a glance: who is working, and how many questions and approvals are waiting on him. Two things shape it:
+
+- **Mission Control calls Hearth, never the reverse.** Mission Control is reachable only on the home network's private tailnet, and making it public is not Hearth's call. So it posts a small summary to `POST /api/office/glance` about once a minute, with a token that can do nothing else; Hearth keeps only the latest, in memory.
+- **No free text.** The summary is first names, job titles, presence and two counts. No task titles, no drafts, no client names, no messages: this is a family screen in the living room, and the business's content stays in Mission Control. Adding a text field to the summary is a spec amendment. Acting on anything happens in Mission Control; on Mitchell's own devices the tile links there, and the wall (which can't reach it) shows no link.
+
+The tile shows only on Mitchell's lens. The lens is attribution, not authentication (§6.3), which is the other reason the summary carries nothing sensitive.
+
+**D15 — Ember is Hearth's voice: it can do what the wall can do, and little else.** *(Added 2026-12-08.)*
+Mitchell asked for Hearth to replace the family's Alexa. The assistant is called **Ember** ("Hey Ember"), a microphone button in the bar on every screen. What shapes it:
+
+- **Two halves, and the home server stays closed.** Speech recognition, the assistant and the voice run on the home server (the *bridge*). Hearth holds the *hub*: it takes a recording from a screen, hands it to the bridge and streams the answer back. The bridge calls Hearth, long-polling for work; nothing on the internet calls the home server. Turns live in memory only and recordings are never written down. The contract is `docs/ember.md`.
+- **A closed set of tools.** Ember can use the wall's own actions (calendar, chores and cleaning, meals, shopping, the school day, weather), timers and alarms, the lights, and web search. It cannot see the allowance, set anyone's reminders, read the photos, or reach anyone's email or the business. It runs the same action functions as the wall and the ChatGPT connector, so every allowlist holds (who may complete whose chore, which calendars can be written). Widening the set is a spec amendment.
+- **It answers to a shared room.** Anyone in the room can speak to it, kids included, and "who's looking" is at most a hint about who is asking. So it is given nothing that a child or a visitor shouldn't be able to trigger by voice: no purchases, no money, no messages sent as a parent. Buying things by voice is not built; there is no supported way to order from Amazon for a household, and a voice in the living room is the wrong thing to hold a card.
+- **Listening is a choice made on each screen.** By default Ember hears nothing until its button is tapped. "Listen for Hey Ember" is a per-device setting, off until someone turns it on. While on, the screen's microphone stays open and each thing it hears is sent through Hearth to the bridge, which transcribes it and drops it unless it begins with the name. Nothing shows on screen and nothing is kept for speech that wasn't for Ember. The setting's own text says this in plain words.
+- **Timers belong to Hearth, not to the bridge.** A timer or alarm is kept in Hearth's data folder, shows as a chip on every screen and rings on every screen until someone taps Stop. They work with the bridge down, and the ChatGPT connector can set them too. A ringing timer wakes a screen that is in its off hours (§6.4).
+- **When the bridge is down** the microphone is greyed and says so; nothing else on the wall is affected (§6.2 holds for Ember as for every other source).
 
 **D12 — Family colors are customizable, and that preference is Hearth's one piece of persisted state.** *(Added in Phase 2. As of D13 it is one of two.)*
 Member color is load-bearing (D3, §7), so the household can tune it. The Settings view (§4.7) lets anyone recolor each member — and the shared "Family" color — from a fixed set of swatches. The choice is written to the single shared file in D1 (`HEARTH_DATA_DIR`) and injected as CSS custom-property overrides at first paint on every device, so the wall and a phone/laptop always agree and there is no recolor flash. This is the deliberate, bounded exception to "no persistence": it holds a preference, not household data, and nothing computes on it. Swatch set, the write path, and the fallback-when-no-volume behavior are all fixed; widening this file to hold anything else is a spec amendment.
@@ -233,9 +272,33 @@ shopping list with its add field. Each card is its own source with its own
 loading, not-connected and stale states (§6.2).
 
 **The lens** is the app's one "who's looking" choice (§6.3). Nobody selected is
-the family's day. A kid's lens leads with their school day, their chores and
-their allowance (D13). An adult's lens narrows the calendar to their events and
-the family's.
+the family's day. A kid's lens leads with their school day and their chores.
+An adult's lens narrows the calendar to their events and the family's.
+
+**Each person's page has one thing that is theirs** *(2026-12-08)*:
+
+- **The kids: fidgets.** A small tray of things to spin, pop and swing, brought
+  over from Drift (Mitchell's fidget app). They are toys: nothing is scored,
+  saved or sent anywhere, and sound is off until the kid turns it on. This
+  took the place of the allowance card (D13).
+- **Maryann: Tada!.** Her one next task with its Done (the same guided session
+  as everywhere else, D4), and around it what Tada! celebrates: the days in a
+  row she has shown up, what she has done today and this week, her badges.
+  Every number counts up. See D4's note below.
+- **Mitchell: the Office.** His staff at a glance (D14).
+
+**D4 on Maryann's tile.** The tile adds numbers to her surface for the first
+time, so the rule is restated for it: a number may appear only if it can never
+tell her how much is left. Done today, done this week, minutes of care, a
+running streak and earned badges qualify; anything with a denominator, a
+target, a "remaining" or an unearned badge does not. A streak that has ended is
+not mentioned at all. Tada!'s `GET /api/hearth/me` is built to the same rule and
+its tests pin the exact fields.
+
+**The photo on Home opens** *(2026-12-08)*. Tapping the photo behind the clock
+shows it whole, with the month it was taken; swipe or use the arrows to browse
+the rest, and "Don't show" (asked twice) takes one down. Left alone on a shared
+screen it closes itself.
 
 The original text of this section follows.
 
@@ -301,6 +364,8 @@ Enchanted Spoon's shopping list, live and interactive — the same list the phon
 **Supplies shelf.** Below the list sits the household's supplies roster from Tada! — the recurring things you keep stocked (cleaning products, paper goods). Tap one you're low on and Tada! flags it, which adds it to the Enchanted Spoon list above. This is the one place two upstreams meet in a single view: the list is Enchanted Spoon, the supplies are Tada!. Each tap is **one** Tada! write (§5.3); the cross-app add is Tada!'s backend, so Hearth never writes to Enchanted Spoon to place a flagged supply. A supply that's already flagged reads as such and isn't offered again until it's bought. Keep the shelf visually secondary to the list — it's a quick-add, not the main event.
 
 ### 4.7 Settings
+
+*(2026-12-08)* **This screen** also holds a schedule to turn the screen off: an off time and a back-on time, per device, off by default. While off the screen is black and stops keeping itself awake, so the display's own sleep can take over (a kiosk browser that offers it, Fully Kiosk, is told to switch the panel off). A touch wakes it for two minutes. See §6.4. The allowance panel that used to sit here is gone (D13).
 
 The one place the wall configures itself. Its primary control is the **family color palette** (D12): each person's color, and the shared "Family" color, chosen from a fixed set of swatches. The choice is stored server-side in Hearth's shared file and shared across every device, so the wall and a phone/laptop agree, with no recolor flash on load. Below it, a short **This device** note explains that the screen is authorized once with the device token and stays signed in — no login, no timeout — and how to re-pair a screen (open its URL with `?token=…`). Settings sits at the bottom of the sidebar rail, apart from the six content destinations.
 
@@ -420,13 +485,19 @@ This is attribution, not authentication. The household trusts whoever is standin
 Hearth tells a shared screen (large, touch-only: the wall) from a personal one
 (a phone or laptop), and Settings can override the guess.
 
-- A **shared** screen types with the in-app keyboard, keeps allowance amounts
-  covered until tapped, uses the evening theme at night, and after three idle
-  minutes returns to Today with nobody selected. That return replaced the timed
+- A **shared** screen types with the in-app keyboard, uses the evening theme
+  at night, and after three idle minutes returns to Today with nobody
+  selected. Two things hold that return off, because walking away is the
+  point of them: a recipe that is open (up to 45 minutes, for cooking from
+  it) and nothing else; the wall keyboard and the enlarged photo close
+  themselves instead. That return replaced the timed
   view schedule (the wall switching to Schedule, Chores, Meals and Calendar at
   set times): Today shows what each of those times used to switch to.
 - A **personal** screen remembers its lens (a kid's phone opens on that kid's
   day), follows its own light/dark setting, and stays where it was left.
+- **Either can sleep on a schedule** *(2026-12-08)*, set on the device itself
+  in Settings (§4.7): between the two times the screen is black and no longer
+  held awake; a touch brings it back for two minutes.
 
 ---
 

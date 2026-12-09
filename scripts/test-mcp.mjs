@@ -337,7 +337,7 @@ async function run() {
     check("ping", ping.json?.result && Object.keys(ping.json.result).length === 0);
     const list = await rpc(access, "tools/list");
     const tools = list.json?.result?.tools ?? [];
-    check("tools/list returns 23 tools", tools.length === 23, `got ${tools.length}`);
+    check("tools/list returns 26 tools", tools.length === 26, `got ${tools.length}`);
     check("every tool has a schema and annotations", tools.every((t) =>
       t.inputSchema?.type === "object" && typeof t.annotations?.readOnlyHint === "boolean" &&
       t.annotations.openWorldHint === false && t.description));

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { EMBER_CHANGED_EVENT } from "@/lib/ember/types";
 
 // Shared polling hook implementing Hearth's stale-data contract (spec §6.2):
 //
@@ -11,7 +12,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 //   4. Never throw to the view; degrade quietly.
 //
 // It also refetches when the page comes back into view (a phone unlocked, a tab
-// switched back to), so a pocketed phone never shows this morning's list.
+// switched back to), so a pocketed phone never shows this morning's list, and
+// when Ember says it changed something (a timer set or an item added by voice
+// shows at once instead of on the next poll).
 
 const STALE_AFTER = 2;
 /** Coming back into view refetches only if the data is at least this old. */
@@ -105,10 +108,12 @@ export function useUpstream<T>(
       if (Date.now() - lastOkRef.current >= REFOCUS_MIN_AGE_MS) tick();
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener(EMBER_CHANGED_EVENT, tick);
     return () => {
       cancelled = true;
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(EMBER_CHANGED_EVENT, tick);
     };
   }, [enabled, intervalMs, run]);
 

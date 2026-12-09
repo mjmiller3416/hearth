@@ -17,6 +17,8 @@ import {
 import { NAV, type NavId } from "@/lib/config";
 import { useTimeZone } from "@/components/common/TimeZone";
 import { useClock } from "@/hooks/useNow";
+import { EmberButton, EmberMount } from "@/components/ember/Ember";
+import { TimerChips, TimersProvider, useTimersRunning } from "@/components/ember/Timers";
 import { HeaderCountdown } from "@/components/layout/HeaderCountdown";
 import { Avatar, FamilyAvatar } from "@/components/ui/Avatar";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
@@ -28,9 +30,14 @@ import { useHousehold } from "./Household";
 // screen the way a photo frame does.
 //
 //   wide   the bottom bar holds the people (who's looking), the five
-//          destinations as a dock, and the countdown and Settings.
-//   phone  a slim top line (date, who's looking, Settings), the page scrolling
-//          beneath, and the same five destinations as a floating tab bar.
+//          destinations as a dock, and any running timer, the countdown,
+//          Ember's microphone and Settings.
+//   phone  a slim top line (date, a running timer, the microphone, who's
+//          looking, Settings), the page scrolling beneath, and the same five
+//          destinations as a floating tab bar.
+//
+// Ember (the voice assistant) and the timers it sets are mounted here once, so
+// they are on every screen: components/ember.
 
 const ICONS: Record<NavId, LucideIcon> = {
   today: House,
@@ -101,7 +108,7 @@ function PeopleStrip() {
 }
 
 /** The people on a phone: one button showing who's selected, opening a picker. */
-function PeopleButton() {
+function PeopleButton({ compact = false }: { compact?: boolean }) {
   const { members, lens, setLens } = useHousehold();
   const [open, setOpen] = useState(false);
   if (members.length === 0) return null;
@@ -117,10 +124,12 @@ function PeopleButton() {
         type="button"
         onClick={() => setOpen(true)}
         aria-label={`Who's looking: ${lens?.name ?? "Everyone"}. Change`}
-        className="dock flex min-h-11 items-center gap-2 rounded-full py-1 pl-1 pr-3.5 text-small font-semibold text-fg active:scale-95"
+        className={`dock flex min-h-11 items-center gap-2 rounded-full py-1 pl-1 text-small font-semibold text-fg active:scale-95 ${
+          compact ? "pr-1" : "pr-3.5"
+        }`}
       >
         {lens ? <Avatar name={lens.name} color={lens.color} size="sm" /> : <FamilyAvatar size="sm" />}
-        {lens?.name ?? "Everyone"}
+        {!compact && (lens?.name ?? "Everyone")}
       </button>
 
       {open && (
@@ -199,7 +208,7 @@ function Dock() {
             key={item.id}
             href={item.href}
             aria-current={active ? "page" : undefined}
-            className={`flex h-12 items-center gap-2 rounded-full px-4 text-small font-semibold leading-none transition-[background-color,color,transform] active:scale-95 ${
+            className={`flex h-12 items-center gap-2 rounded-full px-3.5 text-small font-semibold leading-none transition-[background-color,color,transform] active:scale-95 ${
               active ? "bg-accent text-on-accent" : "text-fg-soft"
             }`}
           >
@@ -215,14 +224,18 @@ function Dock() {
 function WideBar() {
   const isActive = useIsActive();
   const settings = isActive("/settings");
+  // The bar is full: while a timer's chip is showing, the countdown gives up its name.
+  const timing = useTimersRunning();
   return (
-    <footer className="relative hidden h-[5.5rem] shrink-0 items-center justify-between gap-5 px-7 wide:flex">
+    <footer className="relative hidden h-[5.5rem] shrink-0 items-center justify-between gap-4 px-7 wide:flex">
       <div className="flex shrink-0 items-center">
         <PeopleStrip />
       </div>
       <Dock />
-      <div className="flex min-w-0 flex-1 items-center justify-end gap-3">
-        <HeaderCountdown />
+      <div className="flex min-w-0 flex-1 items-center justify-end gap-2.5">
+        <TimerChips />
+        <HeaderCountdown compact={timing} />
+        <EmberButton />
         <Link
           href="/settings"
           aria-label="Settings"
@@ -273,14 +286,19 @@ function PhoneBar() {
   const date = now
     ? now.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone })
     : "";
+  // A phone's top line is full: while a timer's chip is showing, the date and
+  // the name beside the avatar step aside for it.
+  const timing = useTimersRunning();
   return (
     <header className="relative flex h-14 shrink-0 items-center justify-between gap-3 px-4 wide:hidden">
-      <span className="flex items-center gap-2 font-display text-lead font-medium text-fg">
-        <Flame className="size-5 text-spark" strokeWidth={2.4} aria-hidden />
-        {date || "Hearth"}
+      <span className="flex min-w-0 items-center gap-2 font-display text-lead font-medium text-fg">
+        <Flame className="size-5 shrink-0 text-spark" strokeWidth={2.4} aria-hidden />
+        {!timing && <span className="truncate">{date || "Hearth"}</span>}
       </span>
-      <span className="flex items-center gap-1.5">
-        <PeopleButton />
+      <span className="flex shrink-0 items-center gap-1.5">
+        <TimerChips className="h-11 text-body" />
+        <EmberButton size="sm" />
+        <PeopleButton compact={timing} />
         <Link
           href="/settings"
           aria-label="Settings"
@@ -299,12 +317,15 @@ function PhoneBar() {
 export function AppShell({ children }: { children: ReactNode }) {
   const scene = useScene();
   return (
-    <div className={`scene ${scene} relative flex h-dvh w-full flex-col overflow-hidden text-fg`}>
-      <Backdrop />
-      <PhoneBar />
-      <main className="relative min-h-0 flex-1 overflow-y-auto wide:overflow-hidden">{children}</main>
-      <WideBar />
-      <TabBar />
-    </div>
+    <TimersProvider>
+      <div className={`scene ${scene} relative flex h-dvh w-full flex-col overflow-hidden text-fg`}>
+        <Backdrop />
+        <PhoneBar />
+        <main className="relative min-h-0 flex-1 overflow-y-auto wide:overflow-hidden">{children}</main>
+        <WideBar />
+        <TabBar />
+      </div>
+      <EmberMount />
+    </TimersProvider>
   );
 }

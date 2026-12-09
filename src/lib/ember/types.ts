@@ -1,0 +1,54 @@
+// Ember, Hearth's voice assistant. Client-safe types shared by the screens and
+// the hub. The contract with the bridge is docs/ember.md.
+
+/** The name people say. One constant: the bridge has its own copy (WAKE_WORD). */
+export const WAKE_WORD = "Ember";
+
+/** Everything a turn's stream can carry to a screen. */
+export type EmberEvent =
+  /** What Ember heard, with the wake word taken off. */
+  | { type: "heard"; text: string }
+  /** The screen was only listening for its name, and this wasn't for Ember. */
+  | { type: "ignored" }
+  /** A few plain words while a tool runs ("Checking the calendar"). */
+  | { type: "thinking"; label: string }
+  /** A piece of the reply, in order. */
+  | { type: "say"; text: string }
+  /** Speech: signed 16-bit little-endian mono PCM at `rate`, base64. */
+  | { type: "audio"; rate: number; b64: string }
+  /** Something Ember did changed these areas: screens showing them refetch. */
+  | { type: "changed"; areas: string[] }
+  /** The end. `spoken` false = no audio came (the screen uses its own voice). */
+  | { type: "done"; spoken: boolean; expects_reply: boolean }
+  /** The end, with a sentence fit to show and to say. */
+  | { type: "error"; message: string };
+
+export interface EmberStatus {
+  /** False until a bridge token is set: no screen shows the microphone. */
+  configured: boolean;
+  /** True while the bridge on the home server has checked in recently. */
+  online: boolean;
+  wake_word: string;
+}
+
+/** A kitchen timer or an alarm: something that rings at `endsAt`. */
+export interface EmberTimer {
+  id: string;
+  /** What it is for ("pasta"), or "" for a plain timer. */
+  label: string;
+  /** When it rings, ISO. */
+  endsAt: string;
+  /** How long it was set for, in seconds (an alarm: from when it was set). */
+  seconds: number;
+  /** "timer" counts down; "alarm" rings at a time of day. */
+  kind: "timer" | "alarm";
+}
+
+export interface TimersPayload {
+  timers: EmberTimer[];
+  /** The server's clock, ISO, so a screen with a wrong clock still counts right. */
+  now: string;
+}
+
+/** The window event screens listen for when Ember changed something. */
+export const EMBER_CHANGED_EVENT = "hearth:changed";

@@ -437,6 +437,14 @@
   background-image: linear-gradient(150deg, #1c7449 0%, #106152 50%, #134f78 100%);
 }
 
+/* The screen's off hours (ScreenSleep covers the page in black): nothing
+   underneath needs to keep moving. */
+:root[data-screen="off"] *,
+:root[data-screen="off"] *::before,
+:root[data-screen="off"] *::after {
+  animation-play-state: paused !important;
+}
+
 /* The big faint icon in a tile's corner. */
 .watermark {
   position: absolute;
@@ -463,6 +471,18 @@
   scrollbar-width: none;
   &::-webkit-scrollbar {
     display: none;
+  }
+}
+
+/* A panel that scrolls inside its tile on a wide screen: what runs past the
+   bottom fades out instead of being sliced mid-line, which is also the only
+   hint on a touch screen that there is more to scroll to. The padding lets the
+   last row scroll clear of the fade. Literal colors, like every gradient here. */
+@utility scroll-fade {
+  @media (min-width: 900px) {
+    padding-bottom: 1.75rem;
+    -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 2.25rem), rgba(0, 0, 0, 0) 100%);
+    mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 2.25rem), rgba(0, 0, 0, 0) 100%);
   }
 }
 
@@ -559,4 +579,33 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ── Ember's orb ───────────────────────────────────────────────────────────
+   The ball in Ember's panel. Listening: it swells with the voice (the page
+   writes the loudness to --ember-level). Thinking: it breathes. Speaking: it
+   pulses. Literal colors over a solid fill, like every other gradient here. */
+.ember-orb {
+  background-color: #ff7a3d;
+  background-image: radial-gradient(circle at 32% 28%, #ffe29a 0%, #ff9d4d 38%, #f2545b 72%, #b5347a 100%);
+  box-shadow: 0 0 1.5rem -0.2rem rgba(255, 122, 61, 0.75);
+  transition: transform 90ms linear;
+}
+.ember-orb-listening {
+  transform: scale(calc(0.9 + var(--ember-level, 0) * 0.55));
+}
+.ember-orb-thinking {
+  animation: hearth-ember-think 1.4s ease-in-out infinite;
+}
+.ember-orb-speaking {
+  animation: hearth-ember-speak 0.9s ease-in-out infinite;
+}
+@keyframes hearth-ember-think {
+  0%, 100% { transform: scale(0.86); opacity: 0.8; }
+  50% { transform: scale(1.04); opacity: 1; }
+}
+@keyframes hearth-ember-speak {
+  0%, 100% { transform: scale(0.96); }
+  35% { transform: scale(1.1); }
+  65% { transform: scale(1); }
 }

@@ -9,7 +9,7 @@ import { setPref, usePref } from "@/lib/prefs";
 // The lens is the app's one "who's looking" choice. Nobody selected is the
 // shared view: everything for everyone, the right thing for a wall across the
 // room. Pick a person and every screen narrows to them: their events, their
-// school day, their chores, their allowance. A phone remembers its lens, so a
+// school day, their chores, their own tiles. A phone remembers its lens, so a
 // kid's phone opens on that kid's day; a shared screen forgets it when left
 // alone (IdleHome).
 //

@@ -8,6 +8,7 @@ import {
   resolveEventColorsFor,
 } from "@/lib/calendar/config";
 import { addMonths, startOfMonth } from "@/lib/calendar/dates";
+import { resolveTimeZone, zonedWallToUtc } from "@/lib/calendar/recurrence";
 import { getAccessToken, isGoogleConfigured } from "./token";
 import { getMockEvents, isMockEnabled } from "./mock";
 
@@ -36,6 +37,13 @@ import { getMockEvents, isMockEnabled } from "./mock";
 
 const CALENDAR_API = "https://www.googleapis.com/calendar/v3/calendars";
 const PAGE_SIZE = 2500;
+
+// How long one call to Google may take. Without a limit a connection that
+// opens and then says nothing holds the request (and the wall's poll) for
+// minutes. Writes get longer: cutting one off leaves it unknown whether it
+// landed.
+const READ_TIMEOUT_MS = 10_000;
+const WRITE_TIMEOUT_MS = 20_000;
 
 // Only re-run an incremental sync this often, so a burst of requests (prefetch,
 // a second tab) collapses to one network round-trip. Comfortably under the 60s
@@ -160,6 +168,7 @@ async function fetchPage(
     fetch(url, {
       headers: { authorization: `Bearer ${token}` },
       cache: "no-store",
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
     });
 
   let res = await call(await getAccessToken());
@@ -349,9 +358,23 @@ function presentEvents(events: CalendarEvent[]): CalendarEvent[] {
 }
 
 // ── Public API ──────────────────────────────────────────────────────────────
-function overlaps(ev: CalendarEvent, start: Date, end: Date): boolean {
-  const s = new Date(ev.start).getTime();
-  const e = new Date(ev.end).getTime();
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * One end of an event as an instant. An all-day event's dates are days on the
+ * HOUSEHOLD's calendar, so they become the household's midnights: read as UTC
+ * midnights (what `new Date("YYYY-MM-DD")` gives) tomorrow's all-day event
+ * starts hours before today ends and leaks into today.
+ */
+function boundaryMs(value: string, allDay: boolean, tz: string): number {
+  const m = allDay ? DATE_ONLY.exec(value) : null;
+  if (m) return zonedWallToUtc(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, tz).getTime();
+  return new Date(value).getTime();
+}
+
+function overlaps(ev: CalendarEvent, start: Date, end: Date, tz: string): boolean {
+  const s = boundaryMs(ev.start, ev.allDay, tz);
+  const e = boundaryMs(ev.end, ev.allDay, tz);
   return s < end.getTime() && e > start.getTime();
 }
 
@@ -365,7 +388,14 @@ function overlaps(ev: CalendarEvent, start: Date, end: Date): boolean {
  * Google isn't configured yet — the view then renders a calm empty grid.
  */
 export async function getEvents(start: Date, end: Date): Promise<CalendarEvent[]> {
-  return (await getEventsWithStatus(start, end)).events;
+  const read = await getEventsWithStatus(start, end);
+  // Not one calendar could be read and there was nothing in memory to fall
+  // back on: that is an outage, not an empty calendar. Throwing makes the route
+  // answer 502, and the wall keeps what it last showed instead of going blank.
+  if (read.calendarCount > 0 && read.unreadableCount === read.calendarCount) {
+    throw new Error("no calendar could be read");
+  }
+  return read.events;
 }
 
 /** `getEvents` plus how complete and how fresh the read was. */
@@ -373,8 +403,10 @@ export interface EventsRead {
   events: CalendarEvent[];
   /** Calendars Hearth tried to read (0 in mock mode or when unconfigured). */
   calendarCount: number;
-  /** Calendars that failed and were skipped (their events are missing). */
+  /** Calendars whose read failed (their events are missing, or from the last good sync). */
   failedCount: number;
+  /** Of those, the ones with nothing in memory to show at all. */
+  unreadableCount: number;
   /**
    * When the stalest calendar that WAS read was last synced from Google (epoch
    * ms), or null when nothing was read. A direct (out-of-window) fetch counts as
@@ -394,16 +426,18 @@ export async function getEventsWithStatus(start: Date, end: Date): Promise<Event
       events: presentEvents(getMockEvents(start, end)),
       calendarCount: 0,
       failedCount: 0,
+      unreadableCount: 0,
       oldestSyncAt: Date.now(),
     };
   }
   if (!isGoogleConfigured()) {
-    return { events: [], calendarCount: 0, failedCount: 0, oldestSyncAt: null };
+    return { events: [], calendarCount: 0, failedCount: 0, unreadableCount: 0, oldestSyncAt: null };
   }
 
   const calendars = readCalendars();
   const now = new Date();
   const win = windowFor(now);
+  const tz = resolveTimeZone();
   const inWindow =
     start.getTime() >= win.start.getTime() && end.getTime() <= win.end.getTime();
 
@@ -414,19 +448,29 @@ export async function getEventsWithStatus(start: Date, end: Date): Promise<Event
           const store = await ensureFresh(cal, now);
           return {
             ok: true,
+            held: true,
             syncedAt: store.lastSyncAt,
-            events: [...store.events.values()].filter((ev) => overlaps(ev, start, end)),
+            events: [...store.events.values()].filter((ev) => overlaps(ev, start, end, tz)),
           };
         }
-        return { ok: true, syncedAt: Date.now(), events: await directFetch(cal, start, end) };
+        return { ok: true, held: true, syncedAt: Date.now(), events: await directFetch(cal, start, end) };
       } catch (err) {
-        // One unreadable calendar must not blank the whole wall (spec §6.2). A
-        // 404/403 here is a config problem — the calendar isn't shared with the
-        // household account — not a transient outage. Skip it, keep the others,
-        // and log which one so the misconfigured share is diagnosable. The next
-        // poll retries, so it self-heals once the share is fixed.
-        console.error(`[calendar] skipping ${cal.id}:`, err);
-        return { ok: false, syncedAt: null, events: [] as CalendarEvent[] };
+        // One unreadable calendar must not blank the whole wall (spec §6.2).
+        // Most failures here are a blip reaching Google, and the events from
+        // the last good sync are still in memory: keep showing those rather
+        // than dropping that person's events for a minute. It still counts as
+        // failed (`ok: false`), so the Home Base feed reports the read as
+        // partial. With nothing in memory (a 404/403 on a calendar that was
+        // never shared with the household account) it is skipped, and logged
+        // so the bad share can be found. The next poll retries either way.
+        const held = inWindow ? stores.get(cal.id) : undefined;
+        console.error(`[calendar] ${held ? "serving the last sync of" : "skipping"} ${cal.id}:`, err);
+        return {
+          ok: false,
+          held: Boolean(held),
+          syncedAt: null,
+          events: held ? [...held.events.values()].filter((ev) => overlaps(ev, start, end, tz)) : ([] as CalendarEvent[]),
+        };
       }
     }),
   );
@@ -436,6 +480,7 @@ export async function getEventsWithStatus(start: Date, end: Date): Promise<Event
     events: presentEvents(perCalendar.flatMap((c) => c.events)),
     calendarCount: calendars.length,
     failedCount: perCalendar.filter((c) => !c.ok).length,
+    unreadableCount: perCalendar.filter((c) => !c.held).length,
     oldestSyncAt: synced.length ? Math.min(...synced) : null,
   };
 }
@@ -498,6 +543,7 @@ export async function insertEvent(
       },
       body: JSON.stringify(input),
       cache: "no-store",
+      signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
     });
 
   let res = await call(await getAccessToken());
@@ -518,8 +564,16 @@ export async function insertEvent(
   }
 
   // Seed the store so an immediate poll doesn't briefly miss the new event.
+  // Not a repeating one, though: what Google returns is the series itself, not
+  // an occurrence, and stored it would sit on top of the first occurrence
+  // looking like a one-off (editable, no repeat mark) until the next full
+  // sync. Ask for a sync on the next read instead, which brings the real
+  // occurrences.
   const store = stores.get(calendarId);
-  if (store) store.events.set(event.id, event);
+  if (store) {
+    if (input.recurrence?.length) store.lastSyncAt = 0;
+    else store.events.set(event.id, event);
+  }
 
   return event;
 }
@@ -546,6 +600,7 @@ export async function patchEvent(
       },
       body: JSON.stringify(patch),
       cache: "no-store",
+      signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
     });
 
   let res = await call(await getAccessToken());
@@ -668,6 +723,7 @@ async function deleteOne(calendarId: string, eventId: string): Promise<void> {
       method: "DELETE",
       headers: { authorization: `Bearer ${token}` },
       cache: "no-store",
+      signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
     });
 
   let res = await call(await getAccessToken());
@@ -685,9 +741,12 @@ async function deleteOne(calendarId: string, eventId: string): Promise<void> {
 /**
  * Remove every per-person copy of a Hearth-created event across all read
  * calendars, by its shared hearthGroupId. Best-effort: a calendar that fails is
- * reported (not fatal), so a partial share still deletes what it can. Also purges
- * matching entries from the in-memory stores so an immediate poll doesn't briefly
- * resurrect the event. Mock mode is a no-op success (nothing lives server-side).
+ * reported (not fatal), so a partial share still deletes what it can. Where the
+ * delete went through, matching entries are purged from the in-memory store so
+ * an immediate poll doesn't briefly resurrect the event. Where it failed the
+ * copy is still on that calendar, so the store keeps it (the wall goes on
+ * showing what is really there) and is re-read in full on the next request.
+ * Mock mode is a no-op success (nothing lives server-side).
  */
 export async function deleteHearthGroup(
   hearthGroupId: string,
@@ -705,11 +764,6 @@ export async function deleteHearthGroup(
           await deleteOne(calendarId, eventId);
           deleted++;
         }
-      } catch (err) {
-        const status = err instanceof CalendarWriteError ? err.status : 500;
-        console.error(`[calendar] delete failed on ${calendarId}:`, err);
-        failures.push({ calendarId, status });
-      } finally {
         // Purge any stored copies for this group (covers recurring instances,
         // whose ids differ from the deleted parent) so the store can't re-serve it.
         const store = stores.get(calendarId);
@@ -718,6 +772,14 @@ export async function deleteHearthGroup(
             if (ev.hearthGroupId === hearthGroupId) store.events.delete(id);
           }
         }
+      } catch (err) {
+        const status = err instanceof CalendarWriteError ? err.status : 500;
+        console.error(`[calendar] delete failed on ${calendarId}:`, err);
+        failures.push({ calendarId, status });
+        // Some of it may have gone before the failure: read this calendar
+        // again from scratch rather than guess.
+        const store = stores.get(calendarId);
+        if (store) store.syncToken = null;
       }
     }),
   );
@@ -738,6 +800,25 @@ export async function deleteEventCopy(
 }
 
 /**
+ * Delete a whole repeating series made outside Hearth, by the id of the series
+ * itself (an occurrence's `recurringEventId`). Deleting one occurrence's own id
+ * would remove only that date; the wall asks "Delete every repeat?", so this is
+ * what makes the answer true. Its occurrences are dropped from the store (their
+ * ids are the series id plus a date) and the calendar is re-read in full on the
+ * next request.
+ */
+export async function deleteSeries(calendarId: string, seriesId: string): Promise<void> {
+  if (isMockEnabled() || !isGoogleConfigured()) return;
+  await deleteOne(calendarId, seriesId);
+  const store = stores.get(calendarId);
+  if (!store) return;
+  for (const id of store.events.keys()) {
+    if (id === seriesId || id.startsWith(`${seriesId}_`)) store.events.delete(id);
+  }
+  store.syncToken = null;
+}
+
+/**
  * Every copy of a Hearth group across the read calendars, as {calendarId,
  * eventId} pairs — the edit reconcile's "current copies". Uses the same
  * privateExtendedProperty lookup as delete (singleEvents=false → the canonical
@@ -746,33 +827,53 @@ export async function deleteEventCopy(
 export async function findHearthCopies(
   hearthGroupId: string,
 ): Promise<{ calendarId: string; eventId: string }[]> {
+  return (await findHearthCopiesChecked(hearthGroupId)).copies;
+}
+
+/**
+ * `findHearthCopies`, also saying which calendars couldn't be asked. A write
+ * must not act on a partial answer: a calendar that didn't reply looks exactly
+ * like "no copy there", and the edit would then add a second copy beside the
+ * one it never saw.
+ */
+export async function findHearthCopiesChecked(
+  hearthGroupId: string,
+): Promise<{ copies: { calendarId: string; eventId: string }[]; failed: string[] }> {
   if (isMockEnabled()) {
     // Mock has no server store, so derive the copies from the synthetic feed —
     // enough to exercise the edit reconcile offline.
     const now = new Date();
     const span = 90 * 86_400_000;
-    return getMockEvents(new Date(now.getTime() - span), new Date(now.getTime() + span))
+    const copies = getMockEvents(new Date(now.getTime() - span), new Date(now.getTime() + span))
       .filter((e) => e.hearthGroupId === hearthGroupId)
       .map((e) => ({ calendarId: e.calendarId, eventId: e.id }));
+    return { copies, failed: [] };
   }
-  if (!isGoogleConfigured()) return [];
-  const out: { calendarId: string; eventId: string }[] = [];
+  if (!isGoogleConfigured()) return { copies: [], failed: [] };
+  const copies: { calendarId: string; eventId: string }[] = [];
+  const failed: string[] = [];
   await Promise.all(
     getReadCalendarIds().map(async (calendarId) => {
       try {
         const ids = await findGroupEventIds(calendarId, hearthGroupId);
-        for (const eventId of ids) out.push({ calendarId, eventId });
+        for (const eventId of ids) copies.push({ calendarId, eventId });
       } catch (err) {
         console.error(`[calendar] findHearthCopies failed on ${calendarId}:`, err);
+        failed.push(calendarId);
       }
     }),
   );
-  return out;
+  return { copies, failed };
 }
 
 /** Fields the reconcile needs from a source event: recurrence flag + body to carry. */
 export interface SourceFields {
   recurring: boolean;
+  /**
+   * The id of the series this event belongs to: its own id when it IS the
+   * series, the series' id when it is one occurrence. Null when it doesn't repeat.
+   */
+  seriesId: string | null;
   description?: string;
   location?: string;
   reminders?: GoogleEventInput["reminders"];
@@ -789,14 +890,18 @@ export async function getSourceFields(
   calendarId: string,
   eventId: string,
 ): Promise<SourceFields | null> {
-  if (isMockEnabled()) return { recurring: false }; // mock events are never recurring
+  if (isMockEnabled()) return { recurring: false, seriesId: null }; // mock events are never recurring
   if (!isGoogleConfigured()) return null;
 
   const url =
     `${CALENDAR_API}/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}` +
     `?fields=recurringEventId,recurrence,description,location,reminders`;
   const call = async (token: string) =>
-    fetch(url, { headers: { authorization: `Bearer ${token}` }, cache: "no-store" });
+    fetch(url, {
+      headers: { authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+    });
 
   let res = await call(await getAccessToken());
   if (res.status === 401) res = await call(await getAccessToken(true));
@@ -817,8 +922,10 @@ export async function getSourceFields(
     reminders?: { useDefault?: boolean; overrides?: { method: "popup"; minutes: number }[] };
   };
   const overrides = raw.reminders?.overrides;
+  const isSeries = Array.isArray(raw.recurrence);
   return {
-    recurring: Boolean(raw.recurringEventId) || Array.isArray(raw.recurrence),
+    recurring: Boolean(raw.recurringEventId) || isSeries,
+    seriesId: raw.recurringEventId ?? (isSeries ? eventId : null),
     description: raw.description,
     location: raw.location,
     reminders: overrides?.length ? { useDefault: false, overrides } : undefined,

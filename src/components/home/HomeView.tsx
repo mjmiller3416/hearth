@@ -12,20 +12,22 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useHousehold } from "@/components/app/Household";
-import { AllowanceCard } from "@/components/allowance/AllowanceCard";
 import { EventRow } from "@/components/calendar/EventChip";
 import { eventsForLens } from "@/components/calendar/CalendarView";
 import { useEventSheets } from "@/components/calendar/EventSheets";
 import { useTimeZone } from "@/components/common/TimeZone";
+import { FidgetTile } from "@/components/fidgets/FidgetTile";
 import { HeaderCountdown } from "@/components/layout/HeaderCountdown";
 import { MealCardPanel, MealMeta } from "@/components/meals/MealCardPanel";
 import { CookedButton } from "@/components/meals/MealTile";
 import { MealImage } from "@/components/meals/mealVisuals";
+import { OfficeTile } from "@/components/office/OfficeTile";
 import { PhotoFrame } from "@/components/photos/PhotoFrame";
 import { SchoolDay } from "@/components/schedule/SchoolDay";
 import { AddItemBar, ShoppingItems } from "@/components/shopping/ShoppingPanel";
 import { KidChoreList } from "@/components/tasks/ChoreList";
 import { CleanTask } from "@/components/tasks/CleanSession";
+import { TadaTile } from "@/components/tasks/TadaTile";
 import { Button } from "@/components/ui/Button";
 import { WeatherLine, WeatherTile } from "@/components/weather/Weather";
 import { AsOf, SourceGate, Tile } from "@/components/ui/Tile";
@@ -75,9 +77,11 @@ import { isoDate, mondayOf, toMinutes } from "@/lib/tandem/week";
 // states, so one app being down never blanks the rest (spec §6.2).
 //
 // Who's looking shapes it. Nobody selected: the whole family's day, the wall's
-// resting view. A kid: their school day, their chores, their events and their
-// allowance. A parent: the family's events, the kids' progress, dinner and the
-// list (and the cleaning session, for the adult who runs it).
+// resting view. A kid: their school day, their chores, their events and a
+// tray of fidgets in their own color. A parent: the family's events, the kids'
+// progress, dinner and the list, plus what is theirs alone: for the adult who
+// runs the cleaning session, her next task with her Tada! wins around it; for
+// Mitchell, his Office at a glance.
 //
 // A phone shows the same things top to bottom in one scrolling column.
 
@@ -168,7 +172,7 @@ export function HomeView() {
         what="Today's events"
         compact
       >
-        <div className="min-w-0 flex-1 wide:overflow-y-auto">
+        <div className="scroll-fade min-w-0 flex-1 wide:overflow-y-auto">
           <DayLabel>Today</DayLabel>
           {todayEvents.length === 0 ? (
             <p className="px-2 py-2 font-display text-lead text-fg-soft">Nothing on today.</p>
@@ -241,7 +245,7 @@ export function HomeView() {
       watermark={Backpack}
       href="/school"
       className="wide:min-w-0 wide:flex-1"
-      bodyClassName="wide:overflow-y-auto"
+      bodyClassName="scroll-fade wide:overflow-y-auto"
       stamp={<AsOf isStale={school.isStale} lastUpdated={school.lastUpdated} />}
     >
       <SourceGate
@@ -273,7 +277,7 @@ export function HomeView() {
       watermark={ListChecks}
       href="/chores"
       className={isKid ? "wide:min-w-0 wide:flex-1" : "wide:min-w-0 wide:flex-[5]"}
-      bodyClassName="wide:overflow-y-auto"
+      bodyClassName="scroll-fade wide:overflow-y-auto"
       stamp={<AsOf isStale={chores.state.isStale} lastUpdated={chores.state.lastUpdated} />}
     >
       <SourceGate
@@ -305,8 +309,11 @@ export function HomeView() {
   );
 
   // ── Cleaning: the one next task (never a list, spec D4) ────────────────────
+  // On her own page it is the Tada! tile: the same task, with her wins around it.
   const showClean = lens === null || lens.cleans;
-  const cleanTile = showClean ? (
+  const cleanTile = lens?.cleans ? (
+    <TadaTile key="tada" session={clean} className="wide:min-w-0 wide:flex-1" />
+  ) : showClean ? (
     <Tile
       key="clean"
       tone="ocean"
@@ -340,7 +347,7 @@ export function HomeView() {
       icon={ShoppingBasket}
       href="/kitchen?tab=shopping"
       className="wide:min-w-0 wide:flex-1"
-      bodyClassName="flex flex-col gap-3 wide:overflow-y-auto"
+      bodyClassName="scroll-fade flex flex-col gap-3 wide:overflow-y-auto"
       stamp={<AsOf isStale={list.state.isStale} lastUpdated={list.state.lastUpdated} />}
     >
       <SourceGate
@@ -357,13 +364,15 @@ export function HomeView() {
     </Tile>
   ) : null;
 
-  // ── Allowance: a kid's own balance, only when that kid is the one looking ──
-  // Keyed by the kid, so switching from one kid to another remounts the tile:
-  // the previous kid's amount must never linger on screen while the next loads.
-  const allowanceTile =
+  // ── Fidgets: something to do with your hands, on a kid's own page ──────────
+  // Keyed by the kid, so each gets a fresh tray in their own color.
+  const fidgetTile =
     isKid && lens ? (
-      <AllowanceCard key={`allowance-${lens.key}`} member={lens} className="wide:min-w-0 wide:flex-[5]" />
+      <FidgetTile key={`fidgets-${lens.key}`} member={lens} className="wide:min-w-0 wide:flex-[5]" />
     ) : null;
+
+  // ── The Office: Mitchell's staff at a glance, on his page only ─────────────
+  const officeTile = lens?.office ? <OfficeTile key="office" className="wide:min-w-0 wide:flex-1" /> : null;
 
   // ── Weather: the hours ahead, in the school tile's place once school is
   // over (or on a day with none). The line under the clock is always there.
@@ -373,15 +382,16 @@ export function HomeView() {
     ) : null;
 
   // Two rows of tiles on a wide screen; a phone stacks them in this order. A
-  // kid's day leads with what a kid needs first: school, chores and their money.
+  // kid's day leads with what a kid needs first: school and chores, then their
+  // calendar and the fidgets.
   const rows: ReactNode[][] = isKid
     ? [
         [schoolTile, choresTile],
-        [agendaTile, allowanceTile],
+        [agendaTile, fidgetTile],
       ]
     : [
         [agendaTile, choresTile],
-        [schoolTile, weatherTile, cleanTile, shoppingTile],
+        [schoolTile, weatherTile, cleanTile, officeTile, shoppingTile],
       ];
 
   const greeting = !clock ? "Hello" : lens ? `${lens.name}'s day` : greetingFor(now);

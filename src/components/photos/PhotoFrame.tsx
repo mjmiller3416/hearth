@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, EyeOff } from "lucide-react";
+import { Maximize2 } from "lucide-react";
 import type { PhotoInfo } from "@/lib/photos/types";
+import { PhotoViewer } from "./PhotoViewer";
 
 // The family photo on Home: one picture at a time, changing slowly, with
 // whatever is passed as children (the clock) laid over the top of it.
@@ -12,11 +13,12 @@ import type { PhotoInfo } from "@/lib/photos/types";
 // blurred copy of itself, so nobody's face is cropped off and the clock sits
 // mostly on the blur above it.
 //
-// Tapping the picture brings up two controls for a few seconds: Next, and
-// "Don't show" (two taps, because it takes the photo off every screen).
+// Tapping the picture enlarges it (PhotoViewer): the photo whole and full
+// screen, with the rest of the photos to move through, and "Don't show" to take
+// one down. The slideshow waits while the viewer is open and carries on from
+// whichever photo it was left on.
 
 const ADVANCE_MS = 45_000;
-const CONTROLS_MS = 7_000;
 /** How far a photo's shape may be from the frame's and still fill it. */
 const FILL_TOLERANCE = 1.4;
 
@@ -74,7 +76,7 @@ export function PhotoFrame({
   photos: PhotoInfo[];
   /** Changes once a day (e.g. the date), so the order does too. */
   daySeed: string;
-  /** Take the showing photo down for good. */
+  /** Take a photo down for good. */
   onRemove: (id: string) => void;
   /** Laid over the top of the picture (the clock). */
   children?: ReactNode;
@@ -84,28 +86,27 @@ export function PhotoFrame({
     () => [...photos].sort((a, b) => hash(a.id + daySeed) - hash(b.id + daySeed)),
     [photos, daySeed],
   );
-  const [step, setStep] = useState(0);
-  const [controls, setControls] = useState(false);
-  const [armed, setArmed] = useState(false);
+  // Where the slideshow is, and the photo it just left (kept underneath while
+  // the new one fades in). `step` only ever wraps when read.
+  const [shown, setShown] = useState<{ step: number; from: string | null }>({ step: 0, from: null });
+  const [viewing, setViewing] = useState(false);
+  const count = order.length;
+  const idAt = (step: number) => (count > 0 ? order[((step % count) + count) % count].id : null);
+
+  /** Show the photo at `step`, remembering the one being left. */
+  const go = (step: number) => setShown((s) => ({ step, from: idAt(s.step) }));
 
   useEffect(() => {
-    if (order.length < 2) return;
-    const t = setInterval(() => setStep((s) => s + 1), ADVANCE_MS);
+    if (count < 2 || viewing) return;
+    const t = setInterval(
+      () => setShown((s) => ({ step: s.step + 1, from: order[((s.step % count) + count) % count].id })),
+      ADVANCE_MS,
+    );
     return () => clearInterval(t);
-  }, [order.length]);
+  }, [count, viewing, order]);
 
-  useEffect(() => {
-    if (!controls) return;
-    const t = setTimeout(() => {
-      setControls(false);
-      setArmed(false);
-    }, CONTROLS_MS);
-    return () => clearTimeout(t);
-  }, [controls, step, armed]);
-
-  if (order.length === 0) return null;
-  const current = order[step % order.length];
-  const previous = step > 0 ? order[(step - 1) % order.length] : null;
+  if (count === 0) return null;
+  const current = order[((shown.step % count) + count) % count];
   const taken = current.takenAt
     ? new Date(current.takenAt).toLocaleDateString(undefined, { month: "long", year: "numeric" })
     : null;
@@ -114,15 +115,14 @@ export function PhotoFrame({
     <section className={`on-color tile relative ${className}`} aria-label="Family photo">
       <button
         type="button"
-        onClick={() => {
-          setControls((c) => !c);
-          setArmed(false);
-        }}
-        aria-label="Photo options"
+        onClick={() => setViewing(true)}
+        aria-label="Enlarge this photo"
         className="absolute inset-0 block"
       >
-        {previous && previous.id !== current.id && <Picture key={`prev-${previous.id}`} id={previous.id} fresh={false} />}
-        <Picture key={current.id} id={current.id} fresh={step > 0} />
+        {shown.from && shown.from !== current.id && (
+          <Picture key={`prev-${shown.from}`} id={shown.from} fresh={false} />
+        )}
+        <Picture key={current.id} id={current.id} fresh={shown.from !== null} />
         {/* Shade under the clock and under the caption. */}
         <span className="absolute inset-x-0 top-0 h-[55%] bg-gradient-to-b from-black/60 via-black/25 to-transparent" aria-hidden />
         <span className="absolute inset-x-0 bottom-0 h-[22%] bg-gradient-to-t from-black/55 to-transparent" aria-hidden />
@@ -132,37 +132,19 @@ export function PhotoFrame({
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-4 wide:p-5">
         <p className="text-small font-semibold text-white/85">{taken}</p>
-        {controls && (
-          <div className="pointer-events-auto flex animate-fade items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (armed) {
-                  setControls(false);
-                  setArmed(false);
-                  onRemove(current.id);
-                } else setArmed(true);
-              }}
-              className={`flex min-h-11 items-center gap-1.5 rounded-full px-4 text-small font-semibold active:scale-95 ${
-                armed ? "bg-spark text-night" : "bg-black/50 text-white"
-              }`}
-            >
-              <EyeOff className="size-4" strokeWidth={2.5} aria-hidden />
-              {armed ? "Remove it?" : "Don't show"}
-            </button>
-            {order.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setStep((s) => s + 1)}
-                className="flex min-h-11 items-center gap-1 rounded-full bg-white px-4 text-small font-semibold text-night active:scale-95"
-              >
-                Next
-                <ChevronRight className="size-4" strokeWidth={3} aria-hidden />
-              </button>
-            )}
-          </div>
-        )}
+        {/* A quiet cue that the picture opens. */}
+        <Maximize2 className="size-5 text-white/70" strokeWidth={2.25} aria-hidden />
       </div>
+
+      {viewing && (
+        <PhotoViewer
+          photos={order}
+          index={shown.step}
+          onIndex={go}
+          onRemove={onRemove}
+          onClose={() => setViewing(false)}
+        />
+      )}
     </section>
   );
 }

@@ -1,15 +1,24 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { appConfig, IDLE_HOME_MS, NIGHT_END, NIGHT_START } from "@/lib/config";
 import { zonedFields } from "@/lib/calendar/dates";
 import { setPref, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
+import {
+  isScreenOff,
+  minutesOf,
+  parseScreenSchedule,
+  SCREEN_SLEEP_EVENT,
+  SCREEN_WAKE_EVENT,
+} from "@/lib/screenSchedule";
 import { useIdleReset } from "@/hooks/useIdleReset";
+import { useClock } from "@/hooks/useNow";
 import { useTimeZone } from "@/components/common/TimeZone";
 
-// Two behaviors that belong to the screen rather than to any one view. Both
-// render nothing.
+// Behaviors that belong to the screen rather than to any one view: the theme,
+// going home when left alone, and going dark on a schedule. The first two
+// render nothing; the third renders only the black it covers the screen with.
 
 /** "HH:MM" → minutes since midnight. */
 function minutes(hhmm: string): number {
@@ -89,4 +98,92 @@ export function IdleHome() {
   );
 
   return null;
+}
+
+/** A woken screen goes dark again after this long with nobody touching it. */
+const SCREEN_WAKE_MS = 2 * 60_000;
+
+/** The kiosk browser's own screen switch, when the wall runs Fully Kiosk. */
+type FullyKiosk = { turnScreenOff?: (keepAlive?: boolean) => void; turnScreenOn?: () => void };
+
+/**
+ * The screen's off hours (Settings → This screen → Screen off). Inside them the
+ * page is covered in black, everything moving underneath is paused and the
+ * display is no longer kept awake, so its own sleep timer can switch the panel
+ * off. A touch wakes it for a couple of minutes (so does a timer going off, or
+ * Ember answering to its name); at the "back on" time it wakes for the day.
+ *
+ * A web page cannot cut a display's power itself. Where the wall's browser can
+ * (Fully Kiosk exposes `fully.turnScreenOff()`), this asks it to; everywhere
+ * else black plus a released wake lock is as off as a page can make a screen.
+ */
+export function ScreenSleep() {
+  const schedule = parseScreenSchedule(usePref("screenOff"));
+  const timeZone = useTimeZone();
+  const clock = useClock();
+  // The off window the screen was last woken in, so a touch tonight doesn't
+  // leave it awake tomorrow night.
+  const [wokenIn, setWokenIn] = useState<string | null>(null);
+
+  let windowId: string | null = null;
+  if (schedule && clock) {
+    const f = zonedFields(clock, timeZone);
+    const at = f.h * 60 + f.mi;
+    if (isScreenOff(schedule, at)) {
+      // Name the window by the day it started on: after midnight that was yesterday.
+      const startedYesterday = minutesOf(schedule.off) > minutesOf(schedule.on) && at < minutesOf(schedule.on);
+      const start = new Date(f.y, f.m - 1, f.d - (startedYesterday ? 1 : 0));
+      windowId = `${start.getFullYear()}-${start.getMonth() + 1}-${start.getDate()}`;
+    }
+  }
+  const off = windowId !== null;
+  const asleep = off && wokenIn !== windowId;
+
+  useIdleReset(() => setWokenIn(null), { timeoutMs: SCREEN_WAKE_MS, enabled: off && !asleep });
+
+  // A ringing timer or Ember answering to its name wakes it too (wakeScreen()).
+  useEffect(() => {
+    if (!asleep) return;
+    const wake = () => setWokenIn(windowId);
+    window.addEventListener(SCREEN_WAKE_EVENT, wake);
+    return () => window.removeEventListener(SCREEN_WAKE_EVENT, wake);
+  }, [asleep, windowId]);
+
+  // Act only when the screen actually changes state (not on every page load).
+  const wasAsleep = useRef(false);
+  useEffect(() => {
+    if (asleep === wasAsleep.current) return;
+    wasAsleep.current = asleep;
+    const root = document.documentElement;
+    const fully = (window as Window & { fully?: FullyKiosk }).fully;
+    if (asleep) {
+      root.dataset.screen = "off";
+      fully?.turnScreenOff?.(true);
+    } else {
+      delete root.dataset.screen;
+      fully?.turnScreenOn?.();
+    }
+    window.dispatchEvent(new CustomEvent<boolean>(SCREEN_SLEEP_EVENT, { detail: asleep }));
+  }, [asleep]);
+  // Leaving the app while dark (signing the device out) must not leave it so.
+  useEffect(
+    () => () => {
+      if (!wasAsleep.current) return;
+      delete document.documentElement.dataset.screen;
+      window.dispatchEvent(new CustomEvent<boolean>(SCREEN_SLEEP_EVENT, { detail: false }));
+    },
+    [],
+  );
+
+  if (!asleep) return null;
+  return (
+    // Woken on the click, not the touch-down: the black stays under the finger
+    // until it lifts, so the waking tap can't land on a control beneath it.
+    <button
+      type="button"
+      onClick={() => setWokenIn(windowId)}
+      aria-label="The screen is off. Touch to wake it."
+      className="fixed inset-0 z-[100] block cursor-none bg-black"
+    />
+  );
 }

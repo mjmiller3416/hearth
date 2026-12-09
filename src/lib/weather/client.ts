@@ -13,7 +13,11 @@ import type { PlaceMatch, WeatherDay, WeatherHour, WeatherPayload, WeatherPlace 
 
 const FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
 const SEARCH_URL = "https://geocoding-api.open-meteo.com/v1/search";
-const TIMEOUT_MS = 8000;
+// Two short tries rather than one long one. Open-Meteo has had hours where most
+// requests never got an answer but some did: a second try inside the same
+// eight seconds roughly doubles the odds of a forecast in a bad spell.
+const ATTEMPT_MS = 4000;
+const ATTEMPTS = 2;
 const HOURS = 12;
 const DAYS = 4;
 
@@ -51,9 +55,26 @@ interface SearchResponse {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`open-meteo ${res.status}`);
-  return (await res.json()) as T;
+  let last: unknown;
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(ATTEMPT_MS) });
+      // An answer, even a refusal, means the service is there: don't ask twice.
+      if (!res.ok) throw new HttpError(res.status);
+      return (await res.json()) as T;
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      last = e;
+    }
+  }
+  throw last;
+}
+
+class HttpError extends Error {
+  constructor(status: number) {
+    super(`open-meteo ${status}`);
+    this.name = "HttpError";
+  }
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;

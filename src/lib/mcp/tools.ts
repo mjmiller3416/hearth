@@ -5,6 +5,7 @@ import {
   createEvent,
   deleteEvent,
   editEvent,
+  eventRepeats,
   listEvents,
 } from "@/lib/calendar/actions";
 import { getFamilyCalendarId, getMembers, hasReadCalendars } from "@/lib/calendar/config";
@@ -20,6 +21,7 @@ import { resolveTimeZone, zonedWallToUtc } from "@/lib/calendar/recurrence";
 import type { CalendarEvent, CalendarPayload, Member, RepeatRule } from "@/lib/calendar/types";
 import { isMockEnabled } from "@/lib/google/mock";
 import { isGoogleConfigured } from "@/lib/google/token";
+import { cancelTimerByWords, listTimers, setTimer } from "@/lib/ember/timers";
 import { addItem, markCooked, mealCard, mealPlan, shoppingList } from "@/lib/spoon/actions";
 import { hasSpoonCredentials } from "@/lib/spoon/config";
 import { isMealsMockEnabled } from "@/lib/spoon/mock";
@@ -78,6 +80,19 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "DELETE /api/photos/[id]": "Taking a photo down is done by the person looking at it.",
   "GET /api/photos/import": "The bulk importer's own route (its token, not the wall's).",
   "PUT /api/photos/import/[id]": "The bulk importer's own route (its token, not the wall's).",
+  "GET /api/ember/status": "Whether the wall's voice assistant is connected: the wall's own plumbing.",
+  "POST /api/ember/turns": "Speaking to the wall's voice assistant. ChatGPT is its own assistant and has the tools directly.",
+  "DELETE /api/ember/turns/[id]": "Stopping the wall's voice assistant mid-answer.",
+  "GET /api/ember/turns/[id]/stream": "The voice assistant's reply as it is spoken, for the screen that asked.",
+  "GET /api/ember/bridge/next": "The voice assistant's home-server half asking for work (its own token).",
+  "POST /api/ember/bridge/turns/[id]/events": "The voice assistant's home-server half sending its reply (its own token).",
+  "GET /api/ember/bridge/tools": "The voice assistant's own view of these same tools (its own token).",
+  "POST /api/ember/bridge/tools": "The voice assistant running one of these same tools (its own token).",
+  "GET /api/tasks/wins":
+    "Her streak and badges are a celebration on her own page; ChatGPT reads Tada! through Tada!'s own connector.",
+  "GET /api/office":
+    "Mitchell's business staff at a glance, for his own page; it isn't household data and ChatGPT has no part in it.",
+  "POST /api/office/glance": "Mission Control's own feed route (its token, not the wall's).",
   "POST /api/allowance/pin":
     "The parent PIN guards the wall's screens; the connector is already limited to a parent by its connect password.",
 };
@@ -438,10 +453,24 @@ export const TOOLS: ToolDef[] = [
   {
     name: "delete_event",
     title: "Delete calendar event",
-    description: "Delete an event (every person's copy of it). Use the `target` from list_events.",
+    description:
+      "Delete an event (every person's copy of it). Use the `target` from list_events. " +
+      "A REPEATING event is deleted as a whole series: every occurrence, past and future, on " +
+      "everyone's calendars, with no undo. Hearth cannot remove a single date of a series. So for " +
+      "a repeating event this refuses unless `whole_series` is true; pass it only when the person " +
+      "has said they want the entire series gone. To skip one date, tell them to do it in Google " +
+      "Calendar on a phone.",
     inputSchema: {
       type: "object",
-      properties: { target: TARGET_SCHEMA },
+      properties: {
+        target: TARGET_SCHEMA,
+        whole_series: {
+          type: "boolean",
+          description:
+            "Required (true) to delete a repeating event: confirms every occurrence should go. " +
+            "Ignored for an event that doesn't repeat.",
+        },
+      },
       required: ["target"],
       additionalProperties: false,
     },
@@ -450,6 +479,15 @@ export const TOOLS: ToolDef[] = [
     async run(args) {
       const target = readTarget(args);
       if (!target) return fail("Give the event's target from list_events.");
+      if (args.whole_series !== true && (await eventRepeats(target))) {
+        return fail(
+          "This event repeats, and deleting it removes the whole series: every occurrence, past " +
+            "and future, on everyone's calendars. Nothing was deleted. If that is what they want, " +
+            "call delete_event again with whole_series: true. To skip a single date, it has to be " +
+            "done in Google Calendar on a phone.",
+          409,
+        );
+      }
       return deleteEvent(target);
     },
   },
@@ -761,6 +799,60 @@ export const TOOLS: ToolDef[] = [
     annotations: READ,
     routes: ["GET /api/weather"],
     run: () => getWeather(),
+  },
+
+  // ── Timers and alarms (they ring on the wall and on any screen that is open) ──
+  {
+    name: "list_timers",
+    title: "List timers",
+    description:
+      "The timers and alarms that are running or ringing on the wall, soonest first. `endsAt` is when " +
+      "each rings and `now` is the server's clock: say how long is left from the difference.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: READ,
+    routes: ["GET /api/ember/timers"],
+    run: () => listTimers(),
+  },
+  {
+    name: "set_timer",
+    title: "Set a timer or alarm",
+    description:
+      "Start a timer that counts down (`seconds`), or an alarm for a time of day (`at`). It shows on " +
+      "every Hearth screen and rings on the wall until someone dismisses it. Give exactly one of " +
+      "`seconds` or `at`. Convert what was said: \"ten minutes\" is 600, \"an hour and a half\" is " +
+      "5400; \"6:30 tomorrow morning\" is at \"06:30\". An alarm is for the next time the clock reads " +
+      "that, so it can't be set more than a day ahead.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        seconds: { type: "integer", minimum: 1, maximum: 86400, description: "How long to count down, in seconds." },
+        at: { type: "string", description: "A time of day, 24-hour \"HH:MM\" on the household's clock, e.g. \"18:05\"." },
+        label: { type: "string", description: "What it is for, in a word or two, e.g. \"pasta\". Optional." },
+      },
+      additionalProperties: false,
+    },
+    annotations: write(false, false),
+    routes: ["POST /api/ember/timers"],
+    run: (args) => setTimer({ seconds: args.seconds, at: args.at, label: args.label }),
+  },
+  {
+    name: "cancel_timer",
+    title: "Cancel a timer",
+    description:
+      "Cancel a running timer or alarm, or quiet one that is ringing. Give its `id` from list_timers, or " +
+      "the `label` it was set with, or nothing when only one is running. When it can't tell which one is " +
+      "meant it cancels nothing and returns the running timers so you can ask.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "The timer's id from list_timers." },
+        label: { type: "string", description: "The label it was set with, e.g. \"pasta\"." },
+      },
+      additionalProperties: false,
+    },
+    annotations: write(true, true),
+    routes: ["DELETE /api/ember/timers/[id]"],
+    run: (args) => cancelTimerByWords({ id: args.id, label: args.label }),
   },
 
   // ── Allowance (parent-entered; nothing is synced from Greenlight) ──

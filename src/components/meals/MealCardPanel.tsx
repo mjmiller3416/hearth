@@ -18,6 +18,7 @@ import type { CardRecipe, Ingredient, MealCard, MealCardPayload } from "@/lib/sp
 import { Button, IconButton } from "@/components/ui/Button";
 import { EmptyState, Loading } from "@/components/ui/Tile";
 import { Sheet, SheetBody, SheetFooter } from "@/components/ui/Sheet";
+import { useIdleHold } from "@/hooks/useIdleReset";
 import { FoodGlyph, mealTone, type MealTone } from "./mealVisuals";
 
 // The meal card (spec §4.5): opens when a meal is tapped, anywhere it appears.
@@ -202,6 +203,10 @@ export function MealCardPanel({
   const [card, setCard] = useState<MealCard | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "error" | "gone">("loading");
   const [attempt, setAttempt] = useState(0);
+
+  // A recipe is read while cooking, hands busy, nobody touching the screen:
+  // hold off the idle resets that would close it and send the wall home.
+  useIdleHold(true);
 
   useEffect(() => {
     let cancelled = false;

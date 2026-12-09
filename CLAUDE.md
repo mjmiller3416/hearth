@@ -36,6 +36,8 @@ Run from PowerShell, or from WSL as
   mock on and runs the connector end to end (OAuth discovery, DCR, consent,
   tokens, refresh, revoke, MCP tool calls) plus the wall routes, including the
   allowance PIN rules. Uses a throwaway `HEARTH_DATA_DIR`. ~1 minute.
+- `npm run test:ember`: Ember's hub end to end (:3919, this script plays the
+  bridge; ~1 minute). Same rule: not alongside the other two suites.
 - `npm run lint`: clean (0 errors) as of 2026-11-20; keep it that
   way. The rules that bite: no `setState` straight in an effect body (use
   `useMounted()`/`usePref()` from `src/lib/prefs.ts`, which read through
@@ -47,7 +49,8 @@ Run from PowerShell, or from WSL as
 - Local dev: `npx next dev -p <port>` with `HEARTH_DEVICE_TOKEN` set, then open
   `/setup?token=<token>` once. Process env overrides `.env.local`. Mock flags:
   `HEARTH_CALENDAR_MOCK`, `HEARTH_TASKS_MOCK`, `HEARTH_MEALS_MOCK` (meals and
-  shopping), `HEARTH_SCHEDULE_MOCK`, `HEARTH_WEATHER_MOCK`, all ignored in production. The mocks keep
+  shopping), `HEARTH_SCHEDULE_MOCK`, `HEARTH_WEATHER_MOCK`, `HEARTH_OFFICE_MOCK`,
+  all ignored in production. The mocks keep
   no server-side store: a mock-created event can't be edited ("no longer
   exists"); edit one of the mock feed's own events instead.
 - A production build run locally (`npx next start`) ignores the mocks, so with
@@ -57,7 +60,13 @@ Run from PowerShell, or from WSL as
   1920×1080 and 390×844. To see the wall's behavior (in-app keyboard, idle
   return, covered allowance) in a desktop browser, set
   `localStorage["hearth.device"]="wall"`; `hearth.theme` is `light`/`dark`,
-  `hearth.lens` a member key.
+  `hearth.lens` a member key, `hearth.screenOff` `"HH:MM-HH:MM"`,
+  `hearth.emberWake` `on`. For Ember, launch Chrome with
+  `--use-fake-ui-for-media-stream --use-fake-device-for-media-stream
+  --use-file-for-fake-audio-capture=<wav>` and run a stand-in bridge against the
+  dev server (set `HEARTH_EMBER_BRIDGE_SHA256` to its token's digest).
+- A Windows `next dev` is not reachable from WSL's `curl localhost`; check it
+  with Windows tools (`powershell.exe`, Windows Node).
 
 ## Layout
 
@@ -66,7 +75,10 @@ Run from PowerShell, or from WSL as
   plus Settings. The old addresses redirect in `next.config.ts`. The frame is
   `src/components/app/AppShell.tsx`: the scene, the page, and one bottom bar
   (people/lens, the dock, the countdown, Settings) on a wide screen; a top line
-  and a floating tab bar on a phone. There is no rail and no header.
+  and a floating tab bar on a phone. There is no rail and no header. The bar
+  is full: while a timer's chip shows, the countdown drops its name and
+  smallest units (`compact`) and a phone's top line drops the date. Anything
+  new in the bar has to take its room from something.
   `Backdrop.tsx` picks the scene (time of day on Home, the area's color
   elsewhere). Home ("Today" in `NAV`) is `src/components/home/HomeView.tsx`.
 - `src/app/(protected)/<view>/page.tsx`: one per destination; each awaits
@@ -82,7 +94,16 @@ Run from PowerShell, or from WSL as
   MCP tool use. Put new logic in an action, not the route.
 - `src/lib/<upstream>/`: `client.ts` (server-only HTTP + snake→camel
   normalization), `config.ts` (env checks), `mock.ts` (dev data), `types.ts`
-  (shared with client views). Upstream tokens never reach the browser.
+  (shared with client views). Upstream tokens never reach the browser. Every
+  upstream fetch carries `AbortSignal.timeout` (12 s; Google reads 10 s and
+  writes 20 s; weather two tries of 4 s): a hung upstream otherwise holds the
+  route open until the browser gives up.
+- Calendar reads: a calendar that fails to read is served from its last good
+  copy and reported (`getEventsWithStatus`); `getEvents` throws only when every
+  calendar failed. Date-only bounds and all-day events are HOUSEHOLD-zone
+  midnights (`boundary` in the calendar route, `overlaps` in
+  `google/calendar.ts`); Railway's clock is UTC, which once moved an all-day
+  event to the day before.
 - One hook per source in `src/hooks/useHub.ts` (chores, cleaning, meals,
   shopping, school) and `useCalendarEvents.ts`: polling plus the optimistic
   writes. Today's cards and the full pages use the SAME hooks, so add behavior
@@ -102,6 +123,87 @@ Run from PowerShell, or from WSL as
   `phone` or `personal`; only a wall uses the in-app `OnScreenKeyboard`
   (`useTouchWall()`), returns to Today when idle and dims at night
   (`src/components/app/ScreenKeepers.tsx`).
+
+## Personal pages (Home under a lens)
+
+`HomeView` gives each person one tile of their own (spec §4.0):
+
+- **Kids: fidgets.** `src/lib/fidgets/` is the canvas engine ported from Drift
+  (`D:\Dev\drift`; the ten widgets are unchanged, the layout and dealing are
+  Hearth's), with no React in it; `src/components/fidgets/` mounts it. The loop
+  runs only while the tray is on screen and visible. Sound is per device
+  (`hearth.fidgetSound`), off by default.
+- **Mitchell: the Office** (`member.office`, `HEARTH_OFFICE_MEMBER`, default
+  `mitchell`). See the Office glance below.
+- **Maryann: Tada!** (`member.cleans`). `TadaTile` is her next task plus her
+  wins from Tada `GET /api/hearth/me` (`/api/tasks/wins`). Spec D4 binds it:
+  one task, and only numbers that go up. A failed wins read shows no wins, never
+  an error.
+
+## The Office glance (spec D14)
+
+- Mission Control PUSHES it: `POST /api/office/glance` about once a minute
+  (`office/glance.py` there, decision 106), guarded by `requireOfficeToken`
+  (digests in `HEARTH_OFFICE_TOKEN_SHA256`, unset = 404). Hearth never calls
+  Mission Control: it is tailnet-only.
+- `src/lib/office/`: `parseGlance` keeps only the fields it knows (first names,
+  titles, presence, counts; `schema` must be 1) and the latest summary lives on
+  `globalThis`, not on disk. Stale after five minutes without a push.
+- No free text, ever: a new field on the summary is a spec amendment (D14), on
+  both sides. Nothing from Mission Control's other workspaces may reach Hearth.
+- Key: `scripts/backend.sh hearth-glance-token` in mission-control prints the
+  digest (the key stays in its data folder). `HEARTH_OFFICE_URL` (https) adds an
+  "Open the Office" link on personal devices only.
+
+## The screen's off hours
+
+- `src/lib/screenSchedule.ts` (the `hearth.screenOff` pref, per device) and
+  `ScreenSleep` in `ScreenKeepers.tsx`: a black cover (`z-[100]`),
+  `<html data-screen="off">` pauses every animation, and `KioskGuards` lets go
+  of the wake lock so the display's own sleep can take over. Fully Kiosk's
+  `fully.turnScreenOff()` is used when it exists. A page cannot cut a panel's
+  power any other way.
+- A touch wakes it for two minutes. Things that happen without a touch call
+  `wakeScreen()` (a timer ringing, Ember answering to its name).
+- `useIdleHold(active, maxMs)` (`useIdleReset.ts`) is how something being read
+  rather than touched (a recipe, the photo viewer, Ember talking) puts off every
+  idle reset, the return to Today included.
+
+## Ember (the voice assistant)
+
+- Two halves, contract in `docs/ember.md`. The HUB is here: `src/lib/ember/`
+  (`hub.ts` turns in memory on `globalThis`, `timers.ts`, `tools.ts`,
+  `actions.ts`) and `src/app/api/ember/*`. The BRIDGE runs on headless-server
+  and long-polls `GET /api/ember/bridge/next`; nothing calls the home server.
+  Bridge routes use `requireEmberBridge` (`HEARTH_EMBER_BRIDGE_SHA256`, unset =
+  404 and `status.configured` false, so no screen shows a microphone).
+- A turn: screen `POST /api/ember/turns` (a 16 kHz WAV or `{text}`) → bridge
+  takes it → bridge posts events (`heard`, `thinking`, `say`, `audio`, `done`,
+  `error`, `ignored`) → screen reads them as SSE from
+  `/api/ember/turns/{id}/stream`. The stream needs
+  `cache-control: no-cache, no-transform`, or a proxy buffers it.
+- Ember's tools are the connector's `TOOLS` minus allowance and the reminder
+  tools (`emberTools()`), run through `POST /api/ember/bridge/tools`, so the
+  same allowlists hold. A tool that writes tells the screen which areas changed
+  (`changed` event → `hearth:changed` on `window` → `useUpstream` refetches).
+- The wake word is the one constant `WAKE_WORD` in `src/lib/ember/types.ts`.
+  Spotting it is the bridge's job (it transcribes what a listening screen sends
+  and answers `ignored` unless it starts with the name); a turn made that way
+  shows nothing on screen until `heard` arrives.
+- Client: `src/lib/ember/client.ts` is a store OUTSIDE React (a turn owns a
+  microphone, a stream and a speaker); `audio.ts` has the recorder (loudness
+  endpointing, no model) and the PCM player; `src/components/ember/` draws it.
+  `Microphone.open()` is single-flight: two callers once opened two streams
+  into one recorder and the audio came out interleaved.
+- `Permissions-Policy` in `next.config.ts` allows `microphone=(self)`.
+  "Listen for Hey Ember" is per device, off by default (`hearth.emberWake`).
+- Timers (`timers.json` in the data dir) are Hearth's own and work without the
+  bridge: `/api/ember/timers`, the connector's `set_timer`/`list_timers`/
+  `cancel_timer`, `TimersProvider` in `AppShell` (one poll for the chip and the
+  alarm), server time used for the countdown.
+- Ember must never get the account's claude.ai connectors, an API key, the
+  allowance or the photos. Its tool set is closed: Hearth's tools, the lights,
+  web search.
 
 ## Design system (src/app/globals.css)
 
@@ -158,7 +260,11 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   Railway volume at `/data`), else `./.hearth-data` (replaced on every deploy).
   `settings.json` is the family colors (spec D12) and the weather town;
   `allowance.json` is the
-  parent-entered balances and the hashed parent PIN (spec D13).
+  parent-entered balances and the hashed parent PIN (spec D13); `timers.json`
+  is the running timers and alarms; `photos/` is below.
+- `readDataFile(name, forWrite)`: a read for display treats an unreadable file
+  as empty; a read that is about to be written back passes `forWrite` and
+  throws instead, so a disk blip can't replace a file with an empty one.
 - The container starts as root only so `scripts/docker-entrypoint.sh` can chown
   the volume, then drops to the `nextjs` user with su-exec. Keep it that way
   rather than setting `RAILWAY_RUN_UID=0`.
@@ -177,6 +283,8 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   `HEARTH_PHOTOS_TOKEN_SHA256` (unset = the import routes 404), guarded by
   `requirePhotosToken`; that token can list ids and add, nothing else. A
   photo's id is a hash of the resized bytes, so re-running adds nothing new.
+- Tapping the photo opens `PhotoViewer` (large, arrows, a strip of all of them,
+  and "Don't show", which asks once more before removing).
 - Home: `PhotoFrame` replaces the sky behind the clock when there is at least
   one photo, and dinner becomes a short banner under it. Photos that don't
   match the frame's shape are shown whole at the bottom over a blurred copy.
@@ -198,6 +306,11 @@ are gone; don't reintroduce them. Spec §7 has the direction.
 
 ## Allowance (parent-entered; Greenlight has no API)
 
+**No screen shows it since 2026-12-08** (Mitchell: "that didn't work out"): the
+card and the Settings panel are deleted. The routes, `allowance.json`, the PIN
+and the two connector tools remain and the rules below still bind them. Removing
+them is a decision Mitchell has not made (spec D13).
+
 - Greenlight offers a household no supported way to read balances (README →
   Allowance and Greenlight has the findings and sources checked 2026-11-20). Do
   not add private endpoints, scraping or a Greenlight login.
@@ -208,8 +321,6 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   `set_allowance_balance`) skip the PIN: the connector is already parent-only.
 - Every balance has `source: "manual"`. If a synced source ever exists, add a
   value there and a different label; never present a typed amount as synced.
-- `AllowanceCard` is keyed by the kid so switching lens remounts it: the
-  previous kid's amount must not linger on screen.
 
 ## Git and deploy
 
@@ -251,13 +362,16 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   production has the same values.
 - Kill switch: `HEARTH_MCP_ENABLED=0` (every connector route 404s). Disconnect
   everyone: set a new `HEARTH_MCP_SECRET` on Railway.
-- Tools (23) call the same action functions as the wall's routes, so the
+- Tools (26) call the same action functions as the wall's routes, so the
   allowlists hold (member calendars, read-set allowlist on edit/delete, the
   Tada! acting-member allowlist). A new wall route needs a tool or an
   `UNCOVERED_ROUTES` entry, or the build fails. Settings (colors) and the parent
   PIN are left out.
   `list_events` returns each event's `copies` (the real Google calendar/event
   ids behind a Hearth group's synthetic id).
+- Deleting a repeating event deletes the WHOLE series (spec D2); Hearth never
+  removes one date. The wall confirms first. The connector can't, so
+  `delete_event` refuses a repeating event with 409 unless `whole_series: true`.
 - Every Hearth event is on the family calendar (`FAMILY_CALENDAR_ID`,
   miller.family3416@gmail.com, owned by Maryann's account): `reconcileEvent` adds a
   family copy beside the assignees' own copies (spec D3, 2026-11-15). Her account

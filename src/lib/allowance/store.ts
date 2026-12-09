@@ -25,8 +25,8 @@ interface AllowanceFile {
 
 const FILE = "allowance.json";
 
-async function read(): Promise<AllowanceFile> {
-  const parsed = await readDataFile<Partial<AllowanceFile>>(FILE);
+async function read(forWrite = false): Promise<AllowanceFile> {
+  const parsed = await readDataFile<Partial<AllowanceFile>>(FILE, forWrite);
   return {
     pin: parsed?.pin && typeof parsed.pin === "object" ? parsed.pin : null,
     balances: parsed?.balances && typeof parsed.balances === "object" ? parsed.balances : {},
@@ -37,7 +37,7 @@ async function read(): Promise<AllowanceFile> {
 let writeChain: Promise<unknown> = Promise.resolve();
 function update<T>(fn: (file: AllowanceFile) => T): Promise<T> {
   const apply = async () => {
-    const file = await read();
+    const file = await read(true);
     const result = fn(file);
     await writeDataFile(FILE, file);
     return result;

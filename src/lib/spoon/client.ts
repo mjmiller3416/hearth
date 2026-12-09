@@ -18,6 +18,11 @@ import type {
 // (snake_case) are Enchanted Spoon's Hearth*DTO contract (app/dtos/hearth_dtos.py);
 // they're normalized to Hearth's camelCase types here, ids coerced to strings.
 
+// How long one call may take. Without a limit, an upstream that accepts the
+// connection and then says nothing holds the request for minutes; the wall is
+// better served by a quick failure (it keeps showing what it last had).
+const UPSTREAM_TIMEOUT_MS = 12_000;
+
 function baseUrl(): string {
   const url = process.env.ENCHANTED_SPOON_API_URL?.replace(/\/+$/, "");
   if (!url) throw new Error("ENCHANTED_SPOON_API_URL is not set");
@@ -121,6 +126,7 @@ export async function getMealPlan(): Promise<PlannedMeal[]> {
   const res = await fetch(`${baseUrl()}/meals`, {
     headers: authHeaders(),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -147,6 +153,7 @@ export async function completeMeal(entryId: string): Promise<void> {
     headers: { ...authHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ entry_id: entryId }),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -165,6 +172,7 @@ export async function getMealCard(mealId: string): Promise<MealCard | null> {
   const res = await fetch(`${baseUrl()}/meals/${encodeURIComponent(mealId)}`, {
     headers: authHeaders(),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (res.status === 404) return null;
   if (!res.ok) {
@@ -210,6 +218,7 @@ export async function getShoppingList(): Promise<ShoppingItem[]> {
   const res = await fetch(`${baseUrl()}/shopping`, {
     headers: authHeaders(),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
@@ -232,6 +241,7 @@ export async function addShoppingItem(name: string): Promise<AddShoppingItemResu
     headers: { ...authHeaders(), "content-type": "application/json" },
     body: JSON.stringify({ name }),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");

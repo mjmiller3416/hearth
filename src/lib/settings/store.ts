@@ -36,8 +36,9 @@ function parsePlace(value: unknown): WeatherPlace | null {
 
 const FILE = "settings.json";
 
-export async function readSettings(): Promise<Settings> {
-  const parsed = await readDataFile<Partial<Settings>>(FILE);
+/** The saved settings. Pass `forWrite` when the result will be changed and saved (see readDataFile). */
+export async function readSettings(forWrite = false): Promise<Settings> {
+  const parsed = await readDataFile<Partial<Settings>>(FILE, forWrite);
   return {
     colorsBySlug:
       parsed?.colorsBySlug && typeof parsed.colorsBySlug === "object" ? parsed.colorsBySlug : {},
@@ -74,7 +75,7 @@ export async function setColorOverride(
   swatchId: string | null,
 ): Promise<Settings> {
   const apply = async (): Promise<Settings> => {
-    const current = await readSettings();
+    const current = await readSettings(true);
     const nextColors = { ...current.colorsBySlug };
     if (swatchId === null) {
       delete nextColors[slug];
@@ -97,7 +98,7 @@ export async function setColorOverride(
 /** Set (or clear, with null) the town the forecast is for. */
 export async function setWeatherPlace(place: WeatherPlace | null): Promise<Settings> {
   const apply = async (): Promise<Settings> => {
-    const next: Settings = { ...(await readSettings()), weather: place };
+    const next: Settings = { ...(await readSettings(true)), weather: place };
     await writeSettings(next);
     return next;
   };

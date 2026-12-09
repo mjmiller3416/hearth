@@ -11,6 +11,11 @@ import type { ScheduleActivity, TandemChild } from "./types";
 // wire shape (snake_case, "HH:MM:SS" times) is Tandem's HearthWeekOut, normalized
 // here to Hearth's camelCase types with "HH:MM" times and string ids.
 
+// How long one call may take. Without a limit, an upstream that accepts the
+// connection and then says nothing holds the request for minutes; the wall is
+// better served by a quick failure (it keeps showing what it last had).
+const UPSTREAM_TIMEOUT_MS = 12_000;
+
 function baseUrl(): string {
   const url = process.env.TANDEM_API_URL?.replace(/\/+$/, "");
   if (!url) throw new Error("TANDEM_API_URL is not set");
@@ -67,6 +72,7 @@ export async function getWeek(
   const res = await fetch(`${baseUrl()}/week?week=${encodeURIComponent(week)}`, {
     headers: authHeaders(),
     cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");

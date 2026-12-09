@@ -25,16 +25,34 @@ data (`NAV` in [`src/lib/config.ts`](src/lib/config.ts)):
 
 **The lens ("who's looking").** The people in the bottom bar (a button on a
 phone) narrow every screen to one person: their events plus the family's, their
-school day, their chores, and for a kid their allowance. Nobody selected is the
-whole family's day. It is attribution, not a login (spec §6.3). A phone
-remembers its lens, so a kid's phone opens on that kid's day.
+school day and their chores. Nobody selected is the whole family's day. It is
+attribution, not a login (spec §6.3). A phone remembers its lens, so a kid's
+phone opens on that kid's day.
+
+**Each person's page has something of their own.** The kids get a tray of
+fidget toys (ten of them, a few at a time; "New ones" deals the next, and the
+corner button opens them full screen). Mitchell gets the Office at a glance:
+who on the staff is working and how many things are waiting on him (see
+[The Office on Mitchell's page](#the-office-on-mitchells-page)). Maryann gets
+Tada!: her next task with its Done button, and her wins (days in a row, ta-das
+today and this week, badges). Only numbers that go up are shown there.
 
 **Family photos.** Home shows one family photo behind the clock, changing every
 45 seconds. Add them from a phone or laptop in Settings → Photos (they are shrunk
 before they are sent), or in bulk from folders on the home server with
 `node scripts/import-photos.mjs` (see the top of that script). Tap the photo on
-Home for Next and "Don't show". Photos are kept on Hearth's own volume and only
-paired screens can load them.
+Home to open it large: the arrows and the strip along the bottom go through all
+of them, and "Don't show" takes one down. Photos are kept on Hearth's own volume
+and only paired screens can load them.
+
+**Ember, the voice.** Tap the microphone in the bar and ask out loud: what's on
+the calendar, what's for dinner, add milk to the list, set a timer, turn the
+lights on. A screen can also be set to listen for "Hey Ember". See
+[Ember](#ember-the-voice-assistant).
+
+**Screen off hours.** Any screen can turn itself off on a schedule (Settings →
+This screen → Screen off: an off time and a back-on time). A touch wakes it for
+two minutes; so does a timer going off.
 
 **Weather.** Choose the town once in Settings → Weather (type a town or ZIP
 code and pick the match). Home then shows the conditions under the clock, and
@@ -50,8 +68,8 @@ rest. Settings → Connected apps checks all of them live.
 **Shared screens and personal screens.** Hearth tells the wall from a phone or
 laptop by its size and pointer (Settings → This screen overrides the guess):
 
-- A **shared** screen (large, touch-only) types with the in-app keyboard, covers
-  allowance amounts until tapped, switches to the evening theme at night
+- A **shared** screen (large, touch-only) types with the in-app keyboard,
+  switches to the evening theme at night
   (`NIGHT_START`/`NIGHT_END` in `config.ts`), and after three idle minutes goes
   back to Today with nobody selected (`IDLE_HOME_MS`). That idle return replaced
   the old timed view schedule: Today already shows what each time of day used to
@@ -65,7 +83,7 @@ redirect to where those screens live now (`next.config.ts`).
 **Status.** Calendar, School, Meals and Shopping (read + add) run against the
 real apps. Chores and Cleaning call the Tada! contract in
 `docs/tada-integration-requirements.md`. Tada!'s lists and supplies shelf
-(spec §4.4, §4.6) are not built. Allowance amounts are parent-entered (see
+(spec §4.4, §4.6) are not built. The allowance card is off the screens (see
 [Allowance](#allowance-and-greenlight)).
 
 ## Stack
@@ -198,6 +216,11 @@ components, and never reaches the browser bundle.
 | `HEARTH_MCP_SECRET` | MCP | HMAC key for the connector's client ids, codes and tokens (32+ chars). Rotating it disconnects every ChatGPT connection. |
 | `HEARTH_MCP_PASSWORD` | MCP | The connect password asked on the connector's consent page (the wall's own browser skips it). |
 | `HEARTH_MCP_ENABLED` | MCP | Kill switch for the connector: `0`/`false`/`off` → every connector route 404s. Default on. |
+| `HEARTH_OFFICE_TOKEN_SHA256` | Office | SHA-256 (hex) of the key Mission Control sends with the Office summary. Unset: the feed's route answers 404 and Mitchell's tile says it isn't connected. Comma-separate two to rotate. |
+| `HEARTH_OFFICE_URL` | Office | Optional `https://` address of the Office (a tailnet address). Mitchell's own devices then get an "Open the Office" link on the tile; the wall never does. |
+| `HEARTH_OFFICE_MEMBER` | Office | Optional member key whose page gets the tile. Default `mitchell`. |
+| `HEARTH_OFFICE_MOCK` | Office | Local dev only: a canned summary, no feed. Ignored in production. |
+| `HEARTH_EMBER_BRIDGE_SHA256` | Ember | SHA-256 (hex) of the key Ember's helper on the home server uses. Unset: Ember is off, the bridge's routes answer 404 and no screen shows a microphone (timers still work). Comma-separate two to rotate. |
 
 ## Calendar (Phase 1)
 
@@ -332,6 +355,12 @@ first), forwarding to Enchanted Spoon's `/api/hearth/shopping` and
 
 ## Allowance and Greenlight
 
+> **2026-12-08: no screen shows allowance any more.** The card on a kid's page
+> and the panel in Settings were removed (fidgets took the card's place). The
+> server side described below is still there (the routes, the file, the
+> connector's two tools) and nothing on a screen reads it. Taking that out too
+> is a separate decision that has not been made.
+
 The kids' money lives on Greenlight. The goal was for each kid to see what they
 have without opening the Greenlight app. **Greenlight offers no supported way
 for a household to read balances** (checked 2026-11-20):
@@ -373,7 +402,8 @@ a separate, separately-labeled thing.
 
 The screen is a scene (a sky that follows the time of day on Home, and each
 area's own color elsewhere) with colored tiles on it, and one bar at the bottom
-for who's looking, the five destinations and the countdown (spec §7). The
+for who's looking, the five destinations, any running timer, the countdown and
+Ember's microphone (spec §7). The
 layout has two forms: **wide** (900px and up: everything fits the frame and
 panels scroll inside it) and **phone** (one scrolling column, a floating tab
 bar). On a wide screen the root font size follows the viewport (a 1920×1080
@@ -384,6 +414,57 @@ a second set of values for the evening
 theme. Tune them there, not in components. Member colors are defined there as
 defaults (`--color-<slug>`), driven by `MEMBERS` and customizable in Settings
 (spec D3/D12).
+
+## The Office on Mitchell's page
+
+Mitchell's business runs through Mission Control's Office on the home server,
+which is reachable only on the private tailnet. Hearth never calls it. Mission
+Control posts a small summary to Hearth about once a minute, and Hearth keeps
+only the latest one, in memory (spec D14).
+
+- **What is in it:** first names, job titles, who is working, away or
+  unavailable, and two counts (questions and approvals waiting). No task names,
+  no drafts, no client names, no messages. This is a family screen.
+- **Turn it on:** on the home server run
+  `scripts/backend.sh hearth-glance-token` in `mission-control`. It makes the
+  key (kept there, never printed) and prints its SHA-256; set that as
+  `HEARTH_OFFICE_TOKEN_SHA256` on Railway. No restart on either side.
+- **Turn it off:** delete `~/.local/share/mission-control/hearth-glance-token`
+  on the home server, or remove the variable on Railway.
+- If no summary has arrived for five minutes the tile says "as of" its time
+  instead of looking current.
+
+## Ember (the voice assistant)
+
+Ember is Hearth's voice: a microphone button in the bar on every screen. It has
+two halves. **The hub** is in Hearth (this repo): it takes a recording from a
+screen, hands it to the bridge, and streams the answer back to the screen as it
+is spoken. **The bridge** runs on the home server, where the speech recognition,
+the assistant and the voice are; it keeps a connection open to Hearth, so the
+home server is never opened to the internet. The contract between them is
+[`docs/ember.md`](docs/ember.md).
+
+- **What it can do:** everything the wall can (calendar, chores and cleaning,
+  dinner and recipes, the shopping list, the school day, the weather), timers
+  and alarms, the lights, and looking things up on the web. It cannot see the
+  allowance, anyone's email, or anything outside that list.
+- **Timers and alarms** are kept by Hearth, so every screen shows the same ones:
+  a chip in the bar while one runs, and a full-screen "Time's up" with a chime
+  when it rings (tap Stop on any screen). They survive a restart.
+- **Listening for its name** is off until someone turns it on, per screen, in
+  Settings → Ember. While on, that screen's microphone stays open and each thing
+  it hears is sent through Hearth to the home server, which checks for "Ember".
+  Nothing is kept, and what wasn't for Ember goes no further and shows nothing.
+  With it off, Ember only listens after a tap on the microphone.
+- **Turn it on:** set `HEARTH_EMBER_BRIDGE_SHA256` on Railway to the SHA-256 of
+  the bridge's key. Until then no screen shows a microphone. With the variable
+  set and the bridge not running, the microphone is greyed and says Ember is out.
+- **Turn it off:** remove the variable. The bridge's routes then answer 404 and
+  the microphone leaves every screen; timers keep working.
+- A phone or laptop can also type to Ember in the panel; the wall cannot (it has
+  no keyboard for it).
+
+`npm run test:ember` runs the hub end to end with a stand-in bridge.
 
 ## Deploy (Railway)
 

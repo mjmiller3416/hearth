@@ -5,7 +5,7 @@ import { colorVar, EVERYONE_COLOR } from "@/lib/calendar/palette";
 import { useTextOn } from "@/components/common/ColorProvider";
 
 // A person's mark: their initial on their color. The same circle everywhere a
-// person appears (the dock, calendar, chores, school, allowance), so color and
+// person appears (the dock, calendar, chores, school), so color and
 // initial together are the family's whole visual vocabulary for "who".
 //
 // Each has a soft white rim, so a person's color still reads when it sits on a

@@ -43,8 +43,9 @@ export function idForBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex").slice(0, 32);
 }
 
-async function readIndex(): Promise<Index> {
-  const parsed = await readDataFile<Partial<Index>>(INDEX);
+/** The photo list. Pass `forWrite` when it will be changed and saved (see readDataFile). */
+async function readIndex(forWrite = false): Promise<Index> {
+  const parsed = await readDataFile<Partial<Index>>(INDEX, forWrite);
   return {
     photos: Array.isArray(parsed?.photos)
       ? parsed.photos.filter((p) => p && typeof p.id === "string" && isPhotoId(p.id))
@@ -84,7 +85,7 @@ export function addPhoto(
   force = false,
 ): Promise<AddResult> {
   return queued(async () => {
-    const index = await readIndex();
+    const index = await readIndex(true);
     if (index.photos.some((p) => p.id === id)) return "exists";
     if (index.removed.includes(id) && !force) return "removed";
     if (index.photos.length >= MAX_PHOTOS) return "full";
@@ -102,7 +103,7 @@ export function addPhoto(
 /** Take one photo down and remember that it was. False when it isn't here. */
 export function removePhoto(id: string): Promise<boolean> {
   return queued(async () => {
-    const index = await readIndex();
+    const index = await readIndex(true);
     if (!index.photos.some((p) => p.id === id)) return false;
     await writeDataFile(INDEX, {
       photos: index.photos.filter((p) => p.id !== id),

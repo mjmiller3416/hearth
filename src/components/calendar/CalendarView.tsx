@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useHousehold } from "@/components/app/Household";
 import { useTimeZone } from "@/components/common/TimeZone";
@@ -209,8 +209,39 @@ export function CalendarView() {
 
 // ── Month ───────────────────────────────────────────────────────────────────
 
-// How many chips a wide cell shows before collapsing to "+N more".
-const MAX_CHIPS = 3;
+// The most chips a wide cell ever shows. How many it shows today depends on
+// the room it has (see useChipRoom): a day with more collapses to "+N more".
+const MAX_CHIPS = 4;
+
+/**
+ * How many event chips fit in one month cell, measured from the page: the
+ * cell's height changes with the screen's shape (six rows always), and a chip
+ * that only half fits is worse than "+1 more". Measures a hidden sample chip
+ * against the room under a cell's date. Starts at 2, which fits everywhere.
+ */
+function useChipRoom(): { gridRef: React.RefObject<HTMLDivElement | null>; room: number } {
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const [room, setRoom] = useState(2);
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      const cell = grid.querySelector<HTMLElement>("[data-cell]");
+      const list = grid.querySelector<HTMLElement>("[data-chips]");
+      const sample = grid.querySelector<HTMLElement>("[data-chip-sample]");
+      // Hidden on a phone (the cells show dots there): nothing to measure.
+      if (!cell || !list || !sample || sample.offsetHeight === 0) return;
+      const gap = parseFloat(getComputedStyle(list).rowGap) || 0;
+      const space = cell.clientHeight - list.offsetTop - gap;
+      const fit = Math.floor((space + gap) / (sample.offsetHeight + gap));
+      setRoom(Math.max(1, Math.min(MAX_CHIPS, fit)));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, []);
+  return { gridRef, room };
+}
 
 function MonthGrid({
   anchor,
@@ -229,6 +260,7 @@ function MonthGrid({
   const timeZone = useTimeZone();
   const days = monthMatrix(anchor);
   const month = anchor.getMonth();
+  const { gridRef, room } = useChipRoom();
 
   return (
     <div className="flex flex-col wide:h-full">
@@ -244,16 +276,27 @@ function MonthGrid({
       </div>
       {/* Always six rows so the layout never jumps between months. */}
       <div
-        className="grid grid-cols-7 gap-1 wide:min-h-0 wide:flex-1 wide:gap-1.5"
+        ref={gridRef}
+        className="relative grid grid-cols-7 gap-1 wide:min-h-0 wide:flex-1 wide:gap-1.5"
         style={{ gridTemplateRows: "repeat(6, minmax(0, 1fr))" }}
       >
+        {/* A chip nobody sees, the size of a real one: useChipRoom measures it. */}
+        <div
+          data-chip-sample
+          className="pointer-events-none invisible absolute left-0 top-0 hidden px-2 py-0.5 text-tiny font-medium leading-tight wide:block wide:text-small"
+          aria-hidden
+        >
+          0
+        </div>
         {days.map((date) => {
           const dayEvents = eventsForDay(events, date, timeZone);
           const inMonth = date.getMonth() === month;
           const today = isToday(date, now);
           const past = isPastDay(date, now);
           const isSelected = selected !== null && isSameDay(date, selected);
-          const visible = dayEvents.length > MAX_CHIPS ? dayEvents.slice(0, MAX_CHIPS - 1) : dayEvents;
+          // Everything when it fits; otherwise one chip fewer, leaving a line
+          // for "+N more" (which is shorter than a chip).
+          const visible = dayEvents.length > room ? dayEvents.slice(0, room - 1) : dayEvents;
           const overflow = dayEvents.length - visible.length;
           return (
             <button
@@ -262,6 +305,7 @@ function MonthGrid({
               onClick={() => onDay(date)}
               aria-label={`${dayPanelTitle(date)}, ${dayEvents.length} ${dayEvents.length === 1 ? "event" : "events"}`}
               aria-pressed={selected ? isSelected : undefined}
+              data-cell
               className={`relative flex h-[3.4rem] min-w-0 flex-col items-center overflow-hidden rounded-xl pt-1 text-left transition-colors active:bg-fill-2 wide:h-auto wide:items-stretch wide:rounded-2xl wide:px-1.5 wide:pt-1.5 ${
                 !inMonth ? "" : today ? "bg-fill-2" : "bg-fill"
               } ${isSelected ? "ring-2 ring-inset ring-accent" : ""}`}
@@ -293,6 +337,7 @@ function MonthGrid({
 
               {/* Wide: the chips. Past and out-of-month days dim, not hide. */}
               <span
+                data-chips
                 className={`mt-0.5 hidden min-h-0 w-full flex-col gap-0.5 overflow-hidden wide:flex ${
                   !inMonth ? "opacity-45" : past ? "opacity-60" : ""
                 }`}
@@ -301,7 +346,9 @@ function MonthGrid({
                   <EventChip key={ev.id} event={ev} now={now} />
                 ))}
                 {overflow > 0 && (
-                  <span className="px-2 text-tiny font-semibold text-fg-soft">+{overflow} more</span>
+                  <span className="px-2 text-tiny font-semibold text-fg-soft">
+                    {visible.length === 0 ? `${overflow} events` : `+${overflow} more`}
+                  </span>
                 )}
               </span>
             </button>

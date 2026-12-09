@@ -147,3 +147,37 @@ export interface UndoBody {
   completionId: string;
   memberId: string;
 }
+
+// ── Her wins (the celebration on Maryann's own page) ────────────────────────
+
+/** A badge she has earned in Tada!. */
+export interface TadaBadge {
+  code: string;
+  name: string;
+  description: string;
+  emoji: string;
+  /** ISO 8601 instant it was earned. */
+  earnedAt: string;
+}
+
+/**
+ * What Tada! celebrates, for the tile on her page. Every number here only ever
+ * counts UP (spec D4): what she has done, never what is left. There is no
+ * backlog, no total and no fraction in this shape, and there must never be.
+ */
+export interface TadaWins {
+  /** Days in a row she has shown up (Tada!'s forgiving streak); 0 when there is none. */
+  streak: number;
+  doneToday: number;
+  doneThisWeek: number;
+  /** The estimated minutes of what she did this week ("minutes of care"). */
+  minutesThisWeek: number;
+  /** Newest first. */
+  badges: TadaBadge[];
+}
+
+/** GET /api/tasks/wins. `wins` is null when Tada! can't say (the tile then shows only her task). */
+export interface WinsPayload {
+  wins: TadaWins | null;
+  configured: boolean;
+}

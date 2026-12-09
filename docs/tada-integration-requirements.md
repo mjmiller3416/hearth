@@ -132,6 +132,23 @@ Hearth treats any non-2xx as "couldn't undo" and reconciles on the next poll.
 // 204 (no body)
 ```
 
+### `GET /me?member=<memberId>` *(added 2026-12-08; live in Tada! as of c392e6d)*
+What Tada! celebrates for one member, for the Tada! tile on Maryann's page.
+Read-only. Every number only counts up (spec D4): no backlog, no ratios, no
+scores, nothing owed.
+```jsonc
+{
+  "streak": 4,               // days in a row with at least one completion
+  "done_today": 2,
+  "done_this_week": 11,
+  "minutes_this_week": 86,
+  "badges": [
+    { "code": "first-week", "name": "First week", "description": "…", "emoji": "✨", "earned_at": "2026-11-30T14:02:00Z" }
+  ]
+}
+```
+Hearth treats any failure here as "no wins to show" and still shows the task.
+
 ---
 
 ## Once it's live — operator setup

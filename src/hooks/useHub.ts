@@ -14,6 +14,7 @@ import type {
   RoomsPayload,
   SessionTask,
   TadaMember,
+  WinsPayload,
 } from "@/lib/tada/types";
 import type {
   AddShoppingItemResult,
@@ -23,6 +24,7 @@ import type {
   ShoppingListPayload,
 } from "@/lib/spoon/types";
 import type { SchedulePayload } from "@/lib/tandem/types";
+import type { OfficePayload } from "@/lib/office/types";
 import type { PhotosPayload } from "@/lib/photos/types";
 import type { WeatherPayload } from "@/lib/weather/types";
 
@@ -391,6 +393,31 @@ export function useCleanSession(): CleanSession {
     undo: () => void undo(),
     reset,
   };
+}
+
+// ── Her wins (Tada!), for the tile on Maryann's own page ────────────────────
+
+/**
+ * What Tada! celebrates for her: streak, ta-das, badges. `refreshKey` changes
+ * when she finishes something here, so the numbers follow at once. Only polled
+ * while her page is the one on screen.
+ */
+export function useTadaWins(enabled: boolean, refreshKey: string): UpstreamState<WinsPayload> {
+  const mounted = useMounted();
+  const on = mounted && enabled;
+  const fetcher = useCallback(() => getJson<WinsPayload>("/api/tasks/wins"), []);
+  const state = useUpstream<WinsPayload>(fetcher, { enabled: on });
+  useRefetchOn(refreshKey, state.refetch, on);
+  return state;
+}
+
+// ── The Office (Mission Control's staff), for the tile on Mitchell's page ───
+
+/** The Office at a glance. Mission Control sends a new summary about once a minute. */
+export function useOffice(enabled: boolean): UpstreamState<OfficePayload> {
+  const mounted = useMounted();
+  const fetcher = useCallback(() => getJson<OfficePayload>("/api/office"), []);
+  return useUpstream<OfficePayload>(fetcher, { enabled: mounted && enabled, intervalMs: 30_000 });
 }
 
 // ── Weather (Open-Meteo, for the town chosen in Settings) ───────────────────

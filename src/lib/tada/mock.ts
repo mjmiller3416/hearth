@@ -1,4 +1,4 @@
-import type { Room, SessionTask, Completion, Focus, FocusTask, KidChore, TadaMember } from "./types";
+import type { Room, SessionTask, Completion, Focus, FocusTask, KidChore, TadaMember, TadaWins } from "./types";
 
 // Synthetic Tada! data for LOCAL development only (Phase 2). The Clean session,
 // its cross-fade to the next task, done-today, and the Chores columns are
@@ -138,6 +138,41 @@ export function mockFocus(): Focus {
 
 export function mockDoneToday(): Completion[] {
   return adultCompletions;
+}
+
+/** Her wins: today's count follows the mock session, the rest is canned. */
+export function mockWins(): TadaWins {
+  const today = adultCompletions.length;
+  const day = 24 * 60 * 60 * 1000;
+  return {
+    streak: 4,
+    doneToday: today,
+    doneThisWeek: 9 + today,
+    minutesThisWeek: 70 + today * 8,
+    badges: [
+      {
+        code: "first-session",
+        name: "Fresh start",
+        description: "Finished your first cleaning session.",
+        emoji: "\u2728",
+        earnedAt: new Date(Date.now() - 2 * day).toISOString(),
+      },
+      {
+        code: "three-days",
+        name: "Showing up",
+        description: "Three days in a row. That counts.",
+        emoji: "\ud83d\udd25",
+        earnedAt: new Date(Date.now() - 9 * day).toISOString(),
+      },
+      {
+        code: "kitchen-reset",
+        name: "Kitchen reset",
+        description: "Every kitchen task done in one week.",
+        emoji: "\ud83c\udf73",
+        earnedAt: new Date(Date.now() - 20 * day).toISOString(),
+      },
+    ],
+  };
 }
 
 export function mockKids(kids: TadaMember[]): Map<string, KidChore[]> {

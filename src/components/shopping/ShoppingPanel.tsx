@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Check, Info, Loader2, Plus, ShoppingBasket } from "lucide-react";
 import { OnScreenKeyboard } from "@/components/common/OnScreenKeyboard";
 import { EmptyState } from "@/components/ui/Tile";
+import { useIdleReset } from "@/hooks/useIdleReset";
 import { useTouchWall } from "@/hooks/useTouchWall";
 import type { AddNotice, ShoppingList } from "@/hooks/useHub";
 import { categoryLabel, groupByCategory, quantityText } from "@/lib/spoon/format";
@@ -58,6 +59,9 @@ function AddButton({
   );
 }
 
+/** How long the wall's keyboard stays up with nobody touching the screen. */
+const KEYBOARD_IDLE_MS = 2 * 60_000;
+
 /** The add field. Owns the text being typed; the list hook owns the write. */
 export function AddItemBar({ list }: { list: ShoppingList }) {
   const isWall = useTouchWall();
@@ -66,6 +70,16 @@ export function AddItemBar({ list }: { list: ShoppingList }) {
   // Bumped on each add so the wall keyboard remounts and capitalizes the next item.
   const [addCount, setAddCount] = useState(0);
   const canAdd = draft.trim().length > 0 && !list.adding;
+
+  // Someone opened the keyboard and walked off: put it away, with whatever
+  // was half typed, so it isn't sitting over Home for the rest of the day.
+  useIdleReset(
+    () => {
+      setKbOpen(false);
+      setDraft("");
+    },
+    { timeoutMs: KEYBOARD_IDLE_MS, enabled: kbOpen },
+  );
 
   const submit = async () => {
     if (!canAdd) return;

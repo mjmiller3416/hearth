@@ -6,8 +6,8 @@ import { EVERYONE_COLOR } from "@/lib/calendar/palette";
 import { getColorConfig } from "@/lib/settings/store";
 import { DEFAULT_COLORS, SWATCHES } from "@/lib/settings/swatches";
 
-// Settings: how this screen behaves, the family's colors, the kids' allowance
-// (parents), what Hearth is connected to, and how a new screen is paired. The
+// Settings: how this screen behaves, the family's colors, the weather town, the
+// photos, what Hearth is connected to, and how a new screen is paired. The
 // auth guard MUST stay the first statement (Phase 0.1).
 export default async function SettingsPage() {
   await requireAuthorizedPage();

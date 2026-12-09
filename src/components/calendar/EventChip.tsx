@@ -186,14 +186,21 @@ export function EventRow({
             </span>
           )}
         </span>
-        <span className="mt-0.5 line-clamp-2 font-display text-lead leading-tight text-fg">{event.title}</span>
-      </span>
-      <span className="flex shrink-0 items-center -space-x-1.5 self-center">
-        {family ? (
-          <FamilyAvatar size="sm" />
-        ) : (
-          people.map((m) => <Avatar key={m.key} name={m.name} color={m.color} size="sm" />)
-        )}
+        {/* Who it's for shares the TITLE's line, not the whole row: beside
+            three faces in a narrow column the time used to be cut off
+            ("1:00 PM – 2:0"), and the time is the one thing that must read. */}
+        <span className="mt-0.5 flex items-center gap-2.5">
+          <span className="line-clamp-2 min-w-0 flex-1 font-display text-lead leading-tight text-fg">
+            {event.title}
+          </span>
+          <span className={`flex shrink-0 items-center ${people.length > 2 ? "-space-x-3" : "-space-x-1.5"}`}>
+            {family ? (
+              <FamilyAvatar size="sm" />
+            ) : (
+              people.map((m) => <Avatar key={m.key} name={m.name} color={m.color} size="sm" />)
+            )}
+          </span>
+        </span>
       </span>
     </>
   );

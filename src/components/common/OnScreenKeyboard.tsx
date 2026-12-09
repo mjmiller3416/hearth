@@ -33,17 +33,37 @@ function Key({
   className = "",
   ariaLabel,
   grow = 1,
+  onRelease = false,
 }: {
   label: React.ReactNode;
   onClick: () => void;
   className?: string;
   ariaLabel?: string;
   grow?: number;
+  /** Act when the finger lifts (a click) instead of when it lands. */
+  onRelease?: boolean;
 }) {
+  // A key acts the moment the finger lands, the way a real keyboard does. A
+  // click needs the finger to lift on the same key without having moved, and
+  // on the wall's panel a quick or slightly sliding tap often didn't: the
+  // letter was simply lost. The click handler stays for a key pressed from a
+  // physical keyboard or a switch (detail 0), and for Done, which closes the
+  // keyboard and must not leave the lifting finger over whatever is beneath.
   return (
     <button
       type="button"
-      onClick={onClick}
+      onPointerDown={
+        onRelease
+          ? undefined
+          : (e) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              e.preventDefault();
+              onClick();
+            }
+      }
+      onClick={(e) => {
+        if (onRelease || e.detail === 0) onClick();
+      }}
       aria-label={ariaLabel}
       style={{ flexGrow: grow, flexBasis: 0 }}
       className={`flex h-14 min-w-0 items-center justify-center rounded-xl text-lead font-medium transition-colors active:scale-95 ${className}`}
@@ -132,6 +152,7 @@ export function OnScreenKeyboard({
           ariaLabel={doneLabel}
           grow={2}
           onClick={onDone}
+          onRelease
           className="bg-accent text-on-accent"
           label={
             <span className="flex items-center gap-1.5 text-small font-semibold">

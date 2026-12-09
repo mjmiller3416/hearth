@@ -14,7 +14,8 @@ import {
   reconcileEvent,
   deleteHearthGroup,
   deleteEventCopy,
-  findHearthCopies,
+  deleteSeries,
+  findHearthCopiesChecked,
   getSourceFields,
   CalendarWriteError,
   type EventSpec,
@@ -203,14 +204,25 @@ export async function editEvent(input: unknown): Promise<ActionResult> {
   let carry: Awaited<ReturnType<typeof getSourceFields>> = null;
   const rawKeys = [...v.providedKeys];
   const target = body.target;
+  // Looking the event up must succeed on every calendar before anything is
+  // written: a calendar that didn't answer looks the same as "no copy there",
+  // and the edit would add a second copy beside the one it never saw.
+  const unreachable = () => fail("Couldn't reach the calendar. Try again.", 502);
 
   if (target && typeof target === "object" && "hearthGroupId" in target) {
     const gid = typeof target.hearthGroupId === "string" ? target.hearthGroupId.trim() : "";
     if (!gid) return fail("Missing event id.");
-    currentCopies = await findHearthCopies(gid);
+    const found = await findHearthCopiesChecked(gid);
+    if (found.failed.length > 0) return unreachable();
+    currentCopies = found.copies;
     if (currentCopies.length === 0) return fail("That event no longer exists.");
     existingGroupId = gid;
-    carry = await getSourceFields(currentCopies[0].calendarId, currentCopies[0].eventId);
+    try {
+      carry = await getSourceFields(currentCopies[0].calendarId, currentCopies[0].eventId);
+    } catch (err) {
+      console.error("[calendar] edit lookup failed:", err);
+      return unreachable();
+    }
     if (carry?.recurring) return fail("Edit repeating events on your phone.", 409);
   } else if (target && typeof target === "object" && "calendarId" in target) {
     const calendarId = typeof target.calendarId === "string" ? target.calendarId : "";
@@ -219,7 +231,13 @@ export async function editEvent(input: unknown): Promise<ActionResult> {
     if (!getReadCalendarIds().includes(calendarId) || !eventId || eventId.startsWith("hearth:")) {
       return fail("That event can't be edited from here.");
     }
-    const src = await getSourceFields(calendarId, eventId);
+    let src: Awaited<ReturnType<typeof getSourceFields>>;
+    try {
+      src = await getSourceFields(calendarId, eventId);
+    } catch (err) {
+      console.error("[calendar] edit lookup failed:", err);
+      return unreachable();
+    }
     if (!src) return fail("That event no longer exists.");
     if (src.recurring) return fail("Edit repeating events on your phone.", 409);
     // Adopt the owner: the person whose calendar it lives on is always on it, so
@@ -273,12 +291,42 @@ export async function editEvent(input: unknown): Promise<ActionResult> {
 }
 
 /**
+ * Whether deleting this target would remove a repeating series (every
+ * occurrence), so a caller that can't show the wall's "Delete every repeat?"
+ * can make sure that is what was meant. True/false, or null when it couldn't
+ * be worked out (the event is gone, the calendar didn't answer, or the target
+ * isn't one Hearth may touch): `deleteEvent` then gives the proper error.
+ */
+export async function eventRepeats(
+  target: { hearthGroupId: string } | { calendarId: string; eventId: string },
+): Promise<boolean | null> {
+  try {
+    if ("hearthGroupId" in target) {
+      const found = await findHearthCopiesChecked(target.hearthGroupId.trim());
+      const first = found.copies[0];
+      if (!first) return null;
+      return (await getSourceFields(first.calendarId, first.eventId))?.recurring ?? null;
+    }
+    if (!getReadCalendarIds().includes(target.calendarId) || target.eventId.startsWith("hearth:")) return null;
+    return (await getSourceFields(target.calendarId, target.eventId))?.recurring ?? null;
+  } catch (err) {
+    console.error("[calendar] repeat check failed:", err);
+    return null;
+  }
+}
+
+/**
  * Remove an event. Two shapes:
  *   { hearthGroupId }         → every per-person copy of a Hearth event.
  *   { calendarId, eventId }   → one non-Hearth (phone-made) event in place.
  * The second shape is what makes ANY event on the wall deletable, not just the
  * ones Hearth created. It is allowlisted against the read set and rejects
  * synthetic wall ids, exactly like the edit path.
+ *
+ * A repeating event goes as a whole series either way (the wall asks "Delete
+ * every repeat?" first; the connector's tool requires `whole_series`). For a
+ * phone-made one that means deleting the series the tapped date belongs to:
+ * deleting the date's own id would remove that one date and leave the rest.
  */
 export async function deleteEvent(input: unknown): Promise<ActionResult> {
   const body = (input && typeof input === "object" ? input : {}) as {
@@ -313,7 +361,9 @@ export async function deleteEvent(input: unknown): Promise<ActionResult> {
   }
 
   try {
-    await deleteEventCopy(calendarId, eventId);
+    const src = await getSourceFields(calendarId, eventId);
+    if (src?.seriesId) await deleteSeries(calendarId, src.seriesId);
+    else await deleteEventCopy(calendarId, eventId);
     return ok({ ok: true, deleted: 1, failures: [] });
   } catch (err) {
     const status = err instanceof CalendarWriteError ? err.status : 502;
