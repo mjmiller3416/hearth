@@ -521,6 +521,12 @@ them is a decision Mitchell has not made (spec D13).
   localabstract:webview_devtools_remote_<pid>`, then `/json`).
 - Still off: `websiteIntegration` (Fully's JavaScript interface, which
   `ScreenKeepers` calls). `autoplayAudio` on since 2026-12-09.
+- Keep `disableVolumeButtons` OFF. With it on, Fully restores each stream's
+  saved volume (music 7, TTS and DTMF 5) whenever one changes, and over the
+  Bluetooth speaker's absolute volume those streams share one level, so it
+  looped about 25 times a second and the speaker's volume bobbed up and down
+  (found in `dumpsys audio`, 2026-12-09). If the volume misbehaves again,
+  look at `adb shell dumpsys audio | grep -E "setStreamVolume|setAvrcpVolume"`.
 - Its touchscreen takes a pen, so the browser reports `any-pointer: fine` and
   `useDeviceClass()` guessed "personal". The wall's `hearth.device` is set to
   `wall` (2026-12-09); a reset tablet needs it again.
