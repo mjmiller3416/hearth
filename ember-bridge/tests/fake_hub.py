@@ -93,6 +93,8 @@ class FakeHub:
         self.household: dict[str, Any] | None = dict(HOUSEHOLD)
         #: How many times the household was read.
         self.household_reads = 0
+        #: Every voices summary the bridge posted, in order (POST /api/ember/bridge/voices).
+        self.voice_posts: list[Any] = []
         self._queue: list[str] = []
         self._condition = threading.Condition()
         self._counter = 0
@@ -134,6 +136,7 @@ class FakeHub:
         conversation: str | None = None,
         speaker: dict[str, Any] | None = None,
         device: str = "wall",
+        voice: dict[str, Any] | None = None,
     ) -> str:
         """Queue a turn as a screen would. Returns its id."""
         with self._condition:
@@ -150,6 +153,8 @@ class FakeHub:
                 "speaker": speaker,
                 "household": dict(HOUSEHOLD),
             }
+            if voice is not None:
+                body["voice"] = voice
             self.turns[turn_id] = FakeTurn(body=body)
             self._queue.append(turn_id)
             self._condition.notify_all()
@@ -299,6 +304,11 @@ class FakeHub:
             if not isinstance(raw.get("spoken"), bool) or not isinstance(raw.get("expects_reply"), bool):
                 self.violations.append(f"{turn_id}: done without spoken / expects_reply")
             return {"type": "done", "spoken": raw.get("spoken") is True, "expects_reply": raw.get("expects_reply") is True}
+        if kind == "speaker":
+            if not isinstance(raw.get("key"), str) or not isinstance(raw.get("name"), str):
+                self.violations.append(f"{turn_id}: speaker without key and name")
+                return None
+            return {"type": "speaker", "key": raw["key"], "name": raw["name"]}
         if kind == "error":
             message = raw.get("message")
             if not isinstance(message, str) or not message.strip():
@@ -389,6 +399,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/ember/bridge/tools":
             status, answer = self.fake.run_tool(body)
             self._send(status, answer)
+        elif url.path == "/api/ember/bridge/voices":
+            self.fake.voice_posts.append(body)
+            self._send(204)
         else:
             self._send(404, {"error": "Not Found"})
 

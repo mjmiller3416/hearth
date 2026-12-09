@@ -362,6 +362,87 @@ async function run() {
 
   if (spotify) await music();
 
+  console.log("Voices (who is speaking)");
+  {
+    const before = await (await asDevice("/api/ember/voices")).json();
+    check("before the bridge reports, voices are not known yet",
+      before.configured === true && before.known === false && before.available === false &&
+      before.members.length >= 4 && before.members.every((m) => m.sentences === 0 && m.ready === false), JSON.stringify(before));
+    check("only the bridge may report voices", (await asDevice("/api/ember/bridge/voices", json({ available: true }))).status === 401 ||
+      (await asBridge("/api/ember/bridge/voices", json({}), "wrong-token")).status === 401);
+
+    const reported = await asBridge("/api/ember/bridge/voices", json({
+      available: true,
+      ready_at: 6,
+      members: {
+        lincoln: { sentences: 7, wake: 15, ready: true, updated: "2026-12-09T17:00:00+00:00", embeddings: [[0.1, 0.2]] },
+        stranger: { sentences: 9, wake: 0, ready: true },
+      },
+    }));
+    check("the bridge reports who it knows → 204", reported.status === 204);
+    const after = await (await asDevice("/api/ember/voices")).json();
+    const lincoln = after.members.find((m) => m.key === "lincoln");
+    check("Settings sees counts for a household member",
+      after.known === true && after.available === true && after.readyAt === 6 &&
+      lincoln?.sentences === 7 && lincoln.wake === 15 && lincoln.ready === true && lincoln.role === "kid", JSON.stringify(lincoln));
+    check("nothing but the counts is kept, and nobody from outside the household",
+      !JSON.stringify(after).includes("embeddings") && !after.members.some((m) => m.key === "stranger"));
+
+    // A sample goes to the bridge as a turn with `voice`, and the screen reads its end.
+    const waiting = next(15);
+    await sleep(200);
+    const sample = await asDevice("/api/ember/voices/samples?member=lincoln&purpose=sentence",
+      { method: "POST", headers: { "content-type": "audio/wav" }, body: wav(1.5) });
+    const sampleBody = await sample.json().catch(() => null);
+    check("a sentence sample is accepted → 201 { id }", sample.status === 201 && typeof sampleBody?.id === "string", JSON.stringify(sampleBody));
+    const handed = await waiting;
+    check("the bridge receives it with voice and the recording, and no speaker",
+      handed?.voice?.member === "lincoln" && handed.voice.purpose === "sentence" && handed.kind === "audio" &&
+      typeof handed.audio_b64 === "string" && handed.audio_b64.length > 1000 && handed.speaker === null && handed.wake === false, JSON.stringify(handed?.voice));
+    await post(handed.id, [{ type: "done", spoken: false, expects_reply: false }]);
+    const sampleEvents = (await readAll(sampleBody.id)).events;
+    check("the screen sees it learned", sampleEvents.length === 1 && sampleEvents[0].type === "done", JSON.stringify(sampleEvents));
+
+    const sendBad = (query, headers = { "content-type": "audio/wav" }, body = wav(1)) =>
+      asDevice(`/api/ember/voices/samples?${query}`, { method: "POST", headers, body });
+    check("an unknown person → 400", (await sendBad("member=nobody&purpose=sentence")).status === 400);
+    check("an unknown purpose → 400", (await sendBad("member=lincoln&purpose=forget")).status === 400);
+    check("not a WAV → 415", (await sendBad("member=lincoln&purpose=wake", { "content-type": "audio/wav" }, Buffer.from("hello"))).status === 415);
+    check("JSON instead of audio → 415", (await sendBad("member=lincoln&purpose=wake", { "content-type": "application/json" }, "{}")).status === 415);
+    check("too long → 413", (await sendBad("member=lincoln&purpose=sentence", { "content-type": "audio/wav" }, wav(40))).status === 413);
+    check("without the device cookie → 401", (await fetch(`${BASE}/api/ember/voices/samples?member=lincoln&purpose=wake`,
+      { method: "POST", headers: { "content-type": "audio/wav" }, body: wav(1), redirect: "manual" })).status === 401);
+
+    // Forgetting is a turn too; the bridge's refusal reaches the screen as a sentence.
+    const waitingForget = next(15);
+    await sleep(200);
+    const forget = await asDevice("/api/ember/voices/lincoln", { method: "DELETE" });
+    const forgetBody = await forget.json().catch(() => null);
+    const forgetTurn = await waitingForget;
+    check("forget → 201, handed to the bridge without audio",
+      forget.status === 201 && forgetTurn?.voice?.purpose === "forget" && forgetTurn.voice.member === "lincoln" && forgetTurn.audio_b64 === null);
+    await post(forgetTurn.id, [{ type: "error", message: "Voice recognition isn't set up on the home server." }]);
+    const forgetEvents = (await readAll(forgetBody.id)).events;
+    check("its error reaches the screen", forgetEvents[0]?.type === "error" && forgetEvents[0].message.includes("isn't set up"));
+    check("forgetting someone who doesn't live here → 404", (await asDevice("/api/ember/voices/nobody", { method: "DELETE" })).status === 404);
+
+    // A recognised voice: the bridge says who, by household key only.
+    const waitingTurn = next(15);
+    await sleep(200);
+    const asked = await typed("what's for dinner");
+    const askedTurn = await waitingTurn;
+    check("an ordinary turn has no voice field", askedTurn && !("voice" in askedTurn));
+    await post(askedTurn.id, [
+      { type: "speaker", key: "lincoln", name: "Somebody Else" },
+      { type: "speaker", key: "not-in-this-house", name: "Mallory" },
+      { type: "heard", text: "what's for dinner" },
+      { type: "done", spoken: false, expects_reply: false },
+    ]);
+    const spoken = (await readAll(asked.body.id)).events;
+    check("the screen gets the speaker under Hearth's own name for them, and nobody else",
+      JSON.stringify(spoken.filter((e) => e.type === "speaker")) === JSON.stringify([{ type: "speaker", key: "lincoln", name: "Lincoln" }]), JSON.stringify(spoken));
+  }
+
   console.log("Stopping");
   {
     const waiting = next(15);

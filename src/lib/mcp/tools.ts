@@ -90,6 +90,10 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "GET /api/ember/bridge/tools": "The voice assistant's own view of these same tools (its own token).",
   "POST /api/ember/bridge/tools": "The voice assistant running one of these same tools (its own token).",
   "GET /api/ember/bridge/household": "The voice assistant's home-server half asking who lives here and what time it is (its own token).",
+  "POST /api/ember/bridge/voices": "The voice assistant's home-server half saying whose voices it knows (its own token).",
+  "GET /api/ember/voices": "Who has taught the wall's voice assistant their voice. Voice data never goes to ChatGPT.",
+  "POST /api/ember/voices/samples": "Recording a person's voice for the wall's voice assistant. Voice data never goes to ChatGPT.",
+  "DELETE /api/ember/voices/[member]": "Forgetting a person's voice on the home server. Voice data never goes to ChatGPT.",
   "GET /api/tasks/wins":
     "Her streak and badges are a celebration on her own page; ChatGPT reads Tada! through Tada!'s own connector.",
   "GET /api/office":

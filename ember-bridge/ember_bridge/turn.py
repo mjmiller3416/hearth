@@ -25,6 +25,7 @@ from .sentences import SentenceSplitter, asks_question, speakable
 from .stt import SttError
 from .tools import ToolRegistry, TurnContext, thinking_label
 from .tts import Speaker, VoiceClient
+from .voices import VoiceBook, VoiceError, VoiceMatch
 from .wake import match_wake, strip_wake
 
 #: Said when someone says only Ember's name.
@@ -54,6 +55,28 @@ class Parts:
     voice: VoiceClient
     registry: ToolRegistry
     log: EmberLogger
+    #: Who is speaking (ember_bridge/voices.py). None: voices aren't part of this bridge (tests).
+    voices: VoiceBook | None = None
+
+
+async def identify_speaker(parts: Parts, recording: bytes, log: EmberLogger) -> VoiceMatch | None:
+    """Who a recording sounds like, or None. Never raises: not knowing is always an answer."""
+    if parts.voices is None or not recording:
+        return None
+    try:
+        return await parts.voices.identify(recording)
+    except Exception as exc:  # a fingerprint must never cost the person their answer
+        log.warning("voices.identify_failed", why=type(exc).__name__)
+        return None
+
+
+def speaker_from_voice(household: Any, match: VoiceMatch) -> dict[str, Any] | None:
+    """The turn's `speaker` for a voice match: the household member with that key, marked as heard."""
+    members = household.get("members") if isinstance(household, dict) else None
+    for member in members or []:
+        if isinstance(member, dict) and member.get("key") == match.key and isinstance(member.get("name"), str):
+            return {"key": match.key, "name": member["name"], "role": member.get("role"), "by_voice": True}
+    return None
 
 
 class TurnRunner:
@@ -118,11 +141,48 @@ class TurnRunner:
                 t_total=round(time.monotonic() - self._started, 3),
             )  # fmt: skip
 
+    async def _learn_voice(self, job: dict[str, Any]) -> None:
+        """A voice sample from Settings (docs/ember.md, "voice"): learn it or forget a person. No Claude."""
+        emit = self.sender.emit
+        book = self.parts.voices
+        member, purpose = str(job.get("member") or ""), str(job.get("purpose") or "")
+        try:
+            if book is None:
+                raise VoiceError("Voice recognition isn't set up on the home server.")
+            if purpose == "forget":
+                await book.forget(member)
+            else:
+                try:
+                    recording = base64.b64decode(self.turn.get("audio_b64") or "", validate=False)
+                except (binascii.Error, ValueError):
+                    recording = b""
+                await book.add(member, purpose, recording)
+        except VoiceError as exc:
+            emit({"type": "error", "message": str(exc)})
+            return
+        # Settings reads who is set up from the hub: tell it before the screen asks.
+        await self.parts.hub.post_voices(book.summary())
+        emit({"type": "done", "spoken": False, "expects_reply": False})
+
+    def _name_speaker(self, match: VoiceMatch | None) -> None:
+        """A clear voice match decides who is speaking, over the screen's "who's looking"."""
+        if match is None:
+            return
+        speaker = speaker_from_voice(self.turn.get("household"), match)
+        if speaker is None:
+            return
+        self.turn["speaker"] = speaker
+        self.log.info("turn.speaker", member=match.key, score=match.score, margin=match.margin)
+        self.sender.emit({"type": "speaker", "key": speaker["key"], "name": speaker["name"]})
+
     async def _run(self) -> None:
         parts, turn = self.parts, self.turn
         emit = self.sender.emit
         wake = turn.get("wake") is True
         audio_turn = turn.get("kind") == "audio"
+        if isinstance(turn.get("voice"), dict):
+            await self._learn_voice(turn["voice"])
+            return
 
         # The voice loads (if it had unloaded) and a Claude process starts while the words are
         # still being worked out.
@@ -137,19 +197,25 @@ class TurnRunner:
                 recording = base64.b64decode(turn.get("audio_b64") or "", validate=False)
             except (binascii.Error, ValueError):
                 recording = b""
+            # Who is talking, worked out while the words are (a fingerprint takes ~20 ms).
+            who = asyncio.create_task(identify_speaker(parts, recording, self.log), name="ember-who")
             try:
                 transcript = await parts.stt.transcribe(recording) if recording else ""
             except SttError as exc:
+                who.cancel()
                 self.log.warning("stt.failed", why=str(exc))
                 emit({"type": "ignored"} if wake else {"type": "error", "message": SORRY_HEARING})
                 return
             self._mark("transcript")
         else:
+            who = None
             transcript = str(turn.get("text") or "")
 
         if wake:
             found = match_wake(transcript, allow_mishearings=True)
             if not found.addressed:
+                if who is not None:
+                    who.cancel()
                 self.log.info("turn.ignored", chars=len(transcript))
                 self.log.debug("turn.ignored_words", text=transcript)
                 emit({"type": "ignored"})
@@ -157,6 +223,8 @@ class TurnRunner:
             words = found.rest
         else:
             words = strip_wake(transcript)
+        if who is not None:
+            self._name_speaker(await who)
         self.log.info("turn.heard", chars=len(words))
         self.log.debug("turn.heard_words", text=words)
         emit({"type": "heard", "text": words})

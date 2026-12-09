@@ -110,6 +110,10 @@ keys. Every key is optional except `bridge_token`. Restart the service after a c
 | `stt_threads` | `8` | CPU threads for speech to text. More was slower on this machine. |
 | `warm_on_wake` | `true` | Ask the voice worker to load its model as soon as any recording arrives from a listening screen, even one that turns out not to be for Ember. Keeps the first spoken answer quick, at the cost of keeping about 8 GB of GPU memory in use while people are talking near a listening screen. Set `false` to load it only once Ember has been addressed. |
 | `log_level` | `info` | `debug` also logs the words. |
+| `voices_dir` | `~/.local/share/hearth-ember/voices` | Each person's voice recordings and fingerprint. See Who is speaking. |
+| `speaker_model` | `~/.local/share/hearth-ember/models/wespeaker_en_voxceleb_resnet34_LM.onnx` | The fingerprint model (`python -m ember_bridge voice-model`). |
+| `speaker_threshold` | `0.55` | How alike (cosine) a voice must be to someone's fingerprint to be named. |
+| `speaker_margin` | `0.15` | How far ahead of the next person the best match must be. |
 
 ## Tests
 
@@ -223,6 +227,40 @@ tested against a fake. Against Govee itself (key set 2026-12-08), listing the li
 reading their state work (11 lights); turning one on or off, brightness, color and color
 temperature have not been tried yet.
 
+## Who is speaking
+
+Each person teaches Penelope their voice once, from Settings → Penelope → Voices on any
+screen: about ten short sentences, then her name 15 to 20 times. Each recording comes here as
+a turn with a `voice` field (docs/ember.md) and stays here, in `voices_dir` (folder 0700,
+files 0600):
+
+- Sentences become a fingerprint: a 256-number speaker embedding from WeSpeaker ResNet34,
+  run by sherpa-onnx on the CPU (about 20 ms a clip). A person is recognised once six are
+  learned; their fingerprint is the mean of them. The WAVs are kept too, so a better model
+  can enrol everyone again without asking.
+- The name clips are only kept (`<key>/wake-<n>.wav`), as real voices for the next
+  training of the puck's wake word (`wake-word/`).
+- Every spoken turn (screen or puck) is compared alongside speech to text. A match above
+  `speaker_threshold` and `speaker_margin` ahead of the next person names the speaker: the
+  screen shows the name, and Claude is told who it is ("recognised by voice"), which
+  outranks the screen's lens or the puck's owner. Kids get the kid Penelope from this.
+- It is attribution, not security: a voice can be imitated. Nothing that needs a parent
+  depends on it.
+- Hearth only learns counts (`POST /api/ember/bridge/voices`, on start, after each change,
+  every two minutes). "Forget" in Settings deletes the person's folder and fingerprint.
+
+Install the model (downloads 26 MB, kept only if its SHA-256 matches):
+
+```bash
+~/.local/share/hearth-ember/venv/bin/python -m ember_bridge voice-model
+```
+
+Without `sherpa-onnx` or the model the bridge runs as before and nobody is recognised;
+`check` says which is missing. Tested 2026-12-09 on five synthetic voices: 30 of 30 clips
+named correctly, own-voice scores 0.43 to 0.95 (mean 0.72), the closest stranger 0.49.
+Never yet tried with the family's real voices: if someone is often missed, lower
+`speaker_threshold` a little; if someone is taken for someone else, raise `speaker_margin`.
+
 ## Satellites (Voice PE)
 
 **Never run on a real puck.** This part was written from ESPHome's source code and is tested
@@ -290,6 +328,7 @@ Windows port forward or firewall rule is missing). A puck that is off is retried
 | `ember_bridge/mcp_server.py`, `tools.py`, `govee.py` | The tools Claude is offered. |
 | `ember_bridge/tts.py`, `sentences.py` | The voice; cutting a reply into sentences. |
 | `ember_bridge/config.py`, `log.py`, `__main__.py` | Settings, logging, the command line. |
+| `ember_bridge/voices.py` | Who is speaking: learning voices, forgetting them, naming the speaker of a turn. |
 | `ember_bridge/satellite.py`, `satellite_audio.py`, `satellite_setup.py` | Voice PE pucks: the connection and one run; hearing the end of a command and serving the reply's audio; `adopt` and the pucks' lines in `check`. |
 | `hearth-ember.service` | The systemd user unit. |
 | `tests/` | The fakes and the tests. |

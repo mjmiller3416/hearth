@@ -16,6 +16,7 @@ import asyncio
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from .config import Config, ConfigError, config_path, load_config, make_token, token_digest
 from .log import EmberLogger
@@ -99,6 +100,17 @@ async def _check(config: Config, log: EmberLogger) -> int:
 
     log.info("check.lights", ready=bool(config.govee_api_key), detail="Govee key set" if config.govee_api_key else "no govee_api_key: the light tools will say the lights aren't set up")
 
+    # Who is speaking: optional. Without it every turn simply has no recognised speaker.
+    from .voices import VoiceBook
+
+    book = VoiceBook(Path(config.voices_dir), Path(config.speaker_model), log)
+    known = book.summary()
+    if known["available"]:
+        ready = sorted(k for k, v in known["members"].items() if v["ready"])
+        log.info("check.voices", ready=True, detail=f"voice model loaded; voices known: {', '.join(ready) or 'none yet'}")
+    else:
+        log.warning("check.voices", ready=False, detail=f"{book.unavailable}: nobody is recognised by voice (python -m ember_bridge voice-model)")
+
     if config.satellites:
         # Only with pucks configured: this is what brings the ESPHome client in.
         from .satellite_setup import check_satellites
@@ -110,7 +122,7 @@ async def _check(config: Config, log: EmberLogger) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
-    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt"))
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model"))
     parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config")
     args = parser.parse_args(argv)
 
@@ -130,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
     log.set_level(config.log_level)
     if args.command == "check":
         return asyncio.run(_check(config, log))
+    if args.command == "voice-model":
+        from .voices import install_model
+
+        return 0 if install_model(Path(config.speaker_model), log) else 1
     if args.command == "adopt":
         if not args.name:
             log.error("adopt.no_name", detail="say which puck: python -m ember_bridge adopt <name>")

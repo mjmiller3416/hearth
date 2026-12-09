@@ -3,8 +3,19 @@ import { zonedFields } from "@/lib/calendar/dates";
 import { resolveTimeZone, zonedWallToUtc } from "@/lib/calendar/recurrence";
 import { getHousehold } from "@/lib/household";
 import { emberConfigured } from "./auth";
-import { bridgeOnline, cancelTurn, createTurn, pushEvents, releaseAudio, type Turn, type TurnSpeaker } from "./hub";
-import { WAKE_WORD, type EmberEvent, type EmberStatus } from "./types";
+import {
+  bridgeOnline,
+  cancelTurn,
+  createTurn,
+  getVoices,
+  pushEvents,
+  releaseAudio,
+  setVoices,
+  type Turn,
+  type TurnSpeaker,
+  type VoicesSummary,
+} from "./hub";
+import { WAKE_WORD, type EmberEvent, type EmberStatus, type MemberVoice, type VoicesStatus } from "./types";
 
 // Ember's actions: what the routes under /api/ember do. SERVER-ONLY.
 // The contract with the bridge is docs/ember.md.
@@ -80,6 +91,113 @@ export async function startTurn(req: Request): Promise<ActionResult> {
   return ok({ id: created.turn.id, conversation: created.turn.conversation }, 201);
 }
 
+// ── Voices (who is speaking; docs/ember.md "Voices") ─────────────────────────
+// A sample travels to the home server as a turn with a `voice` field; the bridge
+// learns it there and keeps it there. Hearth holds the recording only until the
+// bridge takes it, and knows only the counts the bridge reports back.
+
+const VOICE_PURPOSES = new Set(["sentence", "wake"]);
+
+/** POST /api/ember/voices/samples?member=&purpose= : one recording for a person's voice. */
+export async function startVoiceSample(req: Request): Promise<ActionResult> {
+  if (!emberConfigured()) return fail("Ember isn't set up.", 404);
+  const params = new URL(req.url).searchParams;
+  const member = speakerFor(params.get("member"));
+  if (!member) return fail("Choose who is recording.", 400);
+  const purpose = params.get("purpose") ?? "";
+  if (!VOICE_PURPOSES.has(purpose)) return fail("purpose must be sentence or wake.", 400);
+  if (!(req.headers.get("content-type") ?? "").toLowerCase().startsWith("audio/")) {
+    return fail("Send the recording as a WAV file.", 415);
+  }
+  const length = Number(req.headers.get("content-length") ?? "0");
+  if (length > MAX_AUDIO_BYTES) return fail("That was too long. Read just the sentence.", 413);
+  const bytes = Buffer.from(await req.arrayBuffer());
+  if (bytes.length > MAX_AUDIO_BYTES) return fail("That was too long. Read just the sentence.", 413);
+  if (!isWav(bytes)) return fail("Send the recording as a WAV file.", 415);
+  const created = createTurn({
+    kind: "audio",
+    audio: bytes,
+    text: null,
+    wake: false,
+    device: "personal",
+    speaker: null,
+    conversation: null,
+    voice: { member: member.key, purpose: purpose as "sentence" | "wake" },
+  });
+  if (!created.ok) return fail(created.error, created.status);
+  return ok({ id: created.turn.id }, 201);
+}
+
+/** DELETE /api/ember/voices/<member> : forget a person's voice (everything kept on the home server). */
+export async function forgetVoice(key: string): Promise<ActionResult> {
+  if (!emberConfigured()) return fail("Ember isn't set up.", 404);
+  const member = speakerFor(key);
+  if (!member) return fail("No such person.", 404);
+  const created = createTurn({
+    kind: "text",
+    audio: null,
+    text: null,
+    wake: false,
+    device: "personal",
+    speaker: null,
+    conversation: null,
+    voice: { member: member.key, purpose: "forget" },
+  });
+  if (!created.ok) return fail(created.error, created.status);
+  return ok({ id: created.turn.id }, 201);
+}
+
+/** GET /api/ember/voices : every household member, with what the home server last said about their voice. */
+export async function voicesStatus(): Promise<ActionResult> {
+  const configured = emberConfigured();
+  const summary = getVoices();
+  const members: MemberVoice[] = getHousehold().members.map((m) => {
+    const known = summary?.members[m.key];
+    return {
+      key: m.key,
+      name: m.name,
+      role: m.role,
+      sentences: known?.sentences ?? 0,
+      wake: known?.wake ?? 0,
+      ready: known?.ready ?? false,
+      updated: known?.updated ?? null,
+    };
+  });
+  return ok({
+    configured,
+    online: configured && bridgeOnline(),
+    available: summary?.available ?? false,
+    known: summary !== null,
+    readyAt: summary?.readyAt ?? 6,
+    members,
+  } satisfies VoicesStatus);
+}
+
+const count = (value: unknown, max: number): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(max, Math.floor(value))) : 0;
+
+/** POST /api/ember/bridge/voices : the bridge says who has taught it their voice. Counts only. */
+export async function receiveVoices(input: unknown): Promise<ActionResult> {
+  if (!input || typeof input !== "object") return fail("Send the voices summary as JSON.", 400);
+  const body = input as Record<string, unknown>;
+  const keys = new Set(getHousehold().members.map((m) => m.key));
+  const members: VoicesSummary["members"] = {};
+  const given = body.members && typeof body.members === "object" ? (body.members as Record<string, unknown>) : {};
+  for (const [key, raw] of Object.entries(given)) {
+    // Only household members, and only the fields Settings shows: nothing else is kept.
+    if (!keys.has(key) || !raw || typeof raw !== "object") continue;
+    const entry = raw as Record<string, unknown>;
+    members[key] = {
+      sentences: count(entry.sentences, 1000),
+      wake: count(entry.wake, 1000),
+      ready: entry.ready === true,
+      updated: typeof entry.updated === "string" && !Number.isNaN(Date.parse(entry.updated)) ? entry.updated.slice(0, 40) : null,
+    };
+  }
+  setVoices({ available: body.available === true, readyAt: count(body.ready_at, 100) || 6, members });
+  return noContent();
+}
+
 /** DELETE /api/ember/turns/<id> : the person stopped it. */
 export async function stopTurn(id: string): Promise<ActionResult> {
   cancelTurn(id);
@@ -129,6 +247,8 @@ export function turnForBridge(turn: Turn) {
       device: turn.device,
       speaker: turn.speaker,
       household: householdForBridge(),
+      // Only a voice sample carries this: the bridge then learns instead of answering.
+      ...(turn.voice ? { voice: turn.voice } : {}),
     },
   };
   releaseAudio(turn);
@@ -149,6 +269,11 @@ function parseEvent(input: unknown): EmberEvent | null {
     }
     case "ignored":
       return { type: "ignored" };
+    case "speaker": {
+      // Only someone who lives here, under the name Hearth has for them.
+      const member = getHousehold().members.find((m) => m.key === e.key);
+      return member ? { type: "speaker", key: member.key, name: member.name } : null;
+    }
     case "thinking": {
       const label = short(e.label, 80);
       return label ? { type: "thinking", label } : null;

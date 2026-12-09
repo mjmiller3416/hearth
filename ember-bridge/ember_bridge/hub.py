@@ -155,3 +155,19 @@ class HubClient:
         except ValueError as exc:
             raise HubUnavailable("the hub's tool answer wasn't JSON") from exc
         return body if isinstance(body, dict) else {"ok": False, "status": 502, "error": "Hearth's answer made no sense."}
+
+    async def post_voices(self, summary: dict[str, Any]) -> bool:
+        """Tell the hub who has taught Penelope their voice (counts only; voices.py `summary()`).
+
+        Settings reads it from there. Returns False when it didn't arrive (an older deploy
+        answers 404); it is posted again with the next change and every few minutes.
+        """
+        try:
+            response = await self._request("POST", "/api/ember/bridge/voices", json=summary, timeout=10.0)
+        except (HubUnavailable, HubRefused) as exc:
+            self.log.warning("voices.post_failed", why=str(exc)[:120])
+            return False
+        if response.status_code not in (200, 204):
+            self.log.warning("voices.post_failed", status=response.status_code)
+            return False
+        return True

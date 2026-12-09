@@ -60,7 +60,7 @@ from .service import Backoff
 from .stt import SttError
 from .tools import TurnContext
 from .tts import Speaker
-from .turn import SORRY_BROKEN, SORRY_HEARING, SORRY_THINKING, Parts
+from .turn import SORRY_BROKEN, SORRY_HEARING, SORRY_THINKING, Parts, identify_speaker, speaker_from_voice
 from .wake import strip_wake
 
 #: Waits between tries while a puck can't be reached.
@@ -549,9 +549,13 @@ class PuckRun:
             self.log.info("satellite.nothing_said", seconds=round(self.endpointer.seconds, 1))
             return "nothing said"
         self._send(Event.STT_VAD_END)
+        recording = pcm_to_wav(bytes(self._pcm))
+        # Who is talking, worked out while the words are (ember_bridge/voices.py).
+        who = asyncio.create_task(identify_speaker(parts, recording, self.log), name="ember-satellite-who")
         try:
-            transcript = await parts.stt.transcribe(pcm_to_wav(bytes(self._pcm)))
+            transcript = await parts.stt.transcribe(recording)
         except SttError as exc:
+            who.cancel()
             self.log.warning("stt.failed", why=str(exc))
             self.speaker = self._new_speaker(warm)
             self.speaker.say(SORRY_HEARING)
@@ -563,6 +567,7 @@ class PuckRun:
         self.log.info("satellite.heard", chars=len(words), seconds=round(self.endpointer.seconds, 1))
         self.log.debug("satellite.heard_words", text=words)
         if not words:
+            who.cancel()
             # Past STT_VAD_END the firmware is waiting for an answer, and only ERROR is
             # honored in every state. This code is the one the stock ring does not flash red for.
             self._fail("stt-no-text-recognized", "No words were heard.")
@@ -570,6 +575,12 @@ class PuckRun:
         self._send(Event.STT_END, {"text": words[:MAX_EVENT_TEXT]})
         self._send(Event.INTENT_START)
         self._know_household(await self._household)
+        match = await who
+        heard_as = speaker_from_voice(self.turn.get("household"), match) if match else None
+        if heard_as is not None:
+            # A clear voice match outranks the puck's configured owner.
+            self.turn["speaker"] = heard_as
+            self.log.info("satellite.speaker", member=match.key, score=match.score, margin=match.margin)
 
         # ---- the answer ----
         self.speaker = self._new_speaker(warm)

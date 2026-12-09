@@ -170,7 +170,7 @@ function TypeLine({ disabled }: { disabled: boolean }) {
 function EmberPanel() {
   const mounted = useMounted();
   const device = useDeviceClass();
-  const { open, phase, heard, reply, label, error, status, canListen } = useEmber();
+  const { open, phase, heard, speakerName, reply, label, error, status, canListen } = useEmber();
   if (!mounted || !open) return null;
 
   const offline = status ? !status.online : false;
@@ -208,7 +208,12 @@ function EmberPanel() {
           <Orb phase={phase} />
           <div className="min-w-0 flex-1">
             <p className="text-tiny font-bold uppercase tracking-[0.14em] text-fg-soft">{headline}</p>
-            {heard && <p className="mt-1 text-small text-fg-soft">&ldquo;{heard}&rdquo;</p>}
+            {heard && (
+              <p className="mt-1 text-small text-fg-soft">
+                {speakerName && <span className="font-semibold text-fg">{speakerName}: </span>}
+                &ldquo;{heard}&rdquo;
+              </p>
+            )}
             {error ? (
               <p className="mt-1 font-display text-lead leading-snug text-fg">{error}</p>
             ) : reply ? (

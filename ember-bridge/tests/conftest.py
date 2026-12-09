@@ -170,4 +170,6 @@ def config(tmp_path: Path, hub: FakeHub, voice: FakeVoice, monkeypatch: pytest.M
         voice_url=voice.url,
         voice_token_file=str(token_file),
         claude_command=str(tmp_path / "no-claude-here"),
+        voices_dir=str(tmp_path / "voices"),
+        speaker_model=str(tmp_path / "no-voice-model.onnx"),
     )

@@ -6,6 +6,7 @@ import { Button, Toggle } from "@/components/ui/Button";
 import { armWake, ask } from "@/lib/ember/client";
 import { WAKE_WORD } from "@/lib/ember/types";
 import { setPref, usePref } from "@/lib/prefs";
+import { VoiceSettings } from "./VoiceSettings";
 
 // Settings → Ember: whether the voice assistant is connected, and whether THIS
 // screen listens for its name. Listening is a per-screen choice, off until
@@ -82,6 +83,8 @@ export function EmberSettings() {
           helper or the server is down.
         </p>
       )}
+
+      {canListen && <VoiceSettings />}
     </div>
   );
 }

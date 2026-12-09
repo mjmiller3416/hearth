@@ -6,3 +6,7 @@ pytest>=8
 # only when the config lists a satellite, and runs without it otherwise. Written against
 # 46.34.0. The pucks' audio is encoded with PyAV (`av`), which faster-whisper already installs.
 aioesphomeapi>=46.34
+# Who is speaking (ember_bridge/voices.py): a voice fingerprint per person, on the CPU. Without
+# it, or without the model (`python -m ember_bridge voice-model`), nobody is recognised by voice
+# and everything else works. Written against 2.0.4.
+sherpa-onnx>=2.0

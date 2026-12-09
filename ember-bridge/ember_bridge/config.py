@@ -30,6 +30,10 @@ DEFAULT_SATELLITE_PORT = 6053
 DEFAULT_SATELLITE_AUDIO_PORT = 8455
 #: The formats a puck can be served: FLAC is what its stock firmware is built to decode.
 SATELLITE_AUDIO_FORMATS = ("flac", "wav")
+#: Where each person's voice fingerprint and recordings are kept (ember_bridge/voices.py).
+DEFAULT_VOICES_DIR = "~/.local/share/hearth-ember/voices"
+#: The speaker embedding model (README: "Who is speaking"). Missing: voices are off.
+DEFAULT_SPEAKER_MODEL = "~/.local/share/hearth-ember/models/wespeaker_en_voxceleb_resnet34_LM.onnx"
 
 
 class ConfigError(Exception):
@@ -97,6 +101,17 @@ class Config:
     warm_on_wake: bool = True
     #: debug, info, warning or error. Debug writes what was said and answered to the journal.
     log_level: str = "info"
+
+    # --- who is speaking (ember_bridge/voices.py) ---
+    #: Where each person's voice fingerprint and recordings are kept. Never leaves this machine.
+    voices_dir: str = DEFAULT_VOICES_DIR
+    #: The speaker embedding model file. Missing: voice recognition is off and Settings says so.
+    speaker_model: str = DEFAULT_SPEAKER_MODEL
+    #: The least similarity (0 to 1) that names a person. Lower = names people more often,
+    #: and wrongly more often.
+    speaker_threshold: float = 0.55
+    #: How far the best match must be ahead of the next person's.
+    speaker_margin: float = 0.15
 
     # --- Voice PE pucks (docs/ember-satellite.md). None configured: nothing below is used ---
     #: The pucks to serve. Empty: the bridge behaves exactly as it does without this feature.
@@ -188,6 +203,10 @@ def load_config(path: Path | None = None) -> Config:
         if isinstance(default, bool):
             if not isinstance(value, bool):
                 raise ConfigError(f"`{key}` must be true or false.")
+        elif isinstance(default, float):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ConfigError(f"`{key}` must be a number.")
+            value = float(value)
         elif isinstance(default, int):
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ConfigError(f"`{key}` must be a whole number.")

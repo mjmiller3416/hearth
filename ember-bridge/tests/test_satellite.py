@@ -34,6 +34,7 @@ from ember_bridge.prompt import turn_note
 from ember_bridge.satellite import EsphomeLink, Event, LinkError, SatelliteManager
 from ember_bridge.stt import SttError
 from ember_bridge.tools import ToolRegistry
+from ember_bridge.voices import VoiceMatch
 from ember_bridge.tts import VoiceClient
 from ember_bridge.turn import SORRY_HEARING, SORRY_THINKING, Parts
 from conftest import BREAK, DONE, BridgeThread, FakeBrain, FakeStt, reply, text
@@ -74,7 +75,7 @@ def with_puck(config: Config, **changes: Any) -> Config:
 
 
 @asynccontextmanager
-async def serving(config: Config, puck: FakePuck, brain: Any, stt: Any) -> AsyncIterator[SimpleNamespace]:
+async def serving(config: Config, puck: FakePuck, brain: Any, stt: Any, voices: Any = None) -> AsyncIterator[SimpleNamespace]:
     """The pucks' side of the bridge, running, with the fake puck connected."""
     log = EmberLogger("ember-test", "error")
     hub = HubClient(config.hub_url, config.bridge_token, log)
@@ -82,7 +83,7 @@ async def serving(config: Config, puck: FakePuck, brain: Any, stt: Any) -> Async
     govee = GoveeClient("", log)
     registry = ToolRegistry(hub, govee, log)
     await registry.refresh()
-    parts = Parts(config, hub, stt, brain, voice, registry, log)
+    parts = Parts(config, hub, stt, brain, voice, registry, log, voices)
     manager = SatelliteManager(parts, link_factory=puck.link)
     task = asyncio.create_task(manager.run())
     try:
@@ -446,10 +447,10 @@ def test_a_follow_up_nobody_answers_closes_sooner_than_a_wake_word_does(hub: Fak
     assert len(brain.asked) == 1
 
 
-async def ask_once(config: Config, brain: FakeBrain) -> list[str]:
+async def ask_once(config: Config, brain: FakeBrain, voices: Any = None) -> list[str]:
     """One whole question on a fake puck. Returns the events the puck was sent."""
     puck = FakePuck()
-    async with serving(config, puck, brain, ScriptedStt("what time is it")) as rig:
+    async with serving(config, puck, brain, ScriptedStt("what time is it"), voices) as rig:
         await puck.wake()
         await puck.say(A_QUESTION)
         await puck.wait_for(Event.RUN_END)
@@ -481,6 +482,29 @@ def test_one_persons_puck_says_who_is_speaking_and_that_a_kid_is_a_kid(hub: Fake
     turn = brain.turns[0]
     assert turn["speaker"] == {"key": "lincoln", "name": "Lincoln", "role": "kid"}
     assert "Speaking: Lincoln, a kid (key: lincoln)." in turn_note(turn)
+
+
+class KnowsLincoln:
+    """A voice book that hears Lincoln in every recording, and keeps what it was handed."""
+
+    def __init__(self) -> None:
+        self.heard: list[bytes] = []
+
+    async def identify(self, data: bytes) -> VoiceMatch:
+        self.heard.append(data)
+        return VoiceMatch(key="lincoln", score=0.81, margin=0.4)
+
+
+def test_a_known_voice_on_a_shared_puck_says_who_is_speaking(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+    book = KnowsLincoln()
+    assert asyncio.run(ask_once(with_puck(config), brain, book)) == WHOLE_RUN
+
+    # The recording the speech model got (a WAV) was matched, and Lincoln is the speaker.
+    assert len(book.heard) == 1 and book.heard[0][:4] == b"RIFF"
+    turn = brain.turns[0]
+    assert turn["speaker"] == {"key": "lincoln", "name": "Lincoln", "role": "kid", "by_voice": True}
+    assert "Speaking: Lincoln, a kid (key: lincoln), recognised by voice." in turn_note(turn)
 
 
 def test_a_hub_that_cannot_say_who_lives_here_does_not_hold_up_the_answer(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
@@ -651,7 +675,7 @@ def test_with_no_satellites_the_bridge_is_what_it_was(hub: FakeHub, voice: FakeV
         events = hub.wait_done(turn, 5)
         bridge = running.bridge
         assert bridge is not None and bridge.satellites is None
-        assert sorted(task.get_name() for task in bridge._helpers) == ["ember-stt-load", "ember-sweep", "ember-tools", "ember-watchdog"]
+        assert sorted(task.get_name() for task in bridge._helpers) == ["ember-stt-load", "ember-sweep", "ember-tools", "ember-voices", "ember-watchdog"]
     assert events[-1] == {"type": "done", "spoken": True, "expects_reply": False}
 
 

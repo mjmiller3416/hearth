@@ -79,6 +79,11 @@ in the last 90 seconds).
 - `conversation` groups a turn with the ones just before it on that screen, so
   a follow-up ("make it 20 minutes") has its context. A new id means start
   fresh.
+- `voice` is present only on a voice sample from Settings (see Voices):
+  `{ "member": "<key>", "purpose": "sentence" | "wake" | "forget" }`. The
+  bridge learns the recording (or forgets the person) instead of answering, and
+  ends the turn with `done` (`spoken: false`) or an `error` sentence. `speaker`
+  and `conversation` are null on these, and `forget` has no audio.
 
 A turn is handed out once. If the bridge dies mid-turn the hub ends it with an
 error after 90 seconds without an event.
@@ -95,6 +100,7 @@ Events (anything else is dropped):
 | --- | --- |
 | `{ "type": "heard", "text": "what's for dinner" }` | The transcript (wake word removed). Sent once, as soon as it is known. |
 | `{ "type": "ignored" }` | `wake` turn that didn't address Ember. Ends the turn silently. |
+| `{ "type": "speaker", "key": "lincoln", "name": "Lincoln" }` | Optional, before `heard`. The voice matched this household member's fingerprint. The hub passes it on only for a member it knows, under its own name for them. |
 | `{ "type": "thinking", "label": "Checking the calendar" }` | Optional. A few plain words about a tool being used. |
 | `{ "type": "say", "text": "Tacos. " }` | A piece of the reply, in order; the screen joins them. |
 | `{ "type": "audio", "rate": 24000, "b64": "<s16le mono PCM>" }` | Speech, in order. Keep each under 64 KB of PCM. Odd byte counts are fine. |
@@ -114,6 +120,14 @@ the same block a turn carries. For a turn the hub never saw, which is one that
 began at a Voice PE puck (`docs/ember-satellite.md`): the bridge hears,
 answers and speaks those by itself, and reads this so Claude still knows the
 family's clock and who lives here.
+
+### `POST /api/ember/bridge/voices`
+
+Body: `{ "available": true, "ready_at": 6, "members": { "<key>": { "sentences": 7,
+"wake": 18, "ready": true, "updated": "<ISO time>" } } }`. Answers `204`. Who
+has taught Penelope their voice, as counts; the hub keeps only those fields,
+only for household members, in memory. The bridge posts it on start, after
+each change and every two minutes, so a restarted hub learns it again.
 
 ### `POST /api/ember/bridge/tools`
 
@@ -141,10 +155,34 @@ next timers read (below), about 20 seconds at most.
   `calendar`, `chores`, `meals`, `shopping`, `timers`, `music`) from the
   hub. Ends after `done`, `error` or `ignored`.
 - `DELETE /api/ember/turns/{id}` → stop (`204`).
+- Voices: see below.
 - Timers: `GET/POST /api/ember/timers`, `DELETE /api/ember/timers/{id}`. The
   `GET` also answers `changed`: `{ "<area>": <ms> }`, when Ember last changed
   each area from a turn no screen was part of. A screen that sees a stamp move
   raises the same `hearth:changed` a `changed` event does.
+
+## Voices (who is speaking)
+
+Settings → Penelope → Voices. Each person reads about ten sentences, then says
+her name 15 to 20 times, one recording each. The recordings and the
+fingerprints stay on the home server (`ember-bridge/README.md`, "Who is
+speaking"); Hearth holds a recording only until the bridge takes it, and keeps
+nothing but the counts. A recognised speaker is attribution, never
+authentication: nothing a parent must approve depends on it. None of this is
+an MCP tool: voice data never goes to ChatGPT.
+
+- `GET /api/ember/voices` → `{ "configured", "online", "available", "known",
+  "readyAt", "members": [ { "key", "name", "role", "sentences", "wake",
+  "ready", "updated" } ] }`. `known` is false until the bridge has reported
+  since Hearth started.
+- `POST /api/ember/voices/samples?member=<key>&purpose=sentence|wake` with
+  `audio/wav` (at most 30 s) → `201 { "id" }`. Read
+  `/api/ember/turns/{id}/stream` for `done` or `error`. Unknown member or
+  purpose `400`, not a WAV `415`, too long `413`.
+- `DELETE /api/ember/voices/{member}` → `201 { "id" }`, same stream. The home
+  server deletes the person's recordings and fingerprint.
+- While a sample records, the screen's name-listener is paused
+  (`recordVoiceSample` in `src/lib/ember/client.ts`).
 
 ## Tools Claude gets
 

@@ -16,6 +16,8 @@ export type EmberEvent =
   | { type: "say"; text: string }
   /** Speech: signed 16-bit little-endian mono PCM at `rate`, base64. */
   | { type: "audio"; rate: number; b64: string }
+  /** Who the home server recognised by voice (a household member's key and name). */
+  | { type: "speaker"; key: string; name: string }
   /** Something Ember did changed these areas: screens showing them refetch. */
   | { type: "changed"; areas: string[] }
   /** The end. `spoken` false = no audio came (the screen uses its own voice). */
@@ -29,6 +31,32 @@ export interface EmberStatus {
   /** True while the bridge on the home server has checked in recently. */
   online: boolean;
   wake_word: string;
+}
+
+/** One household member's voice, as Settings shows it. */
+export interface MemberVoice {
+  key: string;
+  name: string;
+  role: "adult" | "kid";
+  /** Sentences learned (the fingerprint), and clips of the name kept for the wake word. */
+  sentences: number;
+  wake: number;
+  /** True once there are enough sentences for the voice to be recognised. */
+  ready: boolean;
+  updated: string | null;
+}
+
+/** GET /api/ember/voices: who has taught the assistant their voice. */
+export interface VoicesStatus {
+  configured: boolean;
+  online: boolean;
+  /** False until the home server has the voice model, or when it hasn't reported since a restart. */
+  available: boolean;
+  /** True once the home server has reported since Hearth started. */
+  known: boolean;
+  /** Sentences needed before a voice is recognised. */
+  readyAt: number;
+  members: MemberVoice[];
 }
 
 /** A kitchen timer or an alarm: something that rings at `endsAt`. */

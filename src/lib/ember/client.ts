@@ -28,6 +28,8 @@ export interface EmberState {
   open: boolean;
   /** What Ember heard. */
   heard: string;
+  /** Who the home server recognised by voice for this turn, or null. */
+  speakerName: string | null;
   /** The answer so far. */
   reply: string;
   /** A few words about what it is doing ("Checking the calendar"). */
@@ -58,6 +60,7 @@ let state: EmberState = {
   phase: "idle",
   open: false,
   heard: "",
+  speakerName: null,
   reply: "",
   label: null,
   error: null,
@@ -103,6 +106,8 @@ let conversation: { id: string; at: number } | null = null;
 let lingerTimer: ReturnType<typeof setTimeout> | undefined;
 let wakeWanted = false;
 let wakeLoop: AbortController | null = null;
+/** True while Settings is recording a voice sample: the name-listener stays paused. */
+let sampling = false;
 
 /** Loudness goes straight to a CSS variable: it changes too often for React. */
 function level(value: number): void {
@@ -179,7 +184,8 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean }): Pr
   turn = { abort, id: null };
   const { signal } = abort;
   clearTimeout(lingerTimer);
-  if (!input.quiet) set({ phase: "thinking", open: true, error: null, label: null, reply: "" });
+  if (!input.quiet) set({ phase: "thinking", open: true, error: null, label: null, reply: "", speakerName: null });
+  else if (state.speakerName) set({ speakerName: null });
 
   let ended: Extract<EmberEvent, { type: "done" | "error" | "ignored" }> | null = null;
   let gotAudio = false;
@@ -211,6 +217,9 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean }): Pr
           // the screen is in its off hours, that wakes it.
           if (input.quiet) wakeScreen();
           set({ heard: event.text, open: true, phase: "thinking", error: null, reply: input.quiet ? "" : state.reply });
+          break;
+        case "speaker":
+          set({ speakerName: event.name });
           break;
         case "thinking":
           set({ label: event.label });
@@ -276,7 +285,7 @@ async function listenAndAsk(): Promise<void> {
   const abort = new AbortController();
   turn = { abort, id: null };
   clearTimeout(lingerTimer);
-  set({ phase: "listening", open: true, error: null, heard: "", label: null });
+  set({ phase: "listening", open: true, error: null, heard: "", label: null, speakerName: null });
   const result = await mic.listen({ ...QUESTION, onLevel: level, signal: abort.signal });
   if (turn?.abort !== abort) return;
   turn = null;
@@ -299,7 +308,7 @@ async function listenAndAsk(): Promise<void> {
  * ignored and nothing shows.
  */
 function resumeWake(): void {
-  if (!wakeWanted || wakeLoop || turn || !mic?.isOpen || !state.status?.online) return;
+  if (!wakeWanted || wakeLoop || turn || sampling || !mic?.isOpen || !state.status?.online) return;
   const loop = new AbortController();
   wakeLoop = loop;
   void (async () => {
@@ -400,6 +409,95 @@ export async function say(text: string): Promise<void> {
   await player.unlock();
   set({ heard: words });
   await runTurn({ text: words, quiet: false });
+}
+
+// ── Teaching a voice (Settings) ─────────────────────────────────────────────
+
+export type SampleOutcome =
+  /** The home server learned it. */
+  | { kind: "learned" }
+  /** Nobody spoke before the wait ran out, or it was stopped: nothing was sent. */
+  | { kind: "nothing" }
+  /** A sentence to show ("Read it again, a little louder"). */
+  | { kind: "error"; message: string };
+
+/** How long one sample waits for speech, and the pause that ends it. */
+const SAMPLE = {
+  sentence: { noSpeechMs: 10_000, silenceMs: 900, maxMs: 15_000 },
+  wake: { noSpeechMs: 8000, silenceMs: 500, maxMs: 4000 },
+} as const;
+
+/** Wait for a turn's last event: done, or an error with its sentence. */
+async function outcomeOf(id: string, signal: AbortSignal): Promise<SampleOutcome> {
+  let end: SampleOutcome = { kind: "error", message: "The home server didn't answer. Try again." };
+  await readStream(id, signal, (event) => {
+    if (event.type === "done") end = { kind: "learned" };
+    else if (event.type === "error") end = { kind: "error", message: event.message };
+  });
+  return end;
+}
+
+/**
+ * Record one voice sample for `member` (a sentence read aloud, or the name said
+ * once), send it to the home server and wait for its answer. The name-listener
+ * is paused meanwhile, so the sample isn't also taken for a question. Call the
+ * first one from a tap (the browser may ask for the microphone).
+ */
+export async function recordVoiceSample(input: {
+  member: string;
+  purpose: "sentence" | "wake";
+  signal: AbortSignal;
+  onLevel?: (value: number) => void;
+}): Promise<SampleOutcome> {
+  if (!mic) return { kind: "error", message: "This browser can't record." };
+  if (turn) stop();
+  sampling = true;
+  pauseWake();
+  try {
+    try {
+      await mic.open();
+    } catch (err) {
+      noteMic(err);
+      return { kind: "error", message: err instanceof MicError ? err.message : "I couldn't open the microphone." };
+    }
+    const result = await mic.listen({ ...SAMPLE[input.purpose], onLevel: input.onLevel, signal: input.signal });
+    input.onLevel?.(0);
+    if (result.kind !== "speech" || input.signal.aborted) return { kind: "nothing" };
+    const query = new URLSearchParams({ member: input.member, purpose: input.purpose });
+    const res = await fetch(`/api/ember/voices/samples?${query}`, {
+      method: "POST",
+      headers: { "content-type": "audio/wav" },
+      body: result.wav,
+      signal: input.signal,
+    });
+    const body = (await res.json().catch(() => null)) as { id?: string; error?: string } | null;
+    if (!res.ok || !body?.id) return { kind: "error", message: body?.error ?? "That didn't reach the home server." };
+    return await outcomeOf(body.id, input.signal);
+  } catch (err) {
+    if (input.signal.aborted) return { kind: "nothing" };
+    console.error("[ember] voice sample failed:", err);
+    return { kind: "error", message: "I lost the connection. Try that again." };
+  } finally {
+    sampling = false;
+    if (!wakeWanted) mic.close();
+    resumeWake();
+  }
+}
+
+/** Forget a person's voice on the home server. Resolves with what happened. */
+export async function forgetVoice(member: string): Promise<SampleOutcome> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 30_000);
+  try {
+    const res = await fetch(`/api/ember/voices/${encodeURIComponent(member)}`, { method: "DELETE", signal: abort.signal });
+    const body = (await res.json().catch(() => null)) as { id?: string; error?: string } | null;
+    if (!res.ok || !body?.id) return { kind: "error", message: body?.error ?? "That didn't reach the home server." };
+    return await outcomeOf(body.id, abort.signal);
+  } catch {
+    return { kind: "error", message: "The home server didn't answer. Try again." };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Stop: the microphone, the thinking, the talking. */

@@ -31,6 +31,19 @@ export interface TurnSpeaker {
   role: "adult" | "kid";
 }
 
+/** A voice sample from Settings (docs/ember.md): the bridge learns it instead of answering. */
+export interface TurnVoice {
+  member: string;
+  purpose: "sentence" | "wake" | "forget";
+}
+
+/** Who has taught the assistant their voice, as the bridge last said (counts only). */
+export interface VoicesSummary {
+  available: boolean;
+  readyAt: number;
+  members: Record<string, { sentences: number; wake: number; ready: boolean; updated: string | null }>;
+}
+
 export interface Turn {
   id: string;
   conversation: string;
@@ -41,6 +54,8 @@ export interface Turn {
   wake: boolean;
   device: string;
   speaker: TurnSpeaker | null;
+  /** Set only on a voice sample. */
+  voice: TurnVoice | null;
   createdAt: number;
   state: "queued" | "claimed" | "ended";
   cancelled: boolean;
@@ -59,11 +74,24 @@ interface HubState {
   waiters: Set<(turn: Turn | null) => void>;
   bridgeSeenAt: number;
   recent: number[];
+  /** The bridge's last word on who has taught it their voice, or null since this process started. */
+  voices: VoicesSummary | null;
 }
 
 const g = globalThis as typeof globalThis & { __hearthEmber?: HubState };
-g.__hearthEmber ??= { turns: new Map(), queue: [], waiters: new Set(), bridgeSeenAt: 0, recent: [] };
+g.__hearthEmber ??= { turns: new Map(), queue: [], waiters: new Set(), bridgeSeenAt: 0, recent: [], voices: null };
 const hub = g.__hearthEmber;
+hub.voices ??= null;
+
+/** The bridge says who has taught it their voice (it posts on start, on change, and every few minutes). */
+export function setVoices(summary: VoicesSummary): void {
+  hub.voices = summary;
+}
+
+/** Who has taught the assistant their voice, or null when the bridge hasn't said since a restart. */
+export function getVoices(): VoicesSummary | null {
+  return hub.voices;
+}
 
 const newId = (prefix: string) => `${prefix}_${randomBytes(12).toString("hex")}`;
 const isEnd = (e: EmberEvent) => e.type === "done" || e.type === "error" || e.type === "ignored";
@@ -120,6 +148,7 @@ export function createTurn(input: {
   device: string;
   speaker: TurnSpeaker | null;
   conversation: string | null;
+  voice?: TurnVoice | null;
 }): CreateResult {
   sweep();
   const now = Date.now();
@@ -141,6 +170,7 @@ export function createTurn(input: {
     wake: input.wake,
     device: input.device,
     speaker: input.speaker,
+    voice: input.voice ?? null,
     createdAt: now,
     state: "queued",
     cancelled: false,

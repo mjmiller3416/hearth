@@ -13,6 +13,7 @@ import os
 import random
 import signal
 import socket
+from pathlib import Path
 from typing import Any
 
 from .brain import Brain
@@ -25,6 +26,7 @@ from .stt import Transcriber
 from .tools import ToolRegistry
 from .tts import VoiceClient
 from .turn import Hearing, Parts, TurnRunner
+from .voices import VoiceBook
 
 #: Turns worked on at once (the wall and a phone talking at the same moment).
 MAX_TURNS_AT_ONCE = 3
@@ -33,6 +35,9 @@ TOOLS_REFRESH_SECONDS = 300.0
 TOOLS_RETRY_SECONDS = 20.0
 #: Idle conversations are looked for this often.
 SWEEP_SECONDS = 30.0
+#: Who has taught Penelope their voice is told to the hub this often (and after every change),
+#: so a Hearth that restarted (a deploy) learns it again within two minutes.
+VOICES_POST_SECONDS = 120.0
 #: Waits between tries while the hub can't be reached: doubling from the first to the last.
 BACKOFF_FIRST_SECONDS = 1.0
 BACKOFF_LAST_SECONDS = 30.0
@@ -88,6 +93,7 @@ class Bridge:
         brain: Any = None,
         poll_wait: int = DEFAULT_WAIT_SECONDS,
         satellite_links: Any = None,
+        voices: VoiceBook | None = None,
     ) -> None:
         self.config = config
         self.log = log
@@ -99,6 +105,10 @@ class Bridge:
         self.registry = ToolRegistry(self.hub, self.govee, log)
         self.mcp = McpServer(self.registry.call, log)
         self.brain = brain or Brain(config, self.mcp, self.registry, log)
+        self.voices = voices or VoiceBook(
+            Path(config.voices_dir), Path(config.speaker_model), log,
+            threshold=config.speaker_threshold, margin=config.speaker_margin,
+        )  # fmt: skip
         self.backoff = Backoff()
         self._slots = asyncio.Semaphore(MAX_TURNS_AT_ONCE)
         self._turns: set[asyncio.Task[None]] = set()
@@ -134,10 +144,11 @@ class Bridge:
             asyncio.create_task(self._sweep(), name="ember-sweep"),
             asyncio.create_task(self._watchdog(), name="ember-watchdog"),
             asyncio.create_task(self._load_stt(), name="ember-stt-load"),
+            asyncio.create_task(self._keep_voices_posted(), name="ember-voices"),
         ]
         self.log.info(
             "bridge.start", hub=self.config.hub_url, model=self.config.model, voice=self.config.voice,
-            stt=self.config.stt_model, lights=self.govee.configured,
+            stt=self.config.stt_model, lights=self.govee.configured, voices=self.voices.available,
         )  # fmt: skip
         self._start_satellites()
         self.ready = True
@@ -179,7 +190,7 @@ class Bridge:
         try:
             from .satellite import SatelliteManager
 
-            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log)
+            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices)
             self.satellites = SatelliteManager(parts, link_factory=self._satellite_links)
         except Exception as exc:
             self.log.error("satellites.unavailable", why=type(exc).__name__, detail=str(exc)[:200])
@@ -201,6 +212,12 @@ class Bridge:
         while True:
             await asyncio.sleep(TOOLS_REFRESH_SECONDS if self.registry.loaded else TOOLS_RETRY_SECONDS)
             await self.registry.refresh()
+
+    async def _keep_voices_posted(self) -> None:
+        """Tell the hub who has taught Penelope their voice: now, then every few minutes."""
+        while True:
+            await self.hub.post_voices(self.voices.summary())
+            await asyncio.sleep(VOICES_POST_SECONDS)
 
     async def _sweep(self) -> None:
         """Drop conversations nobody has used for ten minutes."""
@@ -277,7 +294,7 @@ class Bridge:
     async def _run_turn(self, turn: dict[str, Any]) -> None:
         """Run one turn and give its slot back."""
         try:
-            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log)
+            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices)
             await TurnRunner(parts, turn).run()
         finally:
             self._slots.release()

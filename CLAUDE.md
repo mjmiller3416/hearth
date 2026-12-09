@@ -198,6 +198,15 @@ Run from PowerShell, or from WSL as
   `error`, `ignored`) → screen reads them as SSE from
   `/api/ember/turns/{id}/stream`. The stream needs
   `cache-control: no-cache, no-transform`, or a proxy buffers it.
+- **Who is speaking** (2026-12-09): Settings → Penelope → Voices records each
+  person (sentences, then her name); the bridge keeps the clips and a voice
+  fingerprint per person (`ember_bridge/voices.py`, sherpa-onnx + WeSpeaker,
+  model fetched by `python -m ember_bridge voice-model`) and names the speaker
+  of every spoken turn (`speaker` event; it outranks the lens and a puck's
+  owner). Hearth keeps only counts, in memory (`/api/ember/bridge/voices`).
+  The name clips are for the next puck wake-word training. Kids get a
+  different Penelope from `prompt.py` (playful, simple words). Attribution,
+  never auth. The voice routes are `UNCOVERED_ROUTES`: never a connector tool.
 - Ember's tools are the connector's `TOOLS` minus allowance and the reminder
   tools (`emberTools()`), run through `POST /api/ember/bridge/tools`, so the
   same allowlists hold. A tool that writes tells the screen which areas changed
