@@ -20,6 +20,7 @@ import asyncio
 import hmac
 import json
 import secrets
+import sys
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -74,6 +75,22 @@ class McpSession:
 ToolCaller = Callable[[McpSession, str, dict[str, Any]], Awaitable[ToolResult]]
 
 
+class _QuietServer(ThreadingHTTPServer):
+    """The local tool server, without a traceback each time Claude hangs up.
+
+    A Claude process is stopped when it is no longer needed, and the connection it held open
+    is reset. The standard server prints a whole traceback for that, which reads like a fault
+    in the journal and buries real ones. Any other error is still reported as before.
+    """
+
+    daemon_threads = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 class McpServer:
     """Serves tools to the bridge's Claude processes over local HTTP."""
 
@@ -97,8 +114,7 @@ class McpServer:
         class Handler(_Handler):
             mcp = server
 
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._httpd.daemon_threads = True
+        self._httpd = _QuietServer(("127.0.0.1", 0), Handler)
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="ember-mcp", daemon=True)
         self._thread.start()

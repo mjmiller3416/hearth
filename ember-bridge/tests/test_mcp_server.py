@@ -135,6 +135,21 @@ def test_the_config_names_only_this_server(served: Served) -> None:
     assert entry == {"type": "http", "url": session.url, "headers": {"Authorization": f"Bearer {session.secret}"}}
 
 
+def test_claude_hanging_up_mid_connection_prints_no_traceback(served: Served, capsys: pytest.CaptureFixture[str]) -> None:
+    # A Claude process that is stopped resets the connection it held open.
+    import socket
+    import struct
+    import time
+
+    sock = socket.create_connection(("127.0.0.1", served.server.port))
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close with a reset
+    sock.sendall(b"POST /mc")  # half a request line: the server is left waiting for the rest
+    time.sleep(0.1)
+    sock.close()
+    time.sleep(0.4)
+    assert capsys.readouterr().err == "", "a hang-up is normal and must not look like a fault in the journal"
+
+
 def test_get_is_refused(served: Served) -> None:
     session = served.server.open_session(TOOLS)
     request = urllib.request.Request(session.url, headers={"Authorization": f"Bearer {session.secret}"}, method="GET")
