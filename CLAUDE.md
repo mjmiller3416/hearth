@@ -164,8 +164,10 @@ Run from PowerShell, or from WSL as
   of the wake lock so the display's own sleep can take over. Fully Kiosk's
   `fully.turnScreenOff()` is deliberately NOT called (it was until
   2026-12-08): a panel that is off can't feel the touch that wakes it. Waking
-  still calls `fully.turnScreenOn()`. So on the wall "off" is a black page on
-  a lit panel unless Fully's own sleep settings do more.
+  still calls `fully.turnScreenOn()`, but that is a no-op today: Fully's
+  JavaScript interface (`websiteIntegration`) is off, so `window.fully` is
+  undefined on the wall. So on the wall "off" is a black page on a lit panel
+  unless Fully's own sleep settings do more.
 - A touch wakes it for two minutes. Things that happen without a touch call
   `wakeScreen()` (a timer ringing, Ember answering to its name).
 - It never goes dark under a hand. On 2026-12-08 Mitchell switched the schedule
@@ -338,8 +340,11 @@ Run from PowerShell, or from WSL as
   documents Chrome on Android as supported and says nothing about WebView.
   The wall IS a WebView: Fully Kiosk Browser (`de.ozerov.fully`, Android 16;
   seen in the `[screen]` log line, 2026-12-08), so it is the unproven case.
-  Fully Kiosk: Advanced Web Settings → "Enable DRM protected content
-  (experimental)"; its "Autoplay Audio" only covers static `<audio>` tags.
+  Fully's DRM setting (`protectedContent`) is on since 2026-12-09 and the
+  wall's page then got Widevine (`requestMediaKeySystemAccess`); no song has
+  played there yet. Fully's "Autoplay Audio" only covers static `<audio>` tags.
+  A WONDERBOOM 4 Bluetooth speaker is paired to the tablet (2026-12-09), so
+  the tablet's sound comes out of it while it's on.
 - `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,
   search; records every request). `SPOTIFY_ACCOUNTS_URL` / `SPOTIFY_API_URL`
   point Hearth at it and are ignored in production. Run it alone for the
@@ -462,6 +467,33 @@ them is a decision Mitchell has not made (spec D13).
   `set_allowance_balance`) skip the PIN: the connector is already parent-only.
 - Every balance has `source: "manual"`. If a synced source ever exists, add a
   value there and a different label; never present a typed amount as synced.
+
+## The wall tablet (Fully Kiosk)
+
+- Meswao "B3", Android 16, 1920×1080 landscape, LAN 192.168.1.122. Fully Kiosk
+  Browser 1.61.4 (Plus) is its DEVICE OWNER and home app, with Android lock
+  task on: the tablet refuses to open any other app (Settings included) while
+  the kiosk is locked. `disableKioskExitGesture` is on, so no gesture opens
+  the PIN dialog, and safe-mode boot is blocked (`mdmDisableSafeModeBoot`).
+- The way in is Fully's REST API: `http://192.168.1.122:2323/<cmd>?type=json&password=…`
+  (password in `~/.config/hearth-wall/config.json` on headless-server, mode
+  600; never in the repo). Useful commands: `getDeviceInfo`, `listSettings`
+  (all 405 setting keys and values), `setBooleanSetting?key=&value=`,
+  `loadStartUrl` (reload Hearth, so the wall picks up a new build),
+  `unlockKiosk`/`lockKiosk`, `toForeground`, `getScreenshot`,
+  `textToSpeech?text=`. To use an Android screen (Bluetooth, Wi-Fi):
+  `unlockKiosk`, open it with adb, then `toForeground` and `lockKiosk`.
+- adb: USB debugging is on and trusts headless-server's key. Plugged into the
+  server, Windows adb sees it; `adb tcpip 5555` then lets WSL's adb `connect
+  192.168.1.122:5555` (lost when the tablet restarts). `adb exec-out screencap -p`
+  and `uiautomator dump` + `input tap` drive Android screens.
+- Set on 2026-12-09: `microphoneAccess`, `protectedContent` (DRM),
+  `webviewDebugging` on. Fully already had Android's microphone permission;
+  the page's `getUserMedia` now opens. With WebView debugging on, the page's
+  DevTools are reachable over adb (`adb forward tcp:9333
+  localabstract:webview_devtools_remote_<pid>`, then `/json`).
+- Still off: `websiteIntegration` (Fully's JavaScript interface, which
+  `ScreenKeepers` calls) and `autoplayAudio`.
 
 ## Git and deploy
 
