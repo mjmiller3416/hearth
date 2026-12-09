@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AudioLines, Music2, Pause, Play, SkipBack, SkipForward, Speaker as SpeakerIcon, Volume1, Volume2 } from "lucide-react";
 import { useEmber } from "@/components/ember/Ember";
 import { Button, IconButton } from "@/components/ui/Button";
@@ -9,6 +10,7 @@ import { useUpstream } from "@/hooks/useUpstream";
 import { EMBER_CHANGED_EVENT } from "@/lib/ember/types";
 import { useDeviceClass, useMounted, usePref } from "@/lib/prefs";
 import {
+  activateScreenSpeaker,
   duckScreenSpeaker,
   getScreenSpeaker,
   SCREEN_SPEAKER_OFF,
@@ -127,6 +129,7 @@ function ScreenSpeakerMount({ connected }: { connected: boolean }) {
   const on = usePref("musicSpeaker") === "on";
   const name = useScreenSpeakerName();
   const busy = useEmber().phase !== "idle";
+  const speaker = useScreenSpeaker();
 
   useEffect(() => {
     if (!mounted || !on || !connected) return;
@@ -138,7 +141,20 @@ function ScreenSpeakerMount({ connected }: { connected: boolean }) {
     void duckScreenSpeaker(busy);
   }, [busy]);
 
-  return null;
+  if (!mounted || speaker.status !== "needs-tap") return null;
+  // Music was sent here and the browser is holding the sound back until the
+  // page is touched. Any touch anywhere does it; this says so, on every page.
+  return createPortal(
+    <button
+      type="button"
+      onClick={activateScreenSpeaker}
+      className="paper fixed left-1/2 top-5 z-[70] flex -translate-x-1/2 items-center gap-3 rounded-full px-6 py-3.5 text-body font-semibold text-fg shadow-xl active:scale-95"
+    >
+      <Music2 className="size-5 shrink-0 text-accent" strokeWidth={2.4} aria-hidden />
+      Touch the screen so the music can play
+    </button>,
+    document.body,
+  );
 }
 
 // ── The bar's button and its sheet ──

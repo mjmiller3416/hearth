@@ -10,9 +10,10 @@
 // What it needs from the browser: protected playback (EME, as Netflix does) and
 // permission to make sound. Browsers hold sound back until the page has been
 // touched once after loading, so the first touch anywhere "activates" the
-// player; a kiosk browser can be set to allow sound without it. Whether a given
-// wall's WebView has protected playback is only known by trying: a failure
-// shows here as `unsupported`, in words, and nothing else is affected.
+// player (and resumes music the browser had held back). Whether a given wall's
+// browser has protected playback is asked first (`hasProtectedPlayback`), so a
+// screen without it says exactly that instead of a vague failure. Nothing else
+// on the screen is affected either way.
 
 const SDK_URL = "https://sdk.scdn.co/spotify-player.js";
 const SDK_TIMEOUT_MS = 15_000;
@@ -20,6 +21,11 @@ const SDK_TIMEOUT_MS = 15_000;
 const START_VOLUME = 0.8;
 /** While Ember listens or speaks, the music drops to this share of its volume. */
 const DUCK_TO = 0.2;
+/** How long a screen may say "Starting" before it says something more useful. */
+const READY_TIMEOUT_MS = 15_000;
+/** What a screen says when its browser has no protected playback at all. */
+const NO_PROTECTED_PLAYBACK =
+  "This browser won't play protected music, which Spotify needs. In a kiosk browser, turn on its setting for DRM protected content and reload. Otherwise install the Spotify app on this tablet and choose it as the usual speaker.";
 
 export type ScreenSpeakerStatus =
   | "off"
@@ -39,6 +45,8 @@ export interface ScreenSpeakerState {
   name: string | null;
   /** A sentence about what went wrong, when something did. */
   detail: string | null;
+  /** Spotify's id for this screen while it is registered (it changes with every page load). */
+  deviceId: string | null;
 }
 
 interface SdkEvent {
@@ -50,6 +58,7 @@ interface SdkPlayer {
   disconnect(): void;
   addListener(event: string, listener: (event: SdkEvent) => void): boolean;
   activateElement(): Promise<void>;
+  resume(): Promise<void>;
   getVolume(): Promise<number>;
   setVolume(volume: number): Promise<void>;
 }
@@ -58,7 +67,7 @@ interface SdkGlobal {
 }
 type SdkWindow = Window & { Spotify?: SdkGlobal; onSpotifyWebPlaybackSDKReady?: () => void };
 
-export const SCREEN_SPEAKER_OFF: ScreenSpeakerState = { status: "off", name: null, detail: null };
+export const SCREEN_SPEAKER_OFF: ScreenSpeakerState = { status: "off", name: null, detail: null, deviceId: null };
 
 let state: ScreenSpeakerState = SCREEN_SPEAKER_OFF;
 const listeners = new Set<() => void>();
@@ -110,6 +119,29 @@ function loadSdk(): Promise<void> {
   return sdk;
 }
 
+/**
+ * Whether this browser can play protected audio at all (EME with a key system
+ * Spotify uses: Widevine on Android and Chrome, PlayReady on Edge). A kiosk
+ * browser often ships with it switched off. A "no" doesn't stop the attempt
+ * (the check can't speak for every browser); it decides what a failure says.
+ */
+async function hasProtectedPlayback(): Promise<boolean> {
+  const ask = navigator.requestMediaKeySystemAccess?.bind(navigator);
+  if (!ask) return false;
+  const wanted: MediaKeySystemConfiguration[] = [
+    { initDataTypes: ["cenc"], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] },
+  ];
+  for (const system of ["com.widevine.alpha", "com.microsoft.playready", "com.apple.fps"]) {
+    try {
+      await ask(system, wanted);
+      return true;
+    } catch {
+      // not this one
+    }
+  }
+  return false;
+}
+
 /** Hearth's hour-long Spotify token for this paired screen ("" when it can't be had). */
 async function fetchToken(): Promise<string> {
   try {
@@ -122,13 +154,17 @@ async function fetchToken(): Promise<string> {
   }
 }
 
-/** A touch anywhere lets the browser make sound for the player. */
+/** A touch anywhere lets the browser make sound for the player, and starts music it had held back. */
 function onTouch(): void {
   const p = player;
   if (!p) return;
+  const heldBack = state.status === "needs-tap";
   void p.activateElement().then(
     () => {
-      if (player === p && state.status === "needs-tap") set({ ...state, status: "ready", detail: null });
+      if (player !== p) return;
+      if (state.status === "needs-tap") set({ ...state, status: "ready", detail: null });
+      // Spotify thinks the song is playing; the browser had refused the sound.
+      if (heldBack) void p.resume().catch(() => {});
     },
     () => {},
   );
@@ -139,40 +175,42 @@ export async function startScreenSpeaker(name: string): Promise<void> {
   if (player && state.name === name) return;
   stopScreenSpeaker();
   const mine = ++generation;
-  set({ status: "starting", name, detail: null });
+  const mineStill = () => mine === generation;
+  set({ status: "starting", name, detail: null, deviceId: null });
+  // Asked before anything else, so a failure further on can give the real reason.
+  const protectedPlayback = await hasProtectedPlayback();
+  if (!mineStill()) return;
+  /** Say what went wrong. With no protected playback, that is the reason whatever Spotify's player reports. */
+  const failed = (status: "unsupported" | "refused", detail: string) => {
+    if (!mineStill()) return;
+    set(protectedPlayback ? { status, name, detail, deviceId: null } : { status: "unsupported", name, detail: NO_PROTECTED_PLAYBACK, deviceId: null });
+  };
   try {
     await loadSdk();
   } catch {
-    if (mine === generation) set({ status: "unsupported", name, detail: "Spotify's player couldn't be loaded in this browser." });
+    failed("unsupported", "Spotify's player couldn't be loaded in this browser.");
     return;
   }
   const Sdk = (window as SdkWindow).Spotify;
-  if (mine !== generation || !Sdk) return;
+  if (!mineStill() || !Sdk) return;
 
   const p = new Sdk.Player({
     name,
     getOAuthToken: (give) => void fetchToken().then(give),
     volume: START_VOLUME,
   });
-  const mineStill = () => mine === generation;
-  p.addListener("ready", () => {
-    if (mineStill()) set({ status: "ready", name, detail: null });
+  p.addListener("ready", (e) => {
+    if (mineStill()) set({ status: "ready", name, detail: null, deviceId: e.device_id ?? null });
   });
   p.addListener("not_ready", () => {
-    if (mineStill()) set({ status: "starting", name, detail: "Spotify lost this screen for a moment." });
+    if (mineStill()) set({ status: "starting", name, detail: "Spotify lost this screen for a moment.", deviceId: null });
   });
   p.addListener("autoplay_failed", () => {
-    if (mineStill()) set({ status: "needs-tap", name, detail: "Touch the screen once so it can play." });
+    if (mineStill()) set({ status: "needs-tap", name, detail: "Touch the screen once so the music can play.", deviceId: state.deviceId });
   });
-  p.addListener("initialization_error", (e) => {
-    if (mineStill()) set({ status: "unsupported", name, detail: e.message || "This browser can't play protected music." });
-  });
-  p.addListener("authentication_error", () => {
-    if (mineStill()) set({ status: "refused", name, detail: "Spotify didn't accept the sign-in. Connect Spotify again in Settings." });
-  });
-  p.addListener("account_error", () => {
-    if (mineStill()) set({ status: "refused", name, detail: "Spotify only plays here for a Premium account." });
-  });
+  p.addListener("initialization_error", (e) => failed("unsupported", e.message || "This browser can't play protected music."));
+  p.addListener("authentication_error", () => failed("refused", "Spotify didn't accept the sign-in. Connect Spotify again in Settings."));
+  p.addListener("account_error", () => failed("refused", "Spotify only plays here for a Premium account."));
   p.addListener("playback_error", (e) => {
     console.warn("[music] this screen couldn't play something:", e.message ?? "");
   });
@@ -181,9 +219,38 @@ export async function startScreenSpeaker(name: string): Promise<void> {
   window.addEventListener("pointerdown", onTouch);
   const connected = await p.connect().catch(() => false);
   if (!mineStill()) return;
-  if (!connected && state.status === "starting") {
-    set({ status: "unsupported", name, detail: "Spotify's player wouldn't start in this browser." });
+  if (!connected) {
+    if (state.status === "starting") failed("unsupported", "Spotify's player wouldn't start in this browser.");
+    return;
   }
+  // Spotify's player can go quiet instead of reporting a failure. Don't leave
+  // the screen saying "Starting" for ever.
+  setTimeout(() => {
+    if (!mineStill() || state.status !== "starting") return;
+    if (!protectedPlayback) failed("unsupported", NO_PROTECTED_PLAYBACK);
+    else set({ status: "starting", name, detail: "Still waiting for Spotify. Check this screen's connection.", deviceId: null });
+  }, READY_TIMEOUT_MS);
+}
+
+/**
+ * Spotify's id for this screen once it has registered, or null when it doesn't
+ * get there in `timeoutMs` (or can't). For "make this screen the usual speaker".
+ */
+export function whenScreenSpeakerReady(timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const finish = (id: string | null) => {
+      clearTimeout(timer);
+      listeners.delete(look);
+      resolve(id);
+    };
+    const look = () => {
+      if ((state.status === "ready" || state.status === "needs-tap") && state.deviceId) finish(state.deviceId);
+      else if (state.status === "unsupported" || state.status === "refused") finish(null);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    listeners.add(look);
+    look();
+  });
 }
 
 /** Take this screen off Spotify's list of speakers. */

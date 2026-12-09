@@ -154,6 +154,14 @@ export async function startFakeSpotify(port) {
       return json(res, 400, { error: "unsupported_grant_type" });
     }
 
+    // ── For a test driving the screens: a Hearth screen that registered as a speaker ──
+    // (Spotify's in-page player would do this itself; a browser test fakes the player.)
+    if (req.method === "POST" && url.pathname === "/__test/device") {
+      state.devices = state.devices.filter((d) => d.id !== body?.id);
+      state.devices.push({ id: body.id, name: body.name, type: "Computer", is_active: false, is_restricted: false, is_private_session: false, volume_percent: 80, supports_volume: true });
+      return empty(res);
+    }
+
     // ── Web API ──
     if (!url.pathname.startsWith("/v1/")) return apiError(res, 404, "Not found");
     const token = (req.headers.authorization ?? "").replace(/^Bearer /, "");

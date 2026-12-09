@@ -6,8 +6,8 @@ import { useMusic, useScreenSpeaker, useScreenSpeakerName } from "@/components/m
 import { Button, Toggle } from "@/components/ui/Button";
 import { useUpstream } from "@/hooks/useUpstream";
 import { WAKE_WORD } from "@/lib/ember/types";
-import { setPref, useMounted, usePref } from "@/lib/prefs";
-import { activateScreenSpeaker } from "@/lib/spotify/screenSpeaker";
+import { setPref, useDeviceClass, useMounted, usePref } from "@/lib/prefs";
+import { activateScreenSpeaker, whenScreenSpeakerReady } from "@/lib/spotify/screenSpeaker";
 import type { SpeakersPayload } from "@/lib/spotify/types";
 
 // Settings → Music: connect the household's Spotify account, choose the usual
@@ -175,7 +175,7 @@ function Connected({
         )}
       </div>
 
-      <ThisScreen />
+      <ThisScreen usualName={defaultName} refresh={() => Promise.all([refetch(), reloadSpeakers()])} />
 
       <div className="border-t border-line pt-5">
         {leaving ? (
@@ -198,19 +198,49 @@ function Connected({
   );
 }
 
-/** "Play music on this screen": per device, off until someone turns it on here. */
-function ThisScreen() {
+/**
+ * "Play music on this screen": per device, off until someone turns it on here.
+ * On the wall, turning it on also makes the wall the usual speaker (that is
+ * what the switch is for there); on a phone or laptop that stays a choice.
+ */
+function ThisScreen({ usualName, refresh }: { usualName: string | null; refresh: () => Promise<unknown> }) {
   const on = usePref("musicSpeaker") === "on";
   const name = useScreenSpeakerName();
+  const wall = useDeviceClass() === "wall";
   const speaker = useScreenSpeaker();
+  const registered = on && (speaker.status === "ready" || speaker.status === "needs-tap");
+  // The usual speaker is remembered by name too: this screen's id changes with every page load.
+  const isUsual = usualName === name;
+
+  /** Make this screen where music goes when nobody names a speaker. */
+  const makeUsual = useCallback(async () => {
+    const id = await whenScreenSpeakerReady(30_000);
+    if (!id) return;
+    // Spotify can take a moment to list a screen that has only just registered.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = await fetch("/api/music/speakers", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id }),
+      }).catch(() => null);
+      if (res?.ok) break;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    await refresh();
+  }, [refresh]);
+
   const words =
     !on || speaker.status === "off"
       ? "Off. Music plays on other speakers only."
       : speaker.status === "starting"
         ? (speaker.detail ?? "Starting…")
-        : speaker.status === "ready"
-          ? `On. This screen shows among the speakers as “${name}”. Choose it above to make it the usual one.`
-          : (speaker.detail ?? "This screen can’t play right now.");
+        : speaker.status === "needs-tap"
+          ? "On. Touch the screen once so the music can play."
+          : speaker.status === "ready"
+            ? isUsual
+              ? `On. Music plays on this screen (“${name}”) unless someone names another speaker.`
+              : `On. This screen shows among the speakers as “${name}”.`
+            : (speaker.detail ?? "This screen can’t play right now.");
   const bad = on && (speaker.status === "unsupported" || speaker.status === "refused");
   return (
     <div className="flex flex-col gap-2 border-t border-line pt-5">
@@ -221,12 +251,21 @@ function ThisScreen() {
           label="Play music on this screen"
           onChange={(next) => {
             setPref("musicSpeaker", next ? "on" : null);
+            if (!next) return;
             // This tap is the touch the browser wants before it lets a page make sound.
-            if (next) setTimeout(activateScreenSpeaker, 1500);
+            setTimeout(activateScreenSpeaker, 1500);
+            if (wall) void makeUsual();
           }}
         />
       </div>
       <p className={`text-small ${bad ? "text-bad" : "text-fg-soft"}`}>{words}</p>
+      {registered && !isUsual && (
+        <div>
+          <Button size="sm" variant="secondary" onClick={() => void makeUsual()}>
+            Make this the usual speaker
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

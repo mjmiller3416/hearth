@@ -506,20 +506,40 @@ Set it up once:
    Spotify's sign-in page.)
 4. In the same tile, pick the **usual speaker**: where music goes when nobody
    names one. Without one, Hearth uses the speaker music is already on, or
-   asks which.
+   asks which. To make it the wall tablet itself, see the next part.
+
+**The wall tablet as the speaker.** On the tablet (after step 3 was done on any
+device): Settings, Music, turn on **Play music on this screen**. The tablet
+then registers with Spotify as "Hearth Wall", and on a wall screen that switch
+also makes it the usual speaker. From then on "Ember, play some jazz" plays out
+of the tablet. What can get in the way:
+
+- **The browser can't play protected music.** The tile says so in words.
+  Spotify lists Chrome on Android as supported, so a tablet running Hearth in
+  Chrome (or installed from Chrome to the home screen) should work as it is. A
+  kiosk browser usually has it switched off: in Fully Kiosk Browser it is
+  Advanced Web Settings, "Enable DRM protected content (experimental)"; turn it
+  on and reload. If it still can't, install the Spotify app on the tablet, open
+  it once, and choose the tablet as the usual speaker in step 4 instead.
+- **The browser wants a touch first.** After every page load a browser holds
+  sound back until the page has been touched once. Hearth then shows "Touch the
+  screen so the music can play" at the top, and any touch starts the music.
+  Fully Kiosk's "Autoplay Audio" setting only covers plain audio tags, so don't
+  count on it for this.
+- **Ember talking over a song.** While Ember listens or answers, a song playing
+  on that screen drops to a fifth of its volume and comes back after.
+- None of this has been run on the real tablet yet: only in desktop Chrome with
+  Spotify's player faked.
 
 Things to know:
 
 - **Spotify ends the sign-in after about six months**, whatever happens in
   between. Settings shows the date; connect again before it. If Spotify
   withdraws it earlier, Settings says it needs connecting and Ember says so.
-- **A Hearth screen as a speaker** ("Play music on this screen", per device,
-  off by default) uses Spotify's in-page player. It needs a browser with
-  protected playback, and browsers hold sound back until the page has been
-  touched once after loading. In Fully Kiosk, the settings to try are "Enable
-  DRM protected content" and "Autoplay audio". It has not been tried on the
-  wall: if the browser can't, the tile says so in words. The other way to make
-  a tablet a speaker is to install the Spotify app on it.
+- **Any Hearth screen can be a speaker** the same way ("Play music on this
+  screen", per device, off by default): a phone or laptop shows up as "Hearth
+  Phone" or "Hearth Screen" and offers "Make this the usual speaker" rather
+  than taking it. A screen is only a speaker while Hearth is open on it.
 - **Explicit songs** asked for by name are skipped unless
   `HEARTH_MUSIC_EXPLICIT=1`. Albums, artists and playlists play as Spotify has
   them: the account's own "Allow explicit content" switch is the full control.

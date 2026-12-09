@@ -271,12 +271,23 @@ Run from PowerShell, or from WSL as
   scopes only) to any paired device that asks; the screens ask only with "Play
   music on this screen" on. It is the only upstream token that reaches a
   browser (the SDK can't start without it). Never the refresh token.
-- The screen-as-speaker path has only been run in headless Chrome with a fake
-  token (the SDK loads and answers `authentication_error`; headless has no key
-  system, and the SDK itself then throws two page errors, "No supported
-  keysystem" and one in its `_getListeners`: its own, not Hearth's). On the
-  wall it needs EME in the WebView and a touch (or the kiosk's autoplay
-  setting) before sound. Untested there.
+- The wall tablet is meant to BE the speaker (Mitchell, 2026-12-08): "Play
+  music on this screen" registers the page as "Hearth Wall" through the Web
+  Playback SDK, and on a wall-class device turning it on also makes it the
+  usual speaker (`makeUsual` in `MusicSettings.tsx`; other devices get a
+  button). The screen's Spotify id changes every page load, which is why the
+  usual speaker matches by name. `screenSpeaker.ts` asks the browser for a key
+  system first (`hasProtectedPlayback`) so a browser without DRM says exactly
+  that; `autoplay_failed` shows "Touch the screen so the music can play" on
+  every page (`ScreenSpeakerMount`), and the touch calls `activateElement()`
+  then `resume()`.
+- Never run on the real tablet. Checked only in desktop Chrome: with the real
+  SDK and a fake token (headless has no key system; the SDK then throws two
+  page errors of its own, "No supported keysystem" and one in its
+  `_getListeners`), and with the SDK faked by a Playwright route. Spotify
+  documents Chrome on Android as supported and says nothing about WebView.
+  Fully Kiosk: Advanced Web Settings → "Enable DRM protected content
+  (experimental)"; its "Autoplay Audio" only covers static `<audio>` tags.
 - `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,
   search; records every request). `SPOTIFY_ACCOUNTS_URL` / `SPOTIFY_API_URL`
   point Hearth at it and are ignored in production. Run it alone for the
