@@ -1,5 +1,15 @@
 {
-  "_comment": "Phrase lists for the Hey Ember wake word. 'positive' are the spellings of the wake phrase the Piper generator is given (same phonemes, different prosody). 'hard_negative_primary' are the near-misses the model must stay quiet on (the ten asked for, plus 'hey, remember', the one a household actually says). 'hard_negative_extra' widens the net. Bare 'ember' is deliberately in neither list. 'reference_positive' is only for scoring the stock 'Hey Jarvis' model on the same held-out voices, as a yardstick.",
+  "_comment": "Phrase lists for the Hey Ember wake word (the first model, 2026-12-08; WAKE_ID=hey_ember). 'positive' are the spellings of the wake phrase the Piper generator is given (same phonemes, different prosody). 'hard_negative_primary' are the near-misses the model must stay quiet on (the ten asked for, plus 'hey, remember', the one a household actually says). 'hard_negative_extra' widens the net. Bare 'ember' is deliberately in neither list. 'reference_positive' is only for scoring the stock 'Hey Jarvis' model on the same held-out voices, as a yardstick.",
+  "wake_word": "Hey Ember",
+  "sound_alikes": [
+    "ember",
+    "amber",
+    "umber",
+    "imber",
+    "emma",
+    "embra",
+    "emble"
+  ],
   "positive": [
     "hey ember",
     "hey, ember",

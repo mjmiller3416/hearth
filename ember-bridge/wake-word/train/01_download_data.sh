@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads every public dataset/model the "Hey Ember" recipe needs into
+# Downloads every public dataset/model the wake word recipe needs into
 # $WORK/data (default ~/hearth-wake-training/data). Re-runnable: finished
 # files are skipped. Nothing is uploaded anywhere.
 #

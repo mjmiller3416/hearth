@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sanity check of the EXPORTED files: does it wake on "Hey Ember" and stay quiet otherwise?
+"""Sanity check of the EXPORTED files: does it wake on the wake word and stay quiet otherwise?
 
 Reads the manifest that will be given to ESPHome, loads the .tflite named in
 it from the same folder, and runs the held-out clips (voices and speech
@@ -12,7 +12,7 @@ Two conditions per clip, the same as 07_evaluate.py: "clean" (the clip alone
 after two seconds of near-silence) and "augmented" (the training augmentation:
 background noise most of the time, room reverb half the time).
 
-  venv-mww/bin/python 10_sanity_check.py [--manifest <folder>/hey_ember.json]
+  venv-mww/bin/python 10_sanity_check.py [--manifest <folder>/<WAKE_ID>.json]
 """
 
 import argparse
@@ -24,6 +24,8 @@ from pathlib import Path
 
 WORK = Path(os.environ.get("WORK", Path.home() / "hearth-wake-training"))
 HERE = Path(__file__).resolve().parent
+import wakeword  # noqa: E402  (beside this script)
+
 HELDOUT = (WORK / "samples/heldout", WORK / "samples/heldout_kokoro")
 
 
@@ -37,7 +39,7 @@ def load_evaluate():
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--manifest", type=Path, default=HERE.parent / "hey_ember.json")
+    parser.add_argument("--manifest", type=Path, default=HERE.parent / f"{wakeword.WAKE_ID}.json")
     args = parser.parse_args()
 
     with open(args.manifest, "r", encoding="utf-8") as handle:
@@ -65,7 +67,7 @@ def main() -> None:
                     phrases[row["phrase"]][1] += 1
             woke, said = groups["positive"]
             false_wakes, others = groups["hard_negative"]
-            print(f"  {directory.name:<16} {condition:<10} woke on {woke}/{said} \"hey ember\" clips; " f"woke on {false_wakes}/{others} near-miss clips")
+            print(f"  {directory.name:<16} {condition:<10} woke on {woke}/{said} \"{manifest['wake_word']}\" clips; " f"woke on {false_wakes}/{others} near-miss clips")
             print("      near-misses that woke it: " + ", ".join(f"{phrase} {fired}/{total}" for phrase, (fired, total) in phrases.items() if fired))
 
 

@@ -263,13 +263,18 @@ Run from PowerShell, or from WSL as
   carry `turn_id: null`, it reads `GET /api/ember/bridge/household`, and its
   writes reach the screens through `changed` in the timers poll
   (`src/lib/ember/changes.ts`). Timers don't ring on a puck yet.
-- **"Hey Ember" for the puck** is `ember-bridge/wake-word/` (`hey_ember.tflite`,
-  its manifest, the training scripts; the README has the recipe, the numbers
-  and the weaknesses). Trained 2026-12-08 on synthetic voices only; never
-  compiled into firmware or tried with a real voice. A puck only gets it from
-  a custom firmware build (`docs/ember-satellite.md` 6.4); stock firmware keeps
-  "Okay Nabu". The training working folder is `~/hearth-wake-training` (37 GB,
-  re-creatable with `wake-word/train/run_all.sh`).
+- **"Penelope" for the puck** is `ember-bridge/wake-word/` (`penelope.tflite`
+  + `penelope.json`, id `penelope`; the README has the recipe, the numbers and
+  the weaknesses). Trained 2026-12-09 on synthetic voices only (window 5,
+  cutoff 0.97); never compiled into firmware or tried with a real voice. The
+  first model, `hey_ember.*` (2026-12-08), stays there for history. A puck
+  only gets it from a custom firmware build (`docs/ember-satellite.md` 6.4)
+  plus `wake_word: "penelope"` in the bridge config; stock firmware keeps
+  "Okay Nabu". The recipe is word-agnostic: `WAKE_ID` (default `penelope`)
+  picks `train/phrases-<id>.json`, the model folders and the exported names.
+  Working folder `~/hearth-wake-training` (~40 GB, re-creatable with
+  `wake-word/train/run_all.sh`; the Hey Ember run's clips, features and
+  checkpoints are in its `archive/hey_ember/`).
 - The brain is the headless `claude` CLI on the household subscription, started
   with the exact flags in `ember-bridge/ember_bridge/brain.py` (`--tools
   WebSearch,WebFetch`, `--strict-mcp-config`, `--setting-sources ""`,

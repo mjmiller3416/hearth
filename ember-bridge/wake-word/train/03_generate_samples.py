@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates the synthetic speech clips for the "Hey Ember" wake word.
+"""Generates the synthetic speech clips for the wake word (WAKE_ID, see wakeword.py).
 
 Runs in the Piper venv (venv-piper), on the CPU. Three kinds of clips:
 
@@ -56,9 +56,10 @@ MAX_SPEAKERS = 800  # the generator's README: later LibriTTS speakers have artif
 
 
 def load_phrases() -> dict:
-    """Reads phrases.json that sits beside this script."""
-    with open(HERE / "phrases.json", "r", encoding="utf-8") as handle:
-        return json.load(handle)
+    """Reads phrases-<WAKE_ID>.json that sits beside this script."""
+    import wakeword
+
+    return wakeword.phrases()
 
 
 def write_wav(path: Path, samples, sample_rate: int) -> None:

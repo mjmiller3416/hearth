@@ -1,45 +1,53 @@
-# Hey Ember wake word
+# Penelope wake word
 
-An on-device wake word model, "Hey Ember", for ESPHome's
+An on-device wake word model, "Penelope" (one word, no "hey"), for ESPHome's
 [`micro_wake_word`](https://esphome.io/components/micro_wake_word/) component
 (the [microWakeWord](https://github.com/OHF-Voice/micro-wake-word) framework),
-made for a Home Assistant Voice Preview Edition puck. This is the first model,
-trained on 2026-12-08 from synthetic speech only. It has never been on a
-device.
+made for a Home Assistant Voice Preview Edition puck. Trained on 2026-12-09
+from synthetic speech only, when the assistant's name changed from Ember to
+Penelope. It has never been on a device. The first model, "Hey Ember"
+(2026-12-08), is kept beside it, with its own numbers under
+[The first model: Hey Ember](#the-first-model-hey-ember-2026-12-08).
 
 | File | What it is |
 | --- | --- |
-| `hey_ember.tflite` | The quantized streaming model (int8 in, uint8 out), 62,400 bytes. |
-| `hey_ember.json` | ESPHome model manifest, schema version 2. |
+| `penelope.tflite` | The quantized streaming model (int8 in, uint8 out), 62,280 bytes. |
+| `penelope.json` | ESPHome model manifest, schema version 2. Id `penelope`. |
+| `hey_ember.tflite`, `hey_ember.json` | The first model, kept for history. Not the one to build with. |
 | `train/` | The scripts and configuration that produced both, numbered in the order they ran. No data, no checkpoints. |
 
 ## In short
 
-- The manifest's setting: `sliding_window_size` 5, `probability_cutoff` 0.97.
-- **Waking** (synthetic voices only). 77 % of 2,200 noisy test clips from the
-  generator it was trained on. On voices it never heard: 81 % in quiet and
-  61 % in noise for 16 Piper voices, 89 % and 69 % for 28 Kokoro voices. It is
-  close to all or nothing by voice: most voices wake it nearly every time and
-  a few almost never do.
+- The manifest's setting: `sliding_window_size` 5, `probability_cutoff` 0.97
+  (the same as Hey Ember and the stock Hey Jarvis).
+- **Waking** (synthetic voices only). 81 % of 2,200 noisy test clips from the
+  generator it was trained on. On voices it never heard: 92 % in quiet and
+  76 % in noise for 16 Piper voices, 98 % and 87 % for 28 Kokoro voices. Three
+  voices, all British, wake it only about half the time in quiet.
 - **False wakes.** 6 in 20.4 hours of recorded speech in which nobody says the
-  phrase: none in 5.3 hours of dinner-party recordings (DiPCo), 0.31 an hour
-  on a second dinner-party set (CHiME-6), 0.56 an hour on audiobook reading
-  (LibriSpeech).
-- **Sound-alikes.** "Hey Amber" wakes it about one time in three and "Hey
-  Emma" about one in eight. "Remember", "December", "September", "November",
-  "timber" and "hey there" practically never do (3 wakes in 2,544 tries).
-- **Yardstick.** The stock Hey Jarvis model, scored the same way on "hey
-  jarvis" clips at its shipped setting, wakes on 85 % and 71 % (Piper), 74 %
-  and 55 % (Kokoro), with 3 false wakes in the same 20.4 hours. On synthetic
-  tests this model is in a stock model's range. How it does with real people
-  is not known.
+  word: 1 in 5.3 hours of dinner-party recordings (DiPCo), 0.21 an hour on a
+  second dinner-party set (CHiME-6), 0.56 an hour on audiobook reading
+  (LibriSpeech). None of the three on LibriSpeech is near a word that sounds
+  like the name.
+- **Sound-alikes.** 18 near-misses (penny, hey penny, antelope, envelope,
+  cantaloupe, telescope, calliope, develop, elope, penalty, pinocchio, nelly,
+  hello, and the household's names) woke it on 0.1 to 0.6 % of clips. The
+  worst were "develop" (8 of 424 clips over the four held-out conditions) and
+  "calliope" (5 of 424). "Penny", "antelope", "envelope" and the family's
+  first names never did.
+- **Against Hey Ember** at the same setting and the same number of false
+  wakes: fewer misses everywhere (test split 19 % against 23 %; Piper voices
+  92 / 76 % against 81 / 61 %; Kokoro 98 / 87 % against 89 / 69 %), and
+  nothing like "Hey Amber", which woke that model one time in three. A
+  four-syllable name with no common word inside it is an easier target than
+  "ember" (see [Would a bare "Ember" work?](#would-a-bare-ember-work)).
 
 ## What is not verified
 
 Read this before trusting the numbers.
 
 - **No real voices.** Every wake-phrase clip the model was trained and tested
-  on was made by a speech synthesizer. Nobody has said "Hey Ember" to it.
+  on was made by a speech synthesizer. Nobody has said "Penelope" to it.
 - **No children's voices.** The synthesizers' voices are adult readers. A
   child's higher, less steady voice is outside everything it has heard.
 - **Not run on the device.** The model was run on a PC through TensorFlow Lite
@@ -62,12 +70,17 @@ Read this before trusting the numbers.
 - **The numbers are a little kinder than a blind test.** The cutoff was chosen
   looking at the same sets the numbers come from; CHiME-6 is also the data
   the checkpoints were chosen on; and the LibriSpeech test set is what showed
-  the first stage's weakness, so the second stage was designed after seeing
-  it (its readers and books were never trained on).
-- **Per-voice gaps are unexplained.** Two of 16 Piper voices and four of 28
-  Kokoro voices wake it less than half the time in a quiet room (see
-  [Waking](#waking-somebody-says-the-phrase)). The stock yardstick model does
-  not have that gap on the same voices. A real person can land on either side.
+  the first model's stage-1 weakness, so the second stage was designed after
+  seeing it (its readers and books were never trained on).
+- **British voices do worse.** Two of 16 Piper voices (both British) and one
+  of 28 Kokoro voices (British) wake it only about half the time in a quiet
+  room (see [Waking](#waking-somebody-says-penelope)). Every training voice
+  comes from an American audiobook corpus, so the model leans on how those
+  readers say the word. A real person can land on either side.
+- **A single word.** "Penelope" has no "hey" in front of it, so the model
+  fires on the name wherever it is said ("ask Penelope", "Penelope's right").
+  That is by design (the bridge listens for the name, not a phrase), but
+  expect a wake each time someone talks about her within earshot.
 
 Expect to adjust `probability_cutoff` after a few days of real use, and expect
 that a second model trained with recordings of the family will be better.
@@ -76,7 +89,7 @@ that a second model trained with recordings of the family will be better.
 
 A model is compiled into the firmware; it cannot be added to a running puck.
 `micro_wake_word` takes the manifest as a local file or as a URL, and reads
-`hey_ember.tflite` from beside it
+`penelope.tflite` from beside it
 ([docs](https://esphome.io/components/micro_wake_word/); in
 `esphome/components/micro_wake_word/__init__.py` a local model's file is
 `manifest folder / model` and a URL model's is `urljoin(manifest URL, model)`).
@@ -91,15 +104,15 @@ packages:
 
 micro_wake_word:
   models:
-    # Local file: a path relative to this YAML. Copy hey_ember.json and
-    # hey_ember.tflite into a "wake-word" folder beside it.
-    - model: wake-word/hey_ember.json
-      id: hey_ember
+    # Local file: a path relative to this YAML. Copy penelope.json and
+    # penelope.tflite into a "wake-word" folder beside it.
+    - model: wake-word/penelope.json
+      id: penelope
     # Or a URL that serves both files from the same folder. The machine that
     # compiles must be able to read it without signing in, so a private
     # repository's address will not do.
-    # - model: https://example.invalid/wake-word/hey_ember.json
-    #   id: hey_ember
+    # - model: https://example.invalid/wake-word/penelope.json
+    #   id: penelope
 ```
 
 How that combines with the package
@@ -108,7 +121,7 @@ are merged by component ID (if specified). Other lists are merged by
 concatenation"): the firmware's own list (Okay Nabu, Hey Jarvis, Hey Mycroft
 and the internal "stop" model, in
 [home-assistant-voice.yaml](https://github.com/esphome/home-assistant-voice-pe/blob/dev/home-assistant-voice.yaml))
-keeps its entries and Hey Ember is added to the end. Keep the id `hey_ember`:
+keeps its entries and Penelope is added to the end. Keep the id `penelope`:
 it is the name the wake word is chosen by.
 
 Then:
@@ -116,18 +129,18 @@ Then:
 - **Choosing it.** "Only the first model is enabled by default on the first
   boot" (docs), and that is Okay Nabu. The voice assistant on the other end
   picks the active wake word and the puck keeps the choice in flash. Here that
-  is the bridge: set the satellite's `wake_word` to `hey_ember` in the bridge
+  is the bridge: set the satellite's `wake_word` to `penelope` in the bridge
   config (`docs/ember-satellite.md`, section 3.4). With Home Assistant it is a
   setting on the device's page.
 - **Sensitivity.** The firmware's "Wake word sensitivity" setting does not
   reach this model. Its script (`apply_wake_word_sensitivity`) sets cutoffs
-  for `okay_nabu`, `hey_jarvis` and `hey_mycroft` by id. Hey Ember uses the
+  for `okay_nabu`, `hey_jarvis` and `hey_mycroft` by id. Penelope uses the
   manifest's cutoff unless the YAML overrides it, and a change means a new
   build:
 
   ```yaml
-      - model: wake-word/hey_ember.json
-        id: hey_ember
+      - model: wake-word/penelope.json
+        id: penelope
         probability_cutoff: 90%   # lower = easier to wake, more false wakes (see the table)
         sliding_window_size: 5
   ```
@@ -135,7 +148,7 @@ Then:
   speech before any wake word counts. The numbers below do not include it. It
   can only take wakes away, and only on sound that is not speech; the ambient
   sets here are all speech, so expect little change to those numbers.
-- **Size.** 62 KB more firmware, and a tensor arena of about 26 to 30 KB of
+- **Size.** 62 KB more firmware, and a tensor arena of about 26 to 31 KB of
   RAM while the model is enabled. Not measured on the device.
 
 The manifest:
@@ -143,9 +156,9 @@ The manifest:
 ```json
 {
   "type": "micro",
-  "wake_word": "Hey Ember",
+  "wake_word": "Penelope",
   "author": "Hearth",
-  "model": "hey_ember.tflite",
+  "model": "penelope.tflite",
   "trained_languages": [
     "en"
   ],
@@ -154,7 +167,7 @@ The manifest:
     "probability_cutoff": 0.97,
     "feature_step_size": 10,
     "sliding_window_size": 5,
-    "tensor_arena_size": 30400,
+    "tensor_arena_size": 30600,
     "minimum_esphome_version": "2024.7.0"
   }
 }
@@ -166,7 +179,244 @@ the firmware starts: current ESPHome tries that size, then 1.5 and 2 times it,
 and shrinks to what the model uses (`streaming_model.cpp`,
 `probe_arena_size_`).
 
-## How it was trained
+## How Penelope was trained
+
+The Hey Ember recipe ([below](#how-hey-ember-was-trained)) run again with
+`WAKE_ID=penelope`: same code and versions, same model, same augmentation,
+same negative sets, same two stages and the same checkpoint scoring. Only the
+word-specific parts changed.
+
+**Wake-word clips.** 22,000 from the Piper LibriTTS-R generator, five
+spellings of the word, 4,400 clips each: "penelope", "penelope!",
+"penelope?", "penelope.", "penelope,". The phonemes are the same; the
+punctuation changes the generator's prosody. Split 17,600 / 2,200 / 2,200.
+
+**Near-miss clips.** 21,000: 500 each of the 18 primary phrases (penny, hey
+penny, antelope, envelope, cantaloupe, telescope, calliope, develop, elope,
+penalty, pinocchio, nelly, hello, lincoln, ollie, maryann, mitchell, miller)
+and 200 each of 60 more (pen, penne, panel, penguin, peninsula, envelopes,
+developer, jalopy, isotope, horoscope, ellie, melody, hello there, hey mom,
+hey dad, "dinner's ready", "time for bed", hey alexa, okay nabu and others;
+`train/phrases-penelope.json`). Neither list has the name or a spelling of
+it. Each training wake clip was augmented six ways, each near-miss four.
+
+**Which checkpoint.** Stage 1's best was its last step, 10,000. In stage 2,
+`06c_pick_checkpoint.py` picked step 9,000 (score 0.80; Hey Ember's winner
+scored 0.73). The next best were 13,000 (0.76), 19,000 (0.76) and 5,000
+(0.75). The framework's own pick is kept as
+`best_weights.framework.weights.h5` in the working folder.
+
+**Resources.** About three hours on 2026-12-09, CPU only: clips 20 minutes,
+features 3, stage 1 one hour, stage 2 1.5 hours, scoring and evaluation 10
+minutes. The checkpoint scoring failed the first time: the conversions it
+runs three at a time shared one filled-in config file and overwrote each
+other's. `06_train.sh` now gives each run its own copy, and the scoring was
+run again from scratch.
+
+## Evaluation of Penelope
+
+The same harness and sets as for Hey Ember ([the sets](#evaluation-of-hey-ember)),
+with Penelope's own clips: 2,200 wake and 2,100 near-miss test clips, 640
+wake and 2,304 near-miss clips from 16 unseen Piper voices, 420 and 1,512 from
+28 Kokoro voices.
+
+### The setting chosen: `sliding_window_size` 5, `probability_cutoff` 0.97
+
+Chosen the way Hey Ember's was. Window 5 is what every stock model uses. With
+it, 0.97 is the lowest cutoff in the grid at which no ambient set is above
+about one false wake in two hours: 1 on DiPCo, 2 in 9.7 hours on CHiME-6, 3 in
+5.4 hours of read speech. One step lower (0.95) wakes on 3 points more of the
+test clips for 7 false wakes instead of 6, but read speech goes to 0.74 an
+hour. One step higher (0.98) loses 2 points for 4 false wakes instead of 6.
+Window 3 at 0.98 measured slightly better than window 5 at 0.97 (15.9 %
+missed, 5 false wakes, about the same on the held-out voices). That
+difference is a handful of events, so the stock window stayed.
+
+Window 5, false wakes as count (per hour):
+
+| Cutoff | Test clips that woke it | Missed | Near-miss test clips that woke it | DiPCo | CHiME-6 | LibriSpeech | All three | Unseen Piper voices, quiet / noisy | Kokoro voices, quiet / noisy |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.8 | 2,000 of 2,200 | 9.1 % | 24 (1.1 %) | 6 (1.13/h) | 14 (1.45/h) | 7 (1.30/h) | 27 (1.32/h) | 96.7 % / 85.9 % | 98.8 % / 93.3 % |
+| 0.85 | 1,965 of 2,200 | 10.7 % | 17 (0.8 %) | 4 (0.75/h) | 9 (0.93/h) | 6 (1.11/h) | 19 (0.93/h) | 95.5 % / 84.5 % | 98.8 % / 92.4 % |
+| 0.9 | 1,915 of 2,200 | 13.0 % | 11 (0.5 %) | 3 (0.56/h) | 6 (0.62/h) | 5 (0.93/h) | 14 (0.69/h) | 94.8 % / 82.7 % | 98.8 % / 91.2 % |
+| 0.93 | 1,873 of 2,200 | 14.9 % | 7 (0.3 %) | 1 (0.19/h) | 3 (0.31/h) | 5 (0.93/h) | 9 (0.44/h) | 94.4 % / 80.6 % | 98.8 % / 90.0 % |
+| 0.95 | 1,840 of 2,200 | 16.4 % | 7 (0.3 %) | 1 (0.19/h) | 2 (0.21/h) | 4 (0.74/h) | 7 (0.34/h) | 93.6 % / 78.4 % | 98.8 % / 88.6 % |
+| **0.97** | 1,778 of 2,200 | 19.2 % | 5 (0.2 %) | 1 (0.19/h) | 2 (0.21/h) | 3 (0.56/h) | 6 (0.29/h) | 91.7 % / 75.8 % | 98.1 % / 86.7 % |
+| 0.98 | 1,737 of 2,200 | 21.0 % | 5 (0.2 %) | 1 (0.19/h) | 1 (0.10/h) | 2 (0.37/h) | 4 (0.20/h) | 91.4 % / 74.5 % | 98.1 % / 85.2 % |
+| 0.99 | 1,648 of 2,200 | 25.1 % | 3 (0.1 %) | 0 (0.00/h) | 1 (0.10/h) | 0 (0.00/h) | 1 (0.05/h) | 89.7 % / 70.5 % | 96.0 % / 82.4 % |
+
+Windows 7 and 10 lose wakes much faster than they lose false wakes, as with
+Hey Ember.
+
+### False wakes (nobody says the word)
+
+At the chosen setting: DiPCo 1 in 5.33 h, CHiME-6 2 in 9.67 h, LibriSpeech
+test-clean 3 in 5.40 h, so 6 in 20.4 hours (0.29 an hour). Hey Ember: 0, 3, 3.
+Stock Hey Jarvis in the same harness: 1, 1, 1.
+
+What was being said at the three LibriSpeech false wakes
+(`train/07b_false_accept_words.py`): "...be and it would be wise when you
+do...", "...then I will get me a farm and...", "...their plunder and he lay at
+Innerlochy...". None is within four words of a sound-alike.
+
+### Waking (somebody says "Penelope")
+
+Window 5, cutoff 0.97.
+
+| Clips | Condition | Woke it | Missed |
+| --- | --- | --- | --- |
+| Test split, training generator's speakers | noisy | 1,778 of 2,200 | 19.2 % |
+| 16 unseen Piper voices | quiet | 587 of 640 | 8.3 % |
+| 16 unseen Piper voices | noisy | 485 of 640 | 24.2 % |
+| 28 Kokoro voices | quiet | 412 of 420 | 1.9 % |
+| 28 Kokoro voices | noisy | 364 of 420 | 13.3 % |
+
+By voice, in quiet:
+
+- Piper, clips of 40 that woke it: 40: amy, bryce, hfc_female, hfc_male,
+  jenny_dioco, joe, john, kusal, lessac, ljspeech; 39: cori, ryan; 35: norman;
+  33: kristin; 21: alba; 20: northern_english_male.
+- Kokoro, clips of 15: all 15 for 26 of the 28 voices; 14: bf_emma; 8:
+  bf_alice.
+
+The three voices under 60 % are all British (alba and northern_english_male
+in Piper, bf_alice in Kokoro); the generator's 800 speakers are American
+audiobook readers. Hey Ember's weak voices were mostly American men, and
+those (ryan, norman, am_onyx, am_liam, am_santa) wake Penelope nearly every
+time.
+
+### Near-misses
+
+Clips that woke it, window 5, cutoff 0.97. The first two columns are 128 clips
+a phrase, the last two 84.
+
+| Phrase | Piper voices, quiet | Piper voices, noisy | Kokoro voices, quiet | Kokoro voices, noisy |
+| --- | --- | --- | --- | --- |
+| penny | 0 | 0 | 0 | 0 |
+| hey penny | 0 | 0 | 0 | 0 |
+| antelope | 0 | 0 | 0 | 0 |
+| envelope | 0 | 0 | 0 | 0 |
+| cantaloupe | 0 | 0 | 0 | 0 |
+| telescope | 0 | 0 | 0 | 0 |
+| calliope | 3 | 1 | 0 | 1 |
+| develop | 2 | 1 | 5 | 0 |
+| elope | 0 | 0 | 0 | 0 |
+| penalty | 0 | 0 | 1 | 1 |
+| pinocchio | 0 | 1 | 0 | 0 |
+| nelly | 0 | 0 | 1 | 0 |
+| hello | 1 | 1 | 0 | 0 |
+| lincoln | 0 | 0 | 0 | 0 |
+| ollie | 0 | 0 | 0 | 0 |
+| maryann | 0 | 1 | 0 | 0 |
+| mitchell | 0 | 0 | 0 | 0 |
+| miller | 0 | 1 | 2 | 0 |
+| All eighteen | 6 of 2,304 (0.3 %) | 6 of 2,304 (0.3 %) | 9 of 1,512 (0.6 %) | 2 of 1,512 (0.1 %) |
+
+On the test split, which also has the 60 wider phrases, 5 of 2,100 near-miss
+clips woke it (0.2 %).
+
+### Sanity check
+
+`train/10_sanity_check.py` on the exported `penelope.json` (window 5, cutoff
+0.97) gives the same counts as above: Piper voices 587 / 640 quiet and 485 /
+640 noisy, with 6 of 2,304 near-misses each; Kokoro 412 / 420 and 364 / 420,
+with 9 and 2 of 1,512 near-misses. The exported file is byte for byte the
+evaluated one (SHA-256
+`df175089d5049d51d52064b01f673311a06066d110b3bf61955d5303c3f44ba3`).
+
+### Checks on the model file
+
+- Input `[1, 3, 40]` int8, output `[1, 1]` uint8, the same thirteen operators
+  as Hey Ember (all registered by ESPHome).
+- TensorFlow Lite Micro (PC build) loads and runs it. The smallest arena that
+  works there is 25,767 bytes. The manifest says 30,600: that plus the same
+  margin as before (the stock `okay_computer` model's).
+- TensorFlow Lite Micro against the desktop interpreter, 1,740,033
+  inferences: 1.29 % of outputs differ, by at most 21 of 255. At the chosen
+  setting, 1,781 against 1,778 test clips woke it, 5 and 5 near-misses, 1 and
+  1 false wakes on DiPCo, 3 and 3 on LibriSpeech.
+
+## Retrain
+
+Everything is in `train/`, numbered in the order it runs. The scripts write
+only under `$WORK` (default `~/hearth-wake-training`, about 40 GB when done)
+and never use the GPU. They need `uv`, `git` and `wget`. `uv` also keeps its
+own package cache outside `$WORK` (about 4 GB for these environments).
+
+```bash
+cd ember-bridge/wake-word/train
+bash run_all.sh                 # every stage for WAKE_ID (default penelope): about 3 hours
+# or one stage at a time:
+bash run_all.sh setup           # source checkouts and four Python environments
+bash run_all.sh download        # public data, about 28 GB kept on disk
+bash run_all.sh audio           # background audio to 16 kHz WAV
+bash run_all.sh generate        # wake-phrase, near-miss and held-out clips
+bash run_all.sh features        # augmentation and spectrograms, clean-speech set
+bash run_all.sh train           # stage 1, stage 2, then the checkpoint scoring
+bash run_all.sh evaluate        # the tables above
+bash run_all.sh check           # TensorFlow Lite Micro: load, arena, operators, runtime comparison
+CUTOFF=0.97 WINDOW=5 ARENA=30600 bash run_all.sh export   # writes ../penelope.tflite and ../penelope.json
+bash run_all.sh sanity          # the sanity check, on the exported files
+```
+
+`LOCKED=1 bash run_all.sh setup` installs the exact package versions of this
+run. Training restarts its step count when run again but continues from the
+saved weights; delete `$WORK/models` to start clean. Sample generation and
+training are not seeded end to end, so a retrain gives a similar model, not
+the same bytes, and a different checkpoint may win.
+
+**Which word.** `WAKE_ID` (default `penelope`) picks everything that depends
+on the word: the phrase lists `train/phrases-<WAKE_ID>.json` (spellings of the
+word, near-misses, the sound-alike substrings `07b` looks for), the model
+folders `$WORK/models/<WAKE_ID>` and `<WAKE_ID>_stage2` (the YAML files say
+`models/WAKE_ID` and `06_train.sh` fills the id in), and the exported
+`<WAKE_ID>.tflite` / `.json`, whose `wake_word` comes from the phrase file.
+`train/wakeword.py` holds that for the Python scripts. For a new word: write
+its phrase file, move the old word's `samples/`, `features/positive_*`,
+`features/hardneg_*` and `models/` aside, and run `generate` onwards. The
+reference "hey jarvis" sets and the ambient, LibriSpeech and clean-speech
+feature sets are kept and skipped when present. The Hey Ember run's clips,
+features and checkpoints are in `$WORK/archive/hey_ember/`
+(`WAKE_ID=hey_ember` uses `phrases-hey_ember.json`).
+
+The most useful next steps, in order:
+
+1. Record the family saying "Penelope" at the puck (a few dozen clips each,
+   children included), keep some aside as the test set and add the rest to
+   the wake-word training clips.
+2. Note what falsely wakes it in the house and add those words, or recordings
+   of them, to the near-miss set. "Develop" and "calliope" are the ones to
+   watch on today's numbers.
+3. Only then spend time on settings.
+
+## The first model: Hey Ember (2026-12-08)
+
+The first model, for the name the assistant had until 2026-12-09. Its files
+(`hey_ember.tflite`, `hey_ember.json`) stay in this folder for history; build
+with Penelope. Everything in this section is about Hey Ember.
+
+### In short
+
+- The manifest's setting: `sliding_window_size` 5, `probability_cutoff` 0.97.
+- **Waking** (synthetic voices only). 77 % of 2,200 noisy test clips from the
+  generator it was trained on. On voices it never heard: 81 % in quiet and
+  61 % in noise for 16 Piper voices, 89 % and 69 % for 28 Kokoro voices. It is
+  close to all or nothing by voice: most voices wake it nearly every time and
+  a few almost never do.
+- **False wakes.** 6 in 20.4 hours of recorded speech in which nobody says the
+  phrase: none in 5.3 hours of dinner-party recordings (DiPCo), 0.31 an hour
+  on a second dinner-party set (CHiME-6), 0.56 an hour on audiobook reading
+  (LibriSpeech).
+- **Sound-alikes.** "Hey Amber" wakes it about one time in three and "Hey
+  Emma" about one in eight. "Remember", "December", "September", "November",
+  "timber" and "hey there" practically never do (3 wakes in 2,544 tries).
+- **Yardstick.** The stock Hey Jarvis model, scored the same way on "hey
+  jarvis" clips at its shipped setting, wakes on 85 % and 71 % (Piper), 74 %
+  and 55 % (Kokoro), with 3 false wakes in the same 20.4 hours. On synthetic
+  tests this model is in a stock model's range. How it does with real people
+  is not known.
+
+### How Hey Ember was trained
 
 **Recipe.** The upstream microWakeWord training notebook
 (`notebooks/basic_training_notebook.ipynb`), turned into scripts, with the
@@ -203,7 +453,7 @@ settings. 500 each of the eleven primary phrases: hey amber, hey member,
 remember, december, september, november, timber, hey emma, hey everyone, hey
 there, and "hey, remember". 200 each of 48 more (do you remember, a member,
 number, lumber, chamber, amber, hey emily, hey mom, hey dad, hey, hey alexa,
-okay nabu, ...; the full list is `train/phrases.json`). Split 12,078 / 1,510 /
+okay nabu, ...; the full list is `train/phrases-hey_ember.json`). Split 12,078 / 1,510 /
 1,512. A bare "ember" is in neither list on purpose.
 
 **Augmentation.** The notebook's settings, applied to each clip in a 3.2 second
@@ -241,7 +491,7 @@ microWakeWord (<https://huggingface.co/datasets/kahrendt/microwakeword>):
    negative set (weights: wake phrase 4, near-misses 4, speech 10, dinner
    party 10, no speech 5, clean speech 8) and an hour of LibriSpeech
    dev-clean added to the 3 hours of CHiME-6 the framework validates on.
-   **The model in this folder is stage 2's step 11,000.**
+   **`hey_ember.tflite` is stage 2's step 11,000.**
 
 **Which checkpoint.** A checkpoint was saved every 1,000 steps and they differ
 a lot: the framework's own score (average viable recall on its validation
@@ -269,7 +519,7 @@ and export. Every heavy step ran in a systemd scope capped at 10 GB
 generation peaked at 4.6 GB. The working folder ended at 39.5 GB, 26 GB of it
 the pre-generated negative sets.
 
-### Differences from the notebook
+#### Differences from the notebook
 
 - 22,000 wake-phrase clips (notebook: 1,000) and a near-miss set (notebook: none).
 - A second stage with clean speech, and the checkpoint scoring above. The
@@ -288,7 +538,7 @@ the pre-generated negative sets.
 - `datasets` is held at 3.6.0 and `tensorboard` installed by hand
   (`train/00_setup_env.sh` says why).
 
-## Evaluation
+### Evaluation of Hey Ember
 
 All of it is offline, with `train/07_evaluate.py`: the exported `.tflite` is run
 through microWakeWord's own streaming class (`microwakeword.inference.Model`),
@@ -311,7 +561,7 @@ noise at -5 to 10 dB three times in four, reverb half the time), which is a
 hard room. The noise is drawn at random; a different draw moved one count by 4
 clips in 640.
 
-### The setting chosen: `sliding_window_size` 5, `probability_cutoff` 0.97
+#### The setting chosen: `sliding_window_size` 5, `probability_cutoff` 0.97
 
 Window 5 is what every stock model uses. With it, 0.97 is the lowest cutoff in
 the grid at which no ambient set is above about one false wake in two hours:
@@ -339,13 +589,13 @@ about the same as window 5 at 0.97 (21.0 % missed, 5 false wakes). Windows 7
 and 10 lose wakes faster than false wakes: the model's output does not stay
 high for that long.
 
-### False wakes (nobody says the phrase)
+#### False wakes (nobody says the phrase)
 
 Window 5, cutoff 0.97. Stage 1 is the model before the clean-speech stage; Hey
 Jarvis is the stock model at its shipped setting (also 0.97 and 5), in the
 same harness.
 
-| Set | Hours | Hey Ember (this model) | Stage 1 | Hey Jarvis (stock) |
+| Set | Hours | Hey Ember | Stage 1 | Hey Jarvis (stock) |
 | --- | --- | --- | --- | --- |
 | DiPCo | 5.33 | 0 (0.00/h) | 0 (0.00/h) | 1 (0.19/h) |
 | CHiME-6 dev/eval | 9.67 | 3 (0.31/h) | 3 (0.31/h) | 1 (0.10/h) |
@@ -365,7 +615,7 @@ units and channels from the Dinner Party Corpus"; this harness, on the DiPCo
 set published for microWakeWord, counts 0.19. Compare models inside one
 harness.
 
-### Waking (somebody says the phrase)
+#### Waking (somebody says the phrase)
 
 Window 5, cutoff 0.97.
 
@@ -402,7 +652,7 @@ Stage 2 against stage 1 at this setting: 23.0 % missed against 28.3 % on the
 test split, 81 % / 61 % against 76 % / 55 % on the Piper voices, with 3
 false wakes on read speech against 10.
 
-### Near-misses
+#### Near-misses
 
 Clips that woke it, window 5, cutoff 0.97. The first two columns are 128 clips
 a phrase, the last two 84.
@@ -430,7 +680,7 @@ clips woke it (3.0 %).
 set it off some of the time. Longer words that merely contain "-ember" are not
 a problem.
 
-### Sanity check
+#### Sanity check
 
 `train/10_sanity_check.py` reads the exported manifest, loads the `.tflite`
 named in it from this folder and runs the held-out clips through the
@@ -449,7 +699,7 @@ microWakeWord's own test at the end of training (DiPCo, its ROC table) agrees
 with the tables above: 20.8 % false rejects and no false accepts at cutoff
 0.96, 17.6 % and 0.19 an hour at 0.94.
 
-### Checks on the model file
+#### Checks on the model file
 
 - Input `[1, 3, 40]` int8 (scale 0.10196078, zero point -128), output `[1, 1]`
   uint8 (scale 1/256): identical to the stock `okay_nabu` and `hey_jarvis`
@@ -473,52 +723,7 @@ with the tables above: 20.8 % false rejects and no false accepts at cutoff
   3 and 3 on LibriSpeech. The ESP32-S3's optimized kernels are a third
   implementation and were not run.
 
-## Retrain
-
-Everything is in `train/`, numbered in the order it runs. The scripts write
-only under `$WORK` (default `~/hearth-wake-training`, about 40 GB when done)
-and never use the GPU. They need `uv`, `git` and `wget`. `uv` also keeps its
-own package cache outside `$WORK` (about 4 GB for these environments).
-
-```bash
-cd ember-bridge/wake-word/train
-bash run_all.sh                 # every stage, one after another: 2.5 to 3 hours
-# or one stage at a time:
-bash run_all.sh setup           # source checkouts and four Python environments
-bash run_all.sh download        # public data, about 28 GB kept on disk
-bash run_all.sh audio           # background audio to 16 kHz WAV
-bash run_all.sh generate        # wake-phrase, near-miss and held-out clips
-bash run_all.sh features        # augmentation and spectrograms, clean-speech set
-bash run_all.sh train           # stage 1, stage 2, then the checkpoint scoring
-bash run_all.sh evaluate        # the tables above
-bash run_all.sh check           # TensorFlow Lite Micro: load, arena, operators, runtime comparison
-CUTOFF=0.97 WINDOW=5 ARENA=30400 bash run_all.sh export   # writes ../hey_ember.tflite and ../hey_ember.json
-bash run_all.sh sanity          # the sanity check, on the exported files
-```
-
-`LOCKED=1 bash run_all.sh setup` installs the exact package versions of this
-run. Training restarts its step count when run again but continues from the
-saved weights; delete `$WORK/models` to start clean. Sample generation and
-training are not seeded end to end, so a retrain gives a similar model, not
-the same bytes, and a different checkpoint may win.
-
-The working folder of the 2026-12-08 run was left in place with its data,
-features, checkpoints and logs. To stay inside its disk limit, two things that
-`setup` and `download` put back were deleted from it: the clip generator's
-Python environment (`venv-piper`) and the downloaded Piper voices.
-
-To change the phrase lists edit `train/phrases.json`. The most useful next
-steps, in order:
-
-1. Record the family saying "Hey Ember" at the puck (a few dozen clips each,
-   children included), keep some aside as the test set and add the rest to
-   the wake-phrase training clips.
-2. Note what falsely wakes it in the house and add those words, or recordings
-   of them, to the near-miss set. More "hey amber" and "hey emma" clips from
-   more voices is the obvious first addition.
-3. Only then spend time on settings.
-
-## Would a bare "Ember" work?
+### Would a bare "Ember" work?
 
 Not as an always-listening wake word, and no model was trained for it.
 
@@ -536,6 +741,9 @@ Not as an always-listening wake word, and no model was trained for it.
 
 If a shorter phrase is wanted later, an unusual three-syllable one is the
 better trade than dropping "hey".
+
+Penelope is that trade taken one syllable further: four syllables, no common
+word inside it, and on the same tests it beats "Hey Ember" without a "hey".
 
 ## Sources
 

@@ -2,7 +2,7 @@
 """Says WHAT was being said when the model fired on LibriSpeech test-clean.
 
 A false-accept rate alone does not say whether the model is fooled by words
-that sound like the wake phrase ("remember", "a member") or by speech in
+that sound like the wake phrase ("antelope", "penny") or by speech in
 general. LibriSpeech comes with transcripts, so each false accept can be
 placed in its utterance. There is no word alignment: the words shown are the
 ones around the same fraction of the way through the utterance, which is
@@ -23,11 +23,13 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+import wakeword  # beside this script
+
 WORK = Path(os.environ.get("WORK", Path.home() / "hearth-wake-training"))
 SOURCE = WORK / "data" / "librispeech" / "LibriSpeech" / "test-clean"
 CONTEXT_WORDS = 4  # words shown on each side of the estimated position
-# Substrings that make a word a likely sound-alike of "ember".
-SOUND_ALIKES = ("ember", "amber", "umber", "imber", "emma", "embra", "emble")
+# Substrings that make a word a likely sound-alike of the wake word (phrases-<WAKE_ID>.json).
+SOUND_ALIKES = tuple(wakeword.phrases()["sound_alikes"])
 
 
 def load_evaluate():

@@ -46,12 +46,13 @@ def main() -> None:
     parser.add_argument("--voices", default=None, help="comma-separated voice names (default: all English voices)")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--reference", action="store_true",
-                        help="say the stock model's phrase (phrases.json reference_positive) instead: the yardstick set")
+                        help="say the stock model's phrase (phrases-<WAKE_ID>.json reference_positive) instead: the yardstick set")
     args = parser.parse_args()
     out = args.out or (WORK / "samples" / "heldout_kokoro_reference" if args.reference else OUT)
 
-    with open(HERE / "phrases.json", "r", encoding="utf-8") as handle:
-        phrases = json.load(handle)
+    import wakeword  # beside this script: phrases-<WAKE_ID>.json
+
+    phrases = wakeword.phrases()
     # onnxruntime takes every core and pins its own threads (taskset does not
     # hold it back), so the thread count is set here. The machine is shared.
     options = onnxruntime.SessionOptions()

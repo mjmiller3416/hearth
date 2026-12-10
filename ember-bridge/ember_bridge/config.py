@@ -58,7 +58,8 @@ class SatelliteConfig:
     #: Whose puck it is (a household member's first name), when it belongs to one person.
     speaker: str = ""
     #: The id of the wake word the puck should listen for, out of the ones built into its
-    #: firmware ("okay_nabu", "hey_jarvis", "hey_mycroft" on the stock one). Empty: leave it
+    #: firmware ("okay_nabu", "hey_jarvis", "hey_mycroft" on the stock one; "penelope" on a
+    #: custom build with ember-bridge/wake-word/penelope.json). Empty: leave it
     #: as the puck has it.
     wake_word: str = ""
 

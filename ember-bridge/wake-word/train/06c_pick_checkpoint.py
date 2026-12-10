@@ -28,7 +28,7 @@ Runs in the training venv (venv-mww), CPU only:
   python 06c_pick_checkpoint.py --apply        # also make the winner best_weights.weights.h5
   TRAIN=0 bash 06b_train_stage2.sh             # then convert it
 
-On 2026-12-08 the winner was step 11000 of the second stage, the same
+On 2026-12-08 (Hey Ember) the winner was step 11000 of the second stage, the same
 checkpoint microWakeWord had kept, so nothing had to be replaced.
 
 Each conversion is microWakeWord's own (06_train.sh with TRAIN=0) in a scratch
@@ -48,9 +48,11 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+import wakeword  # beside this script
+
 WORK = Path(os.environ.get("WORK", Path.home() / "hearth-wake-training"))
 HERE = Path(__file__).resolve().parent
-STAGE2 = WORK / "models" / "hey_ember_stage2"
+STAGE2 = wakeword.STAGE2
 SCRATCH = WORK / "models" / "_pick"
 WINDOW = 5
 FALSE_ACCEPT_LIMITS = (0.25, 0.5, 1.0, 2.0)  # false accepts per hour

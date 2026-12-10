@@ -3,11 +3,11 @@
 
   python 09_export.py --cutoff 0.97 --window 5 --arena 30400 [--dest <folder>]
 
-Writes <dest>/hey_ember.tflite (the quantized streaming model) and
-<dest>/hey_ember.json (micro_wake_word model manifest, schema version 2:
+Writes <dest>/<WAKE_ID>.tflite (the quantized streaming model) and
+<dest>/<WAKE_ID>.json (micro_wake_word model manifest, schema version 2:
 https://esphome.io/components/micro_wake_word/#model-json). The default
 destination is the folder above this script (ember-bridge/wake-word once the
-scripts are copied there); the model is read from $WORK/models/hey_ember_stage2.
+scripts are copied there); the model is read from $WORK/models/<WAKE_ID>_stage2.
 Needs only the standard library.
 """
 
@@ -17,8 +17,10 @@ import os
 import shutil
 from pathlib import Path
 
-WORK = Path(os.environ.get("WORK", Path.home() / "hearth-wake-training"))
-SOURCE = WORK / "models" / "hey_ember_stage2" / "tflite_stream_state_internal_quant" / "stream_state_internal_quant.tflite"
+import wakeword  # beside this script
+
+SOURCE = wakeword.STAGE2_TFLITE
+NAME = wakeword.WAKE_ID
 
 
 def main() -> None:
@@ -31,13 +33,13 @@ def main() -> None:
     args = parser.parse_args()
 
     args.dest.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(args.source, args.dest / "hey_ember.tflite")
+    shutil.copyfile(args.source, args.dest / f"{NAME}.tflite")
 
     manifest = {
         "type": "micro",
-        "wake_word": "Hey Ember",
+        "wake_word": wakeword.display_name(),
         "author": "Hearth",
-        "model": "hey_ember.tflite",
+        "model": f"{NAME}.tflite",
         "trained_languages": ["en"],
         "version": 2,
         "micro": {
@@ -48,11 +50,11 @@ def main() -> None:
             "minimum_esphome_version": "2024.7.0",
         },
     }
-    with open(args.dest / "hey_ember.json", "w", encoding="utf-8", newline="\n") as handle:
+    with open(args.dest / f"{NAME}.json", "w", encoding="utf-8", newline="\n") as handle:
         json.dump(manifest, handle, indent=2)
         handle.write("\n")
-    size = (args.dest / "hey_ember.tflite").stat().st_size
-    print(f"wrote {args.dest / 'hey_ember.tflite'} ({size} bytes) and hey_ember.json")
+    size = (args.dest / f"{NAME}.tflite").stat().st_size
+    print(f"wrote {args.dest / (NAME + '.tflite')} ({size} bytes) and {NAME}.json")
 
 
 if __name__ == "__main__":

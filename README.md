@@ -47,7 +47,7 @@ and only paired screens can load them.
 
 **Ember, the voice.** Tap the microphone in the bar and ask out loud: what's on
 the calendar, what's for dinner, add milk to the list, set a timer, turn the
-lights on. A screen can also be set to listen for "Hey Ember". See
+lights on. A screen can also be set to listen for "Penelope". See
 [Ember](#ember-the-voice-assistant).
 
 **Screen off hours.** Any screen can turn itself off on a schedule (Settings →

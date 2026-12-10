@@ -1,11 +1,12 @@
-# microWakeWord training configuration for "Hey Ember", SECOND STAGE.
+# microWakeWord training configuration for the wake word, SECOND STAGE.
+# WAKE_ID below is replaced by 06_train.sh (default "penelope").
 # Continues from the first stage's best checkpoint (06b_train_stage2.sh copies
 # it in). Same model, same data, plus clean close-miked speech as a negative
 # set and in the validation set. Differences from training_parameters.yaml are
 # commented; everything else is identical.
 
 window_step_ms: 10
-train_dir: models/hey_ember_stage2
+train_dir: models/WAKE_ID_stage2
 
 features:
   # Sampling weight 4 (first stage: 3) so the wake phrase stays about a tenth

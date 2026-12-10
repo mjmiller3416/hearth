@@ -27,7 +27,7 @@ Why:
   more code than talking to the puck directly, and it would put a second assistant between
   the family and Ember.
 - The stock firmware works for this. No rebuild is needed to start. A rebuild is needed only
-  for a custom "Hey Ember" wake word (section 6.4).
+  for a custom "Penelope" wake word (section 6.4).
 
 What it costs: the bridge has to behave like Home Assistant on the wire, and that behavior
 is defined by firmware source code, not by a published specification. A firmware update can
@@ -303,20 +303,23 @@ takes its first key over an unencrypted connection (2026.7 was not checked). `ad
 the all-zeros key first and falls back to the unencrypted way. ESPHome's source says the
 unencrypted way is to be removed after 2027.2.0.
 
-### 6.4 Custom firmware, for "Hey Ember"
+### 6.4 Custom firmware, for "Penelope"
 
 A custom wake word has to be compiled in. That means building the firmware with ESPHome and
-flashing it. The model is `ember-bridge/wake-word/hey_ember.tflite` with its manifest
-`hey_ember.json`, trained on 2026-12-08 from synthetic voices only. Its README has the
-recipe and the numbers: on voices it never heard it woke on 81 to 89 % of quiet clips and
-61 to 69 % of noisy ones, with 6 false wakes in 20 hours of other speech, and "Hey Amber"
-wakes it about one time in three. It has not been compiled into firmware or tried with a
-real voice, so expect to adjust its cutoff after a few days of use.
+flashing it. The model is `ember-bridge/wake-word/penelope.tflite` with its manifest
+`penelope.json` (id `penelope`), trained on 2026-12-09 from synthetic voices only. Its
+README has the recipe and the numbers: on voices it never heard it woke on 92 to 98 % of
+quiet clips and 76 to 87 % of noisy ones, with 6 false wakes in 20 hours of other speech,
+and near-misses ("develop", "calliope", "penny", the family's names) wake it on well under
+1 % of tries. Being one word, it also wakes when someone talks about Penelope. It has not
+been compiled into firmware or tried with a real voice, so expect to adjust its cutoff
+after a few days of use. The first model, `hey_ember.tflite` (2026-12-08), is kept in the
+same folder for history.
 
 The overlay below was validated with `esphome config` (ESPHome 2026.11.2) on 2026-12-08,
-with a stock model standing in for the Hey Ember model. It merged as expected: the name and
+with a stock model standing in for the custom model. It merged as expected: the name and
 the key replace the stock values, and the new model is appended after the stock ones, so
-"Okay Nabu" stays the default until the bridge's `wake_word` setting chooses `hey_ember`.
+"Okay Nabu" stays the default until the bridge's `wake_word` setting chooses `penelope`.
 **It has not been compiled or flashed.** Lines marked `unverified` carry a guess that
 validation cannot check.
 
@@ -346,10 +349,10 @@ time:
 
 micro_wake_word:
   models:
-    # A path beside this YAML: copy hey_ember.json and hey_ember.tflite from
+    # A path beside this YAML: copy penelope.json and penelope.tflite from
     # ember-bridge/wake-word/ into a "wake-word" folder there. Unverified.
-    - model: wake-word/hey_ember.json
-      id: hey_ember
+    - model: wake-word/penelope.json
+      id: penelope
 ```
 
 `secrets.yaml` beside it holds `wifi_ssid`, `wifi_password` and `ember_api_key`. A remote
@@ -367,7 +370,7 @@ Things to know before building:
 - The build made this way is the non-factory one. It has no Improv and no self-update. The
   Wi-Fi details are in the YAML, and updates are new builds.
 - The stock YAML's wake word sensitivity control names `okay_nabu`, `hey_jarvis` and
-  `hey_mycroft`. The overlay keeps all three for that reason. `hey_ember` uses the cutoff in
+  `hey_mycroft`. The overlay keeps all three for that reason. `penelope` uses the cutoff in
   its own manifest.
 - Commands, not run: install ESPHome in its own environment
   (`uv venv ~/.local/share/esphome-venv`, `uv pip install --python

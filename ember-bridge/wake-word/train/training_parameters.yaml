@@ -1,11 +1,13 @@
-# microWakeWord training configuration for "Hey Ember", FIRST STAGE.
+# microWakeWord training configuration for the wake word, FIRST STAGE.
+# WAKE_ID below is replaced by 06_train.sh (default "penelope"; the first
+# model, 2026-12-08, was "hey_ember").
 # Paths are relative to the working folder ($WORK, ~/hearth-wake-training);
 # 06_train.sh runs from there. Based on the config cell of
 # notebooks/basic_training_notebook.ipynb; every difference is commented.
 # The second stage (training_parameters_stage2.yaml) continues from this one.
 
 window_step_ms: 10
-train_dir: models/hey_ember
+train_dir: models/WAKE_ID
 
 features:
   # Wake phrase, training copies. One stored spectrogram per augmented clip
@@ -27,9 +29,9 @@ features:
     truth: true
     truncation_strategy: truncate_start
     type: mmap
-  # Near-miss phrases ("hey amber", "remember", "hey, remember", ...). Not in
+  # Near-miss phrases (phrases-<WAKE_ID>.json: "penny", "antelope", ...). Not in
   # the notebook. Penalty 0.5 so a near-miss costs half of what ambient speech
-  # does once negative_class_weight is applied: "hey amber" is one vowel away
+  # does once negative_class_weight is applied: for Hey Ember, "hey amber" was one vowel away
   # and a full-weight penalty trades too much recall for it.
   - features_dir: features/hardneg_train
     sampling_weight: 4.0

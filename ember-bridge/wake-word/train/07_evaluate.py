@@ -14,7 +14,7 @@ What it measures:
             word: DiPCo (5.3 h, dinner-party speech, never seen in training),
             CHiME-6 dev/eval (9.7 h; 3.0 h of it chose the checkpoint) and
             LibriSpeech test-clean (5.4 h read speech, never seen).
-  positive  false rejects on the held-out 10 % of generated "Hey Ember" clips
+  positive  false rejects on the held-out 10 % of generated wake-word clips
             (same generator as training, augmented with noise/reverb).
   hardneg   how many held-out near-miss clips fire (same generator, augmented).
   heldout   the sanity check: voices that were never trained on (stock Piper
@@ -39,11 +39,11 @@ from pathlib import Path
 
 import numpy as np
 
+import wakeword  # beside this script
+
 WORK = Path(os.environ.get("WORK", Path.home() / "hearth-wake-training"))
 # The second training stage is the model that ships; pass --model for another.
-DEFAULT_MODEL = (
-    WORK / "models" / "hey_ember_stage2" / "tflite_stream_state_internal_quant" / "stream_state_internal_quant.tflite"
-)
+DEFAULT_MODEL = wakeword.STAGE2_TFLITE
 
 STRIDE = 3  # feature frames per inference (the model's first-layer stride)
 STEP_S = 0.010  # feature step

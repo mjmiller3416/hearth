@@ -7,7 +7,8 @@
 # Needs: uv (~/.local/bin/uv), git, wget. WSL's own python3 has no venv
 # module, which is why uv makes the environments (and fetches Python 3.11).
 #
-# The exact package versions of the run that produced hey_ember.tflite are in
+# The exact package versions of the run that produced hey_ember.tflite (and
+# penelope.tflite, 2026-12-09) are in
 # requirements-{mww,piper,tflm,kokoro}.lock.txt.
 # Set LOCKED=1 to install those instead of the newest versions.
 set -euo pipefail

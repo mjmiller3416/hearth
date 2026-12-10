@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Trains the "Hey Ember" model, converts it to the quantized streaming TFLite
+# Trains the wake word model (WAKE_ID, default penelope), converts it to the quantized streaming TFLite
 # model and runs microWakeWord's own streaming test (DiPCo ambient set).
 #
 #   bash 06_train.sh                 # train, convert, test
@@ -21,7 +21,18 @@ WORK="${WORK:-$HOME/hearth-wake-training}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG="${CONFIG:-$HERE/training_parameters.yaml}"
 TRAIN="${TRAIN:-1}"
+WAKE_ID="${WAKE_ID:-penelope}"
 cd "$WORK"
+
+# The YAML files say "train_dir: models/WAKE_ID..."; such a config is copied
+# with the real id filled in. A uniquely named copy: 06c_pick_checkpoint.py runs
+# several conversions at once, each with its own config.yaml.
+if grep -q "models/WAKE_ID" "$CONFIG"; then
+  mkdir -p "$WORK/logs/configs"
+  RENDERED="$(mktemp "$WORK/logs/configs/${WAKE_ID}_$(basename "$CONFIG" .yaml)_XXXXXX.yaml")"
+  sed "s#models/WAKE_ID#models/${WAKE_ID}#" "$CONFIG" > "$RENDERED"
+  CONFIG="$RENDERED"
+fi
 
 AVAILABLE_GB=$(free -g | awk '/^Mem:/ {print $7}')
 if [ "$AVAILABLE_GB" -lt 12 ]; then

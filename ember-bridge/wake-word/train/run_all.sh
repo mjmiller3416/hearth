@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
-# The whole "Hey Ember" recipe, in the order it was run on 2026-12-08.
-# Each heavy step runs in a memory-limited systemd scope; nothing uses the GPU.
+# The whole wake word recipe, in the order it was run (Hey Ember 2026-12-08,
+# Penelope 2026-12-09). Each heavy step runs in a memory-limited systemd
+# scope; nothing uses the GPU.
 #
 #   bash run_all.sh            # everything, 2.5 to 3 hours on a 24-thread CPU
+#   WAKE_ID=hey_ember bash run_all.sh   # another word: phrases-<WAKE_ID>.json
 #   bash run_all.sh train      # one stage: setup | download | audio | generate |
 #                              # features | train | evaluate | check | export |
 #                              # sanity
 #
 # Before the export stage, read the tables that "evaluate" prints and set
 # CUTOFF and WINDOW (defaults are the values chosen for the first model).
+#
+# Steps that do not depend on the phrase (the reference "hey jarvis" sets, the
+# ambient, LibriSpeech and clean-speech features) are skipped when their
+# output already exists, so a new word only regenerates its own clips,
+# features and models. Move the old word's samples/, features/{positive,
+# hardneg}_* and models/ out first (they are reused by name).
 set -euo pipefail
 export WORK="${WORK:-$HOME/hearth-wake-training}"
+export WAKE_ID="${WAKE_ID:-penelope}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STAGE="${1:-all}"
 CUTOFF="${CUTOFF:-0.97}"
 WINDOW="${WINDOW:-5}"
 ARENA="${ARENA:-30400}"
-MODEL="$WORK/models/hey_ember_stage2/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
+MODEL="$WORK/models/${WAKE_ID}_stage2/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
 
 scoped() { # scoped <MemoryMax> <MemoryHigh> <command...>
   local max="$1" high="$2"; shift 2
@@ -44,20 +53,31 @@ if want audio; then
 fi
 if want generate; then
   scoped 10G 8G bash "$HERE/run_generation.sh"
-  scoped 4G 3G env CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=4 \
-    venv-piper/bin/python "$HERE/03_generate_samples.py" reference 2>&1 | grep -v DEBUG
+  if [ ! -s samples/heldout_reference/manifest.tsv ]; then
+    scoped 4G 3G env CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=4 \
+      venv-piper/bin/python "$HERE/03_generate_samples.py" reference 2>&1 | grep -v DEBUG
+  fi
   # A second engine for an independent held-out set. It limits its own threads.
   scoped 4G 3G env KOKORO_THREADS=4 venv-kokoro/bin/python "$HERE/03b_generate_kokoro.py"
-  scoped 4G 3G env KOKORO_THREADS=4 venv-kokoro/bin/python "$HERE/03b_generate_kokoro.py" --reference
+  if [ ! -s samples/heldout_kokoro_reference/manifest.tsv ]; then
+    scoped 4G 3G env KOKORO_THREADS=4 venv-kokoro/bin/python "$HERE/03b_generate_kokoro.py" --reference
+  fi
 fi
 if want features; then
   scoped 10G 8G bash "$HERE/run_features.sh"
-  scoped 4G 3G env CUDA_VISIBLE_DEVICES="-1" TF_CPP_MIN_LOG_LEVEL=2 \
-    venv-mww/bin/python "$HERE/05_make_validation_subset.py"
-  scoped 4G 3G env CUDA_VISIBLE_DEVICES="-1" TF_CPP_MIN_LOG_LEVEL=2 \
-    venv-mww/bin/python "$HERE/05b_make_librispeech_features.py"
+  # The rest does not depend on the phrase: made once, kept for every word.
+  if [ ! -d features/ambient_small/validation_ambient ]; then
+    scoped 4G 3G env CUDA_VISIBLE_DEVICES="-1" TF_CPP_MIN_LOG_LEVEL=2 \
+      venv-mww/bin/python "$HERE/05_make_validation_subset.py"
+  fi
+  if [ ! -d features/librispeech_test_clean/testing_ambient ]; then
+    scoped 4G 3G env CUDA_VISIBLE_DEVICES="-1" TF_CPP_MIN_LOG_LEVEL=2 \
+      venv-mww/bin/python "$HERE/05b_make_librispeech_features.py"
+  fi
   # Clean-speech negatives and the mixed validation set (second stage).
-  scoped 4G 3G bash "$HERE/run_clean_speech.sh"
+  if [ ! -d features/ambient_mixed/validation_ambient ]; then
+    scoped 4G 3G bash "$HERE/run_clean_speech.sh"
+  fi
 fi
 if want train; then
   # Both scripts open their own 10 GB scope. Training restarts its step count

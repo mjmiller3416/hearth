@@ -19,7 +19,7 @@ The arena an ESP32-S3 needs is not identical to a 64-bit PC's, so the number
 is only useful next to the same measurement for the stock models, whose
 manifests state what works on the device. Pass those as extra arguments:
 
-  python 08_check_tflm.py hey_ember.tflite path/to/hey_jarvis.tflite ...
+  python 08_check_tflm.py penelope.tflite path/to/hey_jarvis.tflite ...
 """
 
 import subprocess

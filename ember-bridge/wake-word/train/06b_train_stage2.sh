@@ -12,8 +12,9 @@
 set -euo pipefail
 WORK="${WORK:-$HOME/hearth-wake-training}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-STAGE1="$WORK/models/hey_ember"
-STAGE2="$WORK/models/hey_ember_stage2"
+WAKE_ID="${WAKE_ID:-penelope}"
+STAGE1="$WORK/models/$WAKE_ID"
+STAGE2="$WORK/models/${WAKE_ID}_stage2"
 
 if [ "${TRAIN:-1}" = 1 ] && [ ! -d "$STAGE2/restore" ]; then
   BEST=$(python3 - "$STAGE1" <<'PY'
