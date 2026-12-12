@@ -17,6 +17,7 @@ import {
   setContext,
   stop,
   subscribe,
+  watchRelay,
   watchStatus,
   type EmberState,
 } from "@/lib/ember/client";
@@ -55,6 +56,13 @@ export function EmberMount() {
   useEffect(() => {
     setContext({ speaker: lens?.key ?? null, device });
   }, [lens, device]);
+
+  // The wall speaks for the household's Voice PE puck: the puck hears, the
+  // wall shows the turn and says the answer through its own speaker.
+  useEffect(() => {
+    if (!configured || device !== "wall") return;
+    return watchRelay(device);
+  }, [configured, device]);
 
   // Someone is being answered: the wall must not wander back to Today meanwhile.
   useIdleHold(state.open || state.phase !== "idle", HOLD_MS);

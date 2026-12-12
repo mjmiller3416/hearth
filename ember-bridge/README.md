@@ -280,7 +280,7 @@ Config keys (none of them are in `config.example.json`):
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `satellites` | `[]` | A list of pucks. Each is an object: `name` (for the logs and commands), `host` (the puck's IP address), and optionally `port` (6053), `encryption_key` (written by `adopt`, never by hand), `room` (words Claude can use, such as "kitchen speaker"), `speaker` (a household member's first name, when the puck is one person's) and `wake_word` (the id of a wake word built into the firmware, such as `hey_jarvis`). |
+| `satellites` | `[]` | A list of pucks. Each is an object: `name` (for the logs and commands), `host` (the puck's IP address), and optionally `port` (6053), `encryption_key` (written by `adopt`, never by hand), `room` (words Claude can use, such as "kitchen speaker"), `speaker` (a household member's first name, when the puck is one person's) `wake_word` (the id of a wake word built into the firmware, such as `hey_jarvis`, or `penelope` on the build in `firmware/`) and `speak_on` (`wall`: that Hearth screen shows the puck's turns and says the answers through its own speaker; the puck answers itself when no wall is open; docs/ember-satellite.md 9.1). |
 | `satellite_audio_url` | none | The address a puck fetches speech from, as the puck sees it: `http://<this PC's LAN address>:8455`. Without it a puck hears nothing. |
 | `satellite_audio_bind` | `127.0.0.1` | Where the bridge listens for those fetches inside WSL. Windows forwards the LAN port to it. |
 | `satellite_audio_port` | `8455` | The port for both. |

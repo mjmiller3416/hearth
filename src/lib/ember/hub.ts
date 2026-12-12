@@ -65,7 +65,27 @@ export interface Turn {
   events: EmberEvent[];
   /** Wake-ups for whoever is reading the stream. */
   listeners: Set<() => void>;
+  /**
+   * Set on a turn a puck heard and a screen speaks (`relayTurn`): what the
+   * screen said once it had finished playing the reply, or null until then.
+   */
+  played: { expectsReply: boolean } | null;
+  /** True for a puck's turn spoken by a screen. */
+  relayed: boolean;
 }
+
+/**
+ * What a screen that speaks for a puck is told (docs/ember-satellite.md,
+ * "Speaking on a screen"): the puck heard the name (`wake`, so the screen
+ * shows it is listening and turns its music down), the question is a turn to
+ * follow (`turn`), nobody said anything after all (`idle`), or the person
+ * stopped it at the puck (`stop`).
+ */
+export type RelayMessage =
+  | { type: "wake" }
+  | { type: "turn"; id: string; conversation: string }
+  | { type: "idle" }
+  | { type: "stop"; id: string };
 
 interface HubState {
   turns: Map<string, Turn>;
@@ -76,12 +96,15 @@ interface HubState {
   recent: number[];
   /** The bridge's last word on who has taught it their voice, or null since this process started. */
   voices: VoicesSummary | null;
+  /** Screens that speak for a puck, by kind of screen ("wall"): each one's open stream. */
+  relays: Map<string, Set<(message: RelayMessage) => void>>;
 }
 
 const g = globalThis as typeof globalThis & { __hearthEmber?: HubState };
-g.__hearthEmber ??= { turns: new Map(), queue: [], waiters: new Set(), bridgeSeenAt: 0, recent: [], voices: null };
+g.__hearthEmber ??= { turns: new Map(), queue: [], waiters: new Set(), bridgeSeenAt: 0, recent: [], voices: null, relays: new Map() };
 const hub = g.__hearthEmber;
 hub.voices ??= null;
+hub.relays ??= new Map();
 
 /** The bridge says who has taught it their voice (it posts on start, on change, and every few minutes). */
 export function setVoices(summary: VoicesSummary): void {
@@ -178,6 +201,8 @@ export function createTurn(input: {
     endedAt: null,
     events: [],
     listeners: new Set(),
+    played: null,
+    relayed: false,
   };
   hub.turns.set(turn.id, turn);
 
@@ -221,6 +246,95 @@ export function nextTurn(waitMs: number, signal: AbortSignal): Promise<Turn | nu
     const timer = setTimeout(() => settle(null), waitMs);
     signal.addEventListener("abort", onAbort, { once: true });
     hub.waiters.add(settle);
+  });
+}
+
+// ── Speaking for a puck ─────────────────────────────────────────────────────
+// A Voice PE puck hears the question; a screen in the same room (the wall,
+// with its Bluetooth speaker) shows and speaks the answer. The screen keeps a
+// stream open (`openRelay`); the bridge says when the puck heard the name and
+// hands the recording over as an ordinary turn for that screen (`relayTurn`),
+// which the bridge then takes back through `nextTurn` like any other.
+
+/** A screen starts speaking for pucks. Returns the call that stops it. */
+export function openRelay(device: string, send: (message: RelayMessage) => void): () => void {
+  let screens = hub.relays.get(device);
+  if (!screens) hub.relays.set(device, (screens = new Set()));
+  screens.add(send);
+  return () => {
+    screens.delete(send);
+  };
+}
+
+/** How many screens of this kind are speaking for pucks right now. */
+export function relayScreens(device: string): number {
+  return hub.relays.get(device)?.size ?? 0;
+}
+
+/** Tell every screen of this kind. Returns how many were told. */
+export function tellRelay(device: string, message: RelayMessage): number {
+  const screens = [...(hub.relays.get(device) ?? [])];
+  for (const send of screens) send(message);
+  return screens.length;
+}
+
+/**
+ * The bridge hands over what a puck heard, for a screen of kind `device` to
+ * speak. Refused (409) when no such screen is listening: the puck then answers
+ * by itself. The turn goes to the bridge like a screen's own.
+ */
+export function relayTurn(input: { audio: Buffer; device: string; conversation: string | null; speaker: TurnSpeaker | null }): CreateResult {
+  if (relayScreens(input.device) === 0) return { ok: false, status: 409, error: "No screen is speaking for the puck." };
+  const created = createTurn({ kind: "audio", audio: input.audio, text: null, wake: false, device: input.device, speaker: input.speaker, conversation: input.conversation });
+  if (!created.ok) return created;
+  created.turn.relayed = true;
+  tellRelay(input.device, { type: "turn", id: created.turn.id, conversation: created.turn.conversation });
+  return created;
+}
+
+/** How long past a relayed turn's end the screen has to say it finished playing it. */
+const PLAYED_GRACE_MS = 30_000;
+
+/** The screen has finished playing a relayed turn's reply. */
+export function markPlayed(id: string, expectsReply: boolean): boolean {
+  const turn = hub.turns.get(id);
+  if (!turn || !turn.relayed) return false;
+  turn.played ??= { expectsReply };
+  notify(turn);
+  return true;
+}
+
+/**
+ * The bridge waits, up to `waitMs`, for the screen to finish playing a relayed
+ * turn. Resolves with what the screen said, `ended` when the turn ended with
+ * nothing to play (an error, or stopped), or null when the wait ran out.
+ */
+export function whenPlayed(id: string, waitMs: number, signal: AbortSignal): Promise<{ expectsReply: boolean } | "ended" | null> {
+  const turn = hub.turns.get(id);
+  if (!turn) return Promise.resolve("ended");
+  const answer = () => {
+    if (turn.played) return turn.played;
+    // Ended without anything to play: an error the screen says itself, or a stop.
+    if (turn.cancelled) return "ended" as const;
+    // Ended long ago and no screen said so: the screen went away mid-turn.
+    if (turn.endedAt !== null && Date.now() - turn.endedAt > PLAYED_GRACE_MS) return "ended" as const;
+    return null;
+  };
+  const now = answer();
+  if (now) return Promise.resolve(now);
+  return new Promise((resolve) => {
+    const settle = () => {
+      const result = answer();
+      if (!result && !signal.aborted && Date.now() < deadline) return;
+      clearTimeout(timer);
+      turn.listeners.delete(settle);
+      signal.removeEventListener("abort", settle);
+      resolve(result);
+    };
+    const deadline = Date.now() + waitMs;
+    const timer = setTimeout(settle, waitMs);
+    turn.listeners.add(settle);
+    signal.addEventListener("abort", settle, { once: true });
   });
 }
 

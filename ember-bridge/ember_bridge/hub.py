@@ -1,7 +1,8 @@
 """The hub's bridge API (docs/ember.md), as the bridge calls it.
 
-Four calls, all with the bridge's bearer token: wait for a turn, post a turn's events, list
-Hearth's tools, run one. Nothing here retries: the callers know what a failure means for them.
+All with the bridge's bearer token: wait for a turn, post a turn's events, list Hearth's
+tools, run one, read the household, report voices, and hand a puck's turn to a screen (the
+relay). Nothing here retries: the callers know what a failure means for them.
 """
 
 from __future__ import annotations
@@ -59,10 +60,11 @@ class HubClient:
     async def _request(self, method: str, path: str, *, timeout: float | None = None, **kwargs: Any) -> httpx.Response:
         """One call. Raises HubUnavailable for anything worth retrying; returns every other answer."""
         options: dict[str, Any] = dict(kwargs)
+        headers = {**self._headers, **options.pop("headers_extra", {})}
         if timeout is not None:
             options["timeout"] = httpx.Timeout(timeout, connect=5.0)
         try:
-            response = await self._client.request(method, self.base_url + path, headers=self._headers, **options)
+            response = await self._client.request(method, self.base_url + path, headers=headers, **options)
         except httpx.HTTPError as exc:
             raise HubUnavailable(type(exc).__name__) from exc
         if response.status_code >= 500 or response.status_code == 429:
@@ -171,3 +173,72 @@ class HubClient:
             self.log.warning("voices.post_failed", status=response.status_code)
             return False
         return True
+
+    # ------------------------------------------------------------------ a puck speaking on a screen
+    # docs/ember-satellite.md, "Speaking on a screen": the puck hears, a Hearth screen (the
+    # wall) shows the turn and says the answer through its own speaker.
+
+    async def relay_event(self, device: str, event: str) -> int:
+        """Tell the screens of kind `device` that a puck heard the name ("wake") or that
+        nothing more is coming ("idle"). Returns how many screens heard it (0: none open)."""
+        response = await self._request(
+            "POST", f"/api/ember/bridge/relay?device={device}", json={"event": event}, timeout=5.0
+        )
+        if response.status_code == 404:
+            return 0  # an older Hearth without the relay
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            screens = response.json().get("screens")
+        except ValueError:
+            return 0
+        return screens if isinstance(screens, int) else 0
+
+    async def relay_turn(
+        self, device: str, wav: bytes, conversation: str | None, speaker: str | None
+    ) -> dict[str, Any] | None:
+        """Hand what a puck heard to a screen of kind `device`, as a turn it follows.
+
+        Returns `{id, conversation, screens}`, or None when no such screen is open (409) or
+        this Hearth has no relay (404): the puck then answers by itself. The turn itself comes
+        back to the bridge through `next_turn`, like a screen's.
+        """
+        params: dict[str, str] = {"device": device}
+        if conversation:
+            params["conversation"] = conversation
+        if speaker:
+            params["speaker"] = speaker
+        response = await self._request(
+            "POST", "/api/ember/bridge/relay", params=params, content=wav,
+            headers_extra={"content-type": "audio/wav"}, timeout=10.0,
+        )  # fmt: skip
+        if response.status_code in (404, 409):
+            return None
+        if response.status_code != 201:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise HubUnavailable("the hub's answer wasn't JSON") from exc
+        return body if isinstance(body, dict) and isinstance(body.get("id"), str) else None
+
+    async def relay_played(self, turn_id: str, wait: int = 60) -> dict[str, Any]:
+        """Wait up to `wait` seconds for the screen to finish saying a relayed turn.
+
+        `{played: true, expects_reply}` once it has; `{played: false, ended: true}` when the
+        turn ended with nothing to play; `{played: false, ended: false}` when the wait ran out.
+        """
+        response = await self._request("GET", f"/api/ember/bridge/relay/{turn_id}?wait={int(wait)}", timeout=wait + 15.0)
+        if response.status_code == 404:
+            return {"played": False, "ended": True}
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise HubUnavailable("the hub's answer wasn't JSON") from exc
+        return body if isinstance(body, dict) else {"played": False, "ended": False}
+
+    async def relay_stop(self, turn_id: str) -> None:
+        """The person stopped it at the puck: the screen stops too."""
+        await self._request("DELETE", f"/api/ember/bridge/relay/{turn_id}", timeout=5.0)

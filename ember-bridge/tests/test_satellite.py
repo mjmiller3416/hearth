@@ -780,3 +780,149 @@ def test_the_real_client_still_has_the_calls_this_module_makes() -> None:
     assert link._error(api.core.RequiresEncryptionAPIError("x")).reason == "needs_key"
     assert link._error(api.core.SocketAPIError("x")).reason == "unreachable"
     assert link._error(ValueError("x")).reason == "failed"
+
+
+# ---------------------------------------------------------------------------- speaking on a screen
+# docs/ember-satellite.md, "Speaking on a screen": with `speak_on`, the puck only hears, and
+# a Hearth screen (the wall, with its Bluetooth speaker) shows the turn and says the answer.
+
+#: What the puck is sent for a run a screen answered.
+RELAYED_RUN = ["RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "INTENT_END", "RUN_END"]
+
+
+def on_the_wall(config: Config, speaker: str = "") -> Config:
+    """The test settings plus one puck whose answers the wall says."""
+    puck = SatelliteConfig(name="kitchen", host="192.0.2.10", room="kitchen speaker", speak_on="wall", speaker=speaker)
+    return replace(config, satellites=(puck,), satellite_audio_port=0, satellite_audio_format="wav")
+
+
+def test_a_puck_that_speaks_on_the_wall_hands_its_question_to_the_wall(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    brain = FakeBrain(lambda words: reply("The puck should not answer this."))
+    stt = ScriptedStt("nothing")
+
+    async def scenario() -> Any:
+        async with serving(on_the_wall(config, speaker="Maryann"), puck, brain, stt) as rig:
+            await puck.wake()
+            run = rig.satellite.current
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END, timeout=5)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert puck.names() == RELAYED_RUN, "the ring thinks until the wall is done, then goes idle"
+    assert run.outcome == "answered on screen"
+    # The wall was told at the wake word, before anything was said, so it turned its music down.
+    assert hub.relay_events == [("wall", "wake")]
+    # The recording became one hub turn for the wall, which the bridge's own loop answers.
+    ((turn_id, query),) = hub.relayed
+    assert query["device"] == "wall" and query["speaker"] == "maryann" and "conversation" not in query
+    body = hub.turns[turn_id].body
+    assert body["kind"] == "audio" and body["device"] == "wall" and body["wake"] is False
+    with wave.open(io.BytesIO(__import__("base64").b64decode(body["audio_b64"])), "rb") as heard:
+        assert heard.getframerate() == 16000 and 1.4 <= heard.getnframes() / 16000 <= 2.6
+    # The puck itself transcribed nothing, asked nothing and played nothing.
+    assert stt.heard == [] and brain.asked == [] and puck.fetches == [] and voice.speaks == []
+    # The conversation is the hub's, so the next question within five minutes continues it.
+    assert puck.data(Event.INTENT_END) == {"conversation_id": body["conversation"], "continue_conversation": "0"}
+
+
+def test_a_question_the_wall_asked_is_answered_into_the_puck(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    hub.relay_auto = {"expects_reply": True}
+
+    async def scenario() -> tuple[bool, bool]:
+        async with serving(on_the_wall(config), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await puck.wake()
+            first = rig.satellite.current
+            await puck.say(A_QUESTION)
+            # The puck plays a moment of silence, then listens again by itself.
+            await puck.wait_for(Event.RUN_START, count=2)
+            second = rig.satellite.current
+            hub.relay_auto = {"expects_reply": False}
+            await puck.say(quiet(0.2) + talking(0.8) + quiet(1.0))
+            await puck.wait_for(Event.RUN_END, count=2)
+            await settled(rig.satellite)
+            return first.follow_up, second.follow_up
+
+    assert asyncio.run(scenario()) == (False, True)
+    first_turn, second_turn = [turn_id for turn_id, _query in hub.relayed]
+    conversation = hub.turns[first_turn].body["conversation"]
+    # The answer to the question is in the same conversation on the hub.
+    assert hub.relayed[1][1]["conversation"] == conversation
+    assert hub.turns[second_turn].body["conversation"] == conversation
+    assert puck.names() == [
+        "RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "INTENT_END", "TTS_END", "RUN_END",
+    ] + RELAYED_RUN  # fmt: skip
+    assert puck.data(Event.INTENT_END, 0) == {"conversation_id": conversation, "continue_conversation": "1"}
+    (cue,) = puck.fetches
+    assert cue.complete and cue.status == 200, "the silence was fetched and played"
+    assert hub.relay_events == [("wall", "wake"), ("wall", "wake")]
+
+
+def test_without_a_wall_open_the_puck_answers_by_itself(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 0
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+
+    async def scenario() -> None:
+        async with serving(on_the_wall(config), puck, brain, ScriptedStt("what time is it")) as rig:
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await puck.wait_fetched()
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == WHOLE_RUN
+    assert hub.relay_events == [("wall", "wake")] and hub.relayed == []
+    assert [words for _conversation, words in brain.asked] == ["what time is it"]
+
+
+def test_nobody_speaking_after_the_name_lets_the_wall_go_back(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+
+    async def scenario() -> None:
+        async with serving(on_the_wall(config), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await puck.wake()
+            await puck.say(quiet(8.5))
+            await puck.wait_for(Event.RUN_END, timeout=3)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert puck.names() == ["RUN_START", "STT_START", "RUN_END"]
+    assert hub.relay_events == [("wall", "wake"), ("wall", "idle")] and hub.relayed == []
+
+
+def test_stopping_the_puck_stops_the_wall(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    hub.relay_auto = None  # the wall is still talking
+
+    async def scenario() -> Any:
+        async with serving(on_the_wall(config), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await puck.wake()
+            run = rig.satellite.current
+            await puck.say(A_QUESTION)
+            deadline = time.monotonic() + 5
+            while not hub.relayed:
+                assert time.monotonic() < deadline, "the question never reached the wall"
+                await asyncio.sleep(0.01)
+            await puck.press_stop()
+            await puck.wait_for(Event.RUN_END, timeout=3)
+            await settled(rig.satellite)
+            deadline = time.monotonic() + 3
+            while not hub.relay_stops:
+                assert time.monotonic() < deadline, "the wall was never told to stop"
+                await asyncio.sleep(0.01)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "stopped"
+    ((turn_id, _query),) = hub.relayed
+    assert hub.relay_stops == [turn_id] and hub.turns[turn_id].cancelled
+    assert puck.names()[-1] == "RUN_END"

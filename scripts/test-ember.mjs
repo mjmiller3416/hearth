@@ -276,6 +276,93 @@ async function run() {
     check("nothing typed → 400", empty.status === 400);
   }
 
+  console.log("A puck heard it, the wall says it");
+  {
+    /** A screen keeps the relay stream open; its messages arrive in `got`. */
+    const openWall = () => {
+      const got = [];
+      const abort = new AbortController();
+      const done = (async () => {
+        const res = await asDevice("/api/ember/relay?device=wall", { signal: abort.signal });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { value, done: finished } = await reader.read();
+          if (finished) break;
+          buffer += decoder.decode(value, { stream: true });
+          let cut;
+          while ((cut = buffer.indexOf("\n\n")) >= 0) {
+            const block = buffer.slice(0, cut);
+            buffer = buffer.slice(cut + 2);
+            for (const line of block.split("\n")) if (line.startsWith("data: ")) got.push(JSON.parse(line.slice(6)));
+          }
+        }
+      })().catch(() => {});
+      return { got, close: () => abort.abort(), done };
+    };
+    const until = async (cond, ms = 3000) => {
+      const end = Date.now() + ms;
+      while (!cond() && Date.now() < end) await sleep(25);
+      return cond();
+    };
+    const relay = (body) => asBridge("/api/ember/bridge/relay?device=wall", json(body));
+    const handOver = (query = "") =>
+      asBridge(`/api/ember/bridge/relay?device=wall${query}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: wav(1) });
+
+    check("the relay stream needs the device cookie", (await fetch(`${BASE}/api/ember/relay?device=wall`)).status === 401);
+    check("the relay routes need the bridge token", (await asDevice("/api/ember/bridge/relay?device=wall", json({ event: "wake" }))).status === 401);
+    const lonely = await relay({ event: "wake" });
+    check("with no wall open the bridge hears 0 screens", lonely.status === 200 && (await lonely.json()).screens === 0);
+    check("a recording with no wall open → 409 (the puck answers itself)", (await handOver()).status === 409);
+
+    const wall = openWall();
+    await sleep(300);
+    const woke = await relay({ event: "wake" });
+    check("the open wall is counted", (await woke.json()).screens === 1);
+    check("the wall hears the wake at once", await until(() => wall.got.some((m) => m.type === "wake")));
+    await relay({ event: "idle" });
+    check("and that nobody spoke", await until(() => wall.got.some((m) => m.type === "idle")));
+
+    const waiting = next(10);
+    await sleep(200);
+    const handed = await handOver("&speaker=maryann");
+    const made = await handed.json();
+    const turn = await waiting;
+    check("the recording becomes a turn for the wall", handed.status === 201 && /^t_/.test(made.id) && /^c_/.test(made.conversation) && made.screens === 1);
+    check("the bridge is handed it like any wall turn", turn?.id === made.id && turn.kind === "audio" && turn.device === "wall" && turn.wake === false && turn.speaker?.key === "maryann");
+    check("the wall is told which turn to follow", await until(() => wall.got.some((m) => m.type === "turn" && m.id === made.id && m.conversation === made.conversation)));
+    const early = await asBridge(`/api/ember/bridge/relay/${made.id}?wait=1`);
+    check("not played yet: the wait runs out", early.status === 200 && (await early.json()).played === false);
+    const waitPlayed = asBridge(`/api/ember/bridge/relay/${made.id}?wait=10`).then((r) => r.json());
+    await post(turn.id, [{ type: "say", text: "Which one?" }, { type: "done", spoken: true, expects_reply: true }]);
+    await sleep(200);
+    check("the bridge token can't claim the wall played it", (await asBridge(`/api/ember/turns/${made.id}/played`, json({ expects_reply: true }))).status === 401);
+    const played = await asDevice(`/api/ember/turns/${made.id}/played`, json({ expects_reply: true }));
+    check("the wall says it has finished playing", played.status === 204);
+    const answer = await waitPlayed;
+    check("the bridge hears it, with the question", answer.played === true && answer.expects_reply === true, JSON.stringify(answer));
+    check("played for a turn the wall never followed → 404", (await asDevice("/api/ember/turns/t_000000000000000000000000/played", json({}))).status === 404);
+
+    // Stopped at the puck: the wall is told, and the bridge's wait ends.
+    const waiting2 = next(10);
+    await sleep(200);
+    const second = await (await handOver(`&conversation=${made.conversation}`)).json();
+    const turn2 = await waiting2;
+    check("the reply stays in the conversation", second.conversation === made.conversation && turn2?.conversation === made.conversation);
+    const stopped = await asBridge(`/api/ember/bridge/relay/${second.id}`, { method: "DELETE" });
+    check("stopping it at the puck → 204", stopped.status === 204);
+    check("the wall is told to stop", await until(() => wall.got.some((m) => m.type === "stop" && m.id === second.id)));
+    const ended = await (await asBridge(`/api/ember/bridge/relay/${second.id}?wait=5`)).json();
+    check("the bridge's wait says it ended unplayed", ended.played === false && ended.ended === true);
+    check("the bridge learns it was stopped", (await post(turn2.id, [{ type: "thinking" }])).body?.cancelled === true);
+
+    wall.close();
+    await wall.done;
+    await sleep(200);
+    check("a closed wall is no longer counted", (await (await relay({ event: "wake" })).json()).screens === 0);
+  }
+
   console.log("Tools");
   {
     const list = await (await asBridge("/api/ember/bridge/tools")).json();

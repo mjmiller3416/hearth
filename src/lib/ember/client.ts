@@ -9,6 +9,10 @@ import { EMBER_CHANGED_EVENT, type EmberEvent, type EmberStatus } from "./types"
 // components/ember) because a turn is a long asynchronous thing with a
 // microphone, a stream and a speaker attached, and none of that belongs in
 // render. Components read `getState()` and call `ask()`, `say()` and `stop()`.
+//
+// A wall can also speak for a Voice PE puck (`watchRelay`): the puck hears
+// the name and the question, and the wall shows the turn, turns its music
+// down and says the answer through its own speaker, as if it had heard it.
 
 export type EmberPhase =
   /** Nothing happening. */
@@ -139,8 +143,13 @@ function speakLocally(text: string, signal: AbortSignal): Promise<void> {
 }
 
 /** Read a turn's event stream, calling `onEvent` for each event in order. */
-async function readStream(id: string, signal: AbortSignal, onEvent: (e: EmberEvent) => void): Promise<void> {
-  const res = await fetch(`/api/ember/turns/${id}/stream`, { signal, cache: "no-store" });
+function readStream(id: string, signal: AbortSignal, onEvent: (e: EmberEvent) => void): Promise<void> {
+  return readEvents(`/api/ember/turns/${id}/stream`, signal, onEvent);
+}
+
+/** Read a server-sent event stream to its end, calling `onData` with each `data:` line's JSON. */
+async function readEvents<T>(path: string, signal: AbortSignal, onEvent: (e: T) => void): Promise<void> {
+  const res = await fetch(path, { signal, cache: "no-store" });
   if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -154,7 +163,7 @@ async function readStream(id: string, signal: AbortSignal, onEvent: (e: EmberEve
       const block = buffer.slice(0, cut);
       buffer = buffer.slice(cut + 2);
       for (const line of block.split("\n")) {
-        if (line.startsWith("data: ")) onEvent(JSON.parse(line.slice(6)) as EmberEvent);
+        if (line.startsWith("data: ")) onEvent(JSON.parse(line.slice(6)) as T);
       }
     }
   }
@@ -177,9 +186,11 @@ function fail(message: string, signal?: AbortSignal): void {
 /**
  * One turn: send the recording or the words, then follow the reply to its
  * end. `quiet` is a turn made by the name-listener: nothing shows unless the
- * bridge says it really was for Ember.
+ * bridge says it really was for Ember. `relayed` is a turn a puck heard
+ * (`watchRelay`): nothing is sent, the turn is only followed, and the end is
+ * reported back so the puck can listen for a reply.
  */
-async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean }): Promise<void> {
+async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean; relayed?: { id: string; conversation: string } }): Promise<void> {
   const abort = new AbortController();
   turn = { abort, id: null };
   const { signal } = abort;
@@ -189,25 +200,42 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean }): Pr
 
   let ended: Extract<EmberEvent, { type: "done" | "error" | "ignored" }> | null = null;
   let gotAudio = false;
+  /** A puck's turn: tell the hub the screen is done with it (once), so the puck may listen again. */
+  let reported = false;
+  const report = (expectsReply: boolean) => {
+    if (!input.relayed || reported) return;
+    reported = true;
+    void fetch(`/api/ember/turns/${input.relayed.id}/played`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expects_reply: expectsReply }),
+      keepalive: true,
+    }).catch(() => {});
+  };
   try {
-    const query = new URLSearchParams({ device: context.device, wake: input.quiet ? "1" : "0" });
-    if (context.speaker) query.set("speaker", context.speaker);
-    const known = conversationId();
-    if (known) query.set("conversation", known);
-    const res = input.wav
-      ? await fetch(`/api/ember/turns?${query}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: input.wav, signal })
-      : await fetch("/api/ember/turns", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text: input.text, speaker: context.speaker, device: context.device, conversation: known }),
-          signal,
-        });
-    if (!res.ok) {
-      const body = (await res.json().catch(() => null)) as { error?: string } | null;
-      if (!input.quiet) fail(body?.error ?? "I can't reach my brain right now.", signal);
-      return;
+    let made: { id: string; conversation: string };
+    if (input.relayed) {
+      made = input.relayed;
+    } else {
+      const query = new URLSearchParams({ device: context.device, wake: input.quiet ? "1" : "0" });
+      if (context.speaker) query.set("speaker", context.speaker);
+      const known = conversationId();
+      if (known) query.set("conversation", known);
+      const res = input.wav
+        ? await fetch(`/api/ember/turns?${query}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: input.wav, signal })
+        : await fetch("/api/ember/turns", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ text: input.text, speaker: context.speaker, device: context.device, conversation: known }),
+            signal,
+          });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (!input.quiet) fail(body?.error ?? "I can't reach my brain right now.", signal);
+        return;
+      }
+      made = (await res.json()) as { id: string; conversation: string };
     }
-    const made = (await res.json()) as { id: string; conversation: string };
     turn.id = made.id;
 
     await readStream(made.id, signal, (event) => {
@@ -260,6 +288,12 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean }): Pr
     if (signal.aborted) return;
     conversation = { id: made.conversation, at: Date.now() };
     set({ phase: "idle", label: null });
+    if (input.relayed) {
+      // The puck listens for the answer, not this screen.
+      report(end.expects_reply);
+      scheduleClose();
+      return;
+    }
     if (end.expects_reply && mic?.isOpen) {
       // It asked something back: listen for the answer without another tap.
       turn = null;
@@ -273,10 +307,102 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean }): Pr
       fail("I lost the connection. Try that again.", signal);
     }
   } finally {
+    report(false);
     if (turn?.abort === abort) turn = null;
     if (state.phase !== "idle" && state.phase !== "listening" && !turn) set({ phase: "idle" });
     if (!turn) resumeWake();
   }
+}
+
+// ── Speaking for a Voice PE puck ────────────────────────────────────────────
+
+/** The relay stream's messages (`RelayMessage` in lib/ember/hub.ts). */
+type RelayMessage =
+  | { type: "wake" }
+  | { type: "turn"; id: string; conversation: string }
+  | { type: "idle" }
+  | { type: "stop"; id: string };
+
+/** A puck that heard the name but sent nothing more within this long is given up on. */
+const RELAY_LISTEN_MS = 20_000;
+
+let relay: AbortController | null = null;
+/** True while the screen shows "listening" for a puck (between `wake` and `turn`/`idle`). */
+let relayListening = false;
+let relayTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Leave the "listening for the puck" look, if it is showing. */
+function endRelayListening(): void {
+  clearTimeout(relayTimer);
+  if (!relayListening) return;
+  relayListening = false;
+  if (state.phase === "listening" && !turn) {
+    set({ phase: "idle", open: false, heard: "", reply: "", label: null });
+    resumeWake();
+  }
+}
+
+function onRelay(message: RelayMessage): void {
+  switch (message.type) {
+    case "wake":
+      // The puck heard the name: whatever this screen was doing gives way.
+      if (turn) stop();
+      pauseWake();
+      wakeScreen();
+      clearTimeout(lingerTimer);
+      relayListening = true;
+      set({ phase: "listening", open: true, heard: "", reply: "", label: null, error: null, speakerName: null });
+      clearTimeout(relayTimer);
+      relayTimer = setTimeout(endRelayListening, RELAY_LISTEN_MS);
+      break;
+    case "turn":
+      clearTimeout(relayTimer);
+      relayListening = false;
+      if (turn) stop();
+      pauseWake();
+      // Sound for this page was allowed once already (the kiosk allows it outright).
+      void player?.unlock().catch(() => {});
+      void runTurn({ quiet: false, relayed: { id: message.id, conversation: message.conversation } });
+      break;
+    case "idle":
+      endRelayListening();
+      break;
+    case "stop":
+      if (turn?.id === message.id) stop();
+      break;
+  }
+}
+
+/**
+ * Speak for the household's Voice PE puck on this screen: keep the relay
+ * stream open (opening it again after any drop) and act on what it says.
+ * Returns the call that stops it.
+ */
+export function watchRelay(device: string): () => void {
+  relay?.abort();
+  const watch = new AbortController();
+  relay = watch;
+  void (async () => {
+    let wait = 1000;
+    while (!watch.signal.aborted) {
+      const began = Date.now();
+      try {
+        await readEvents<RelayMessage>(`/api/ember/relay?device=${encodeURIComponent(device)}`, watch.signal, onRelay);
+      } catch {
+        // dropped, or the server is restarting: open it again below
+      }
+      if (watch.signal.aborted) break;
+      // A stream that stayed open a while was healthy: start the waits over.
+      if (Date.now() - began > 60_000) wait = 1000;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      wait = Math.min(wait * 2, 30_000);
+    }
+  })();
+  return () => {
+    watch.abort();
+    if (relay === watch) relay = null;
+    endRelayListening();
+  };
 }
 
 /** Open the microphone for one question, then ask it. */
@@ -308,7 +434,8 @@ async function listenAndAsk(): Promise<void> {
  * ignored and nothing shows.
  */
 function resumeWake(): void {
-  if (!wakeWanted || wakeLoop || turn || sampling || !mic?.isOpen || !state.status?.online) return;
+  // While a puck is hearing the question, the puck is the ear: the screen's own stays shut.
+  if (!wakeWanted || wakeLoop || turn || sampling || relayListening || !mic?.isOpen || !state.status?.online) return;
   const loop = new AbortController();
   wakeLoop = loop;
   void (async () => {

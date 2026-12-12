@@ -1,0 +1,29 @@
+# The Voice PE puck's firmware for Hearth: the stock firmware, pinned to a
+# release, plus the "Penelope" wake word (../wake-word/penelope.*). Built and
+# flashed by build.sh (docs/ember-satellite.md section 6.4). Secrets come from
+# ~/.config/hearth-ember/puck-secrets.yaml, never this repo.
+substitutions:
+  name: penelope-puck
+  friendly_name: Penelope Puck
+
+packages:
+  voice_pe: github://esphome/home-assistant-voice-pe/home-assistant-voice.yaml@26.9.0
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  name_add_mac_suffix: false
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    # Must equal the satellite's encryption_key in the bridge's config (adopt set it).
+    key: !secret api_key
+
+micro_wake_word:
+  models:
+    - model: wake-word/penelope.json
+      id: penelope

@@ -62,6 +62,10 @@ class SatelliteConfig:
     #: custom build with ember-bridge/wake-word/penelope.json). Empty: leave it
     #: as the puck has it.
     wake_word: str = ""
+    #: The kind of Hearth screen that speaks for this puck ("wall"): the puck only hears,
+    #: and that screen shows the turn and says the answer through its own speaker (the
+    #: wall's Bluetooth speaker). Empty, or no such screen open: the puck answers itself.
+    speak_on: str = ""
 
     def label(self) -> str:
         """What a turn from this puck calls its device."""
@@ -160,6 +164,10 @@ def read_raw(path: Path | None = None) -> dict[str, Any]:
     return data
 
 
+#: The kinds of Hearth screen a puck can speak on (Hearth's `useDeviceClass()`), and "" for none.
+SCREEN_KINDS = frozenset({"", "wall", "phone", "personal"})
+
+
 def _satellites(value: Any) -> tuple[SatelliteConfig, ...]:
     """The `satellites` list from the settings file, checked entry by entry."""
     if not isinstance(value, list):
@@ -170,7 +178,7 @@ def _satellites(value: Any) -> tuple[SatelliteConfig, ...]:
         if not isinstance(entry, dict):
             raise ConfigError(f"{where} must be an object with `name` and `host`.")
         texts: dict[str, str] = {}
-        for key in ("name", "host", "encryption_key", "room", "speaker", "wake_word"):
+        for key in ("name", "host", "encryption_key", "room", "speaker", "wake_word", "speak_on"):
             item = entry.get(key)
             if item is None:
                 item = ""
@@ -179,6 +187,8 @@ def _satellites(value: Any) -> tuple[SatelliteConfig, ...]:
             texts[key] = item.strip()
         if not texts["name"] or not texts["host"]:
             raise ConfigError(f"{where} needs a `name` and a `host`.")
+        if texts["speak_on"] not in SCREEN_KINDS:
+            raise ConfigError(f"{where}: `speak_on` must be one of {', '.join(sorted(k for k in SCREEN_KINDS if k))}, or empty.")
         port = entry.get("port", DEFAULT_SATELLITE_PORT)
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ConfigError(f"{where}: `port` must be a whole number from 1 to 65535.")

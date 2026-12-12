@@ -81,6 +81,25 @@ LINGER_EXTRA_SECONDS = 20.0
 MAX_EVENT_TEXT = 500
 #: How long a run waits for the hub's word on the household before answering without it.
 HOUSEHOLD_WAIT_SECONDS = 2.0
+#: How long a run waits for the hub to say whether a screen speaks for the puck.
+RELAY_WAKE_WAIT_SECONDS = 3.0
+#: One wait, in seconds, for the screen to finish saying a relayed answer (asked again until it has).
+RELAY_PLAYED_WAIT_SECONDS = 60
+#: Silence the puck plays at the end of a relayed answer that asked a question, so it
+#: listens for the reply by itself (the firmware listens again only after playing something).
+RELAY_CUE_SECONDS = 0.3
+
+#: Tasks started and not awaited (asyncio keeps only a weak reference to a running task).
+_BACKGROUND: set[asyncio.Task[Any]] = set()
+
+
+def keep_running(work: Awaitable[Any]) -> None:
+    """Start `work` on its own and hold on to it until it ends."""
+    task = asyncio.ensure_future(work)
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+
+
 #: The feature bit a device sets when it has a voice assistant at all.
 FEATURE_VOICE_ASSISTANT = 1
 
@@ -346,6 +365,11 @@ class PuckRun:
         self._watcher: asyncio.Task[None] | None = None
         #: The read of the household block, started while the person is still talking.
         self._household: asyncio.Task[dict[str, Any] | None] | None = None
+        #: The hub told the screen that speaks for this puck that it heard the name: how many
+        #: screens heard it (0: none open, so the puck answers by itself).
+        self._screen_wake: asyncio.Task[int] | None = None
+        #: The hub turn a screen is saying (relayed runs only).
+        self.relay_id: str | None = None
 
     # ------------------------------------------------------------------ from the puck
 
@@ -395,6 +419,9 @@ class PuckRun:
             return
         self._stopped = True
         self.log.info("satellite.run_stopped", why=why)
+        if self.relay_id is not None:
+            # The screen is saying the answer: it stops too.
+            keep_running(self._stop_screen(self.relay_id))
         self._halt()
 
     def drop(self) -> None:
@@ -506,6 +533,8 @@ class PuckRun:
                 self._watcher.cancel()
             if self._household is not None:
                 self._household.cancel()
+            if self._screen_wake is not None:
+                self._screen_wake.cancel()
             if self.stream is not None:
                 satellite.audio.close(self.stream)
             if satellite.current is self:
@@ -538,6 +567,9 @@ class PuckRun:
         # A screen's turn arrives with the household in it. A puck's doesn't, so it is read
         # from the hub now, in the time the person takes to say what they want.
         self._household = asyncio.create_task(self._read_household(), name="ember-satellite-household")
+        if self.satellite.settings.speak_on:
+            # A screen speaks for this puck: it shows the listening and turns its music down now.
+            self._screen_wake = asyncio.create_task(self._wake_screen(), name="ember-satellite-relay-wake")
 
         # ---- the words ----
         verdict = await self._listen()
@@ -547,9 +579,13 @@ class PuckRun:
             # ring to idle. (STT_VAD_END first would strand the puck: the firmware ignores a
             # RUN_END that lands while it is still closing the microphone.)
             self.log.info("satellite.nothing_said", seconds=round(self.endpointer.seconds, 1))
+            await self._screen_idle()
             return "nothing said"
         self._send(Event.STT_VAD_END)
         recording = pcm_to_wav(bytes(self._pcm))
+        relayed = await self._relay(recording)
+        if relayed is not None:
+            return relayed
         # Who is talking, worked out while the words are (ember_bridge/voices.py).
         who = asyncio.create_task(identify_speaker(parts, recording, self.log), name="ember-satellite-who")
         try:
@@ -629,6 +665,114 @@ class PuckRun:
             return await self._finish_reply(said, False, "intent-failed", "answered in part")
         self.log.info("satellite.reply", chars=len(said), refused_tools=len(self.context.refused))
         return await self._finish_reply(said, asks_question(said), "tts-failed", "answered")
+
+    # ------------------------------------------------------------------ speaking on a screen
+    # docs/ember-satellite.md, "Speaking on a screen". With `speak_on` set, the puck only
+    # hears: the recording becomes a turn on the hub for that kind of screen, the bridge's own
+    # turn loop answers it like any screen's turn, and the screen shows it and says the answer
+    # through its own speaker. The puck's ring stays on "thinking" until the screen has
+    # finished; when the answer asked a question the puck then listens for the reply.
+
+    async def _wake_screen(self) -> int:
+        """Tell the screen the puck heard the name. How many screens heard it (0 on any failure)."""
+        device = self.satellite.settings.speak_on
+        try:
+            screens = await self.parts.hub.relay_event(device, "wake")
+        except (HubUnavailable, HubRefused) as exc:
+            self.log.warning("satellite.relay_unavailable", device=device, why=str(exc)[:120])
+            return 0
+        if not screens:
+            self.log.info("satellite.no_screen", device=device, hint="the puck answers by itself")
+        return screens
+
+    async def _screens_awake(self) -> int:
+        """How many screens heard the wake (0 when none, when it failed, or when it is slow)."""
+        if self._screen_wake is None:
+            return 0
+        try:
+            return await asyncio.wait_for(asyncio.shield(self._screen_wake), RELAY_WAKE_WAIT_SECONDS)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            return 0
+
+    async def _screen_idle(self) -> None:
+        """Nothing is coming after all: the screen stops showing the listening."""
+        if not await self._screens_awake():
+            return
+        try:
+            await self.parts.hub.relay_event(self.satellite.settings.speak_on, "idle")
+        except (HubUnavailable, HubRefused):
+            pass  # the screen gives up on its own after 20 seconds
+
+    def _stop_late(self, handing: "asyncio.Task[dict[str, Any] | None]") -> None:
+        """The run was stopped while its question was being handed to the screen."""
+        if handing.cancelled() or handing.exception() is not None:
+            return
+        made = handing.result()
+        if made is not None and self._stopped:
+            keep_running(self._stop_screen(str(made["id"])))
+
+    async def _stop_screen(self, turn_id: str) -> None:
+        try:
+            await self.parts.hub.relay_stop(turn_id)
+        except (HubUnavailable, HubRefused) as exc:
+            self.log.warning("satellite.relay_stop_failed", why=str(exc)[:120])
+
+    async def _relay(self, recording: bytes) -> str | None:
+        """Hand the question to the screen and wait until it has said the answer.
+
+        Returns how the run went, or None when no screen took it (the puck answers itself).
+        """
+        if not await self._screens_awake():
+            return None
+        settings = self.satellite.settings
+        hub = self.parts.hub
+        # The hub keeps a conversation only under its own ids; the puck hands back the last one it was given.
+        known = self.conversation if self.conversation.startswith("c_") else None
+        handing = asyncio.create_task(
+            hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None),
+            name="ember-satellite-relay-turn",
+        )  # fmt: skip
+        try:
+            made = await asyncio.shield(handing)
+        except asyncio.CancelledError:
+            # Stopped while the question was on its way: once the hub has it, stop it there too.
+            handing.add_done_callback(self._stop_late)
+            raise
+        except (HubUnavailable, HubRefused) as exc:
+            self.log.warning("satellite.relay_failed", why=str(exc)[:120])
+            made = None
+        if made is None:
+            await self._screen_idle()
+            return None
+        self.relay_id = str(made["id"])
+        conversation = str(made.get("conversation") or self.conversation)
+        self.log.info("satellite.relayed", device=settings.speak_on, turn=self.relay_id, conversation=conversation)
+        # The bridge's turn loop answers it now; the puck waits, thinking, until the screen is done.
+        while True:
+            try:
+                answer = await hub.relay_played(self.relay_id, RELAY_PLAYED_WAIT_SECONDS)
+            except HubUnavailable:
+                await asyncio.sleep(2.0)
+                continue
+            except HubRefused:
+                answer = {"played": False, "ended": True}
+            if answer.get("played") is True or answer.get("ended") is True:
+                break
+        self._mark("played_on_screen")
+        played = answer.get("played") is True
+        asks = played and answer.get("expects_reply") is True
+        assert self.stream is not None
+        if asks and self.satellite.current is self:
+            # The firmware listens again only after playing a reply: a moment of silence is it.
+            self.satellite.expecting_reply = conversation
+            self._send(Event.INTENT_END, {"conversation_id": conversation, "continue_conversation": "1"})
+            self.stream.pad(RELAY_CUE_SECONDS)
+            self.stream.finish()
+            self._reply_made = True
+            self._send(Event.TTS_END, {"url": self.stream.url})
+            return "answered on screen, listening"
+        self._send(Event.INTENT_END, {"conversation_id": conversation, "continue_conversation": "0"})
+        return "answered on screen" if played else "ended on screen"
 
     async def _read_household(self) -> dict[str, Any] | None:
         """The family's clock and members from the hub, or None when it can't be had in time.

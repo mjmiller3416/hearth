@@ -251,6 +251,7 @@ Added to `~/.config/hearth-ember/config.json`:
 | `satellites[].room` | the name | Words Claude can use for where the puck is. |
 | `satellites[].speaker` | none | A household member's first name, when the puck is one person's. |
 | `satellites[].wake_word` | none | The id of a wake word in the firmware (`hey_jarvis`). Unset leaves the puck as it is. |
+| `satellites[].speak_on` | none | `wall` (or `phone`, `personal`): that kind of Hearth screen shows the puck's turns and says the answers through its own speaker (section 9.1). Unset, or no such screen open: the puck answers itself. |
 | `satellite_audio_url` | none | The address the puck fetches speech from, as the puck sees it. Without it a puck hears nothing. |
 | `satellite_audio_bind` | `127.0.0.1` | Where the bridge listens inside WSL. |
 | `satellite_audio_port` | 8455 | The port for both. |
@@ -316,12 +317,18 @@ been compiled into firmware or tried with a real voice, so expect to adjust its 
 after a few days of use. The first model, `hey_ember.tflite` (2026-12-08), is kept in the
 same folder for history.
 
-The overlay below was validated with `esphome config` (ESPHome 2026.11.2) on 2026-12-08,
-with a stock model standing in for the custom model. It merged as expected: the name and
-the key replace the stock values, and the new model is appended after the stock ones, so
-"Okay Nabu" stays the default until the bridge's `wake_word` setting chooses `penelope`.
-**It has not been compiled or flashed.** Lines marked `unverified` carry a guess that
-validation cannot check.
+**Built and flashed on 2026-12-11.** The real overlay is
+`ember-bridge/firmware/penelope-voice.yaml`, and `ember-bridge/firmware/build.sh` builds it
+(ESPHome 2026.11.3 in `~/.local/share/esphome-venv`, working folder
+`~/hearth-puck-firmware`, secrets from `~/.config/hearth-ember/puck-secrets.yaml`, mode
+600: `wifi_ssid`, `wifi_password`, `api_key`). `build.sh --upload <puck IP>` flashes it over
+Wi-Fi; the first one took 22 seconds, with no password. The puck is now `penelope-puck` and
+reports `hey_jarvis, hey_mycroft, okay_nabu, penelope`, and with `wake_word: "penelope"` in
+the bridge config it listens for Penelope. The key `adopt` saved still works because the
+YAML sets the same key. The new model is appended after the stock ones. Later compiles
+reuse the build folder.
+
+The example below is the shape of that overlay, as first validated on 2026-12-08:
 
 ```yaml
 # ember-voice.yaml
@@ -372,7 +379,7 @@ Things to know before building:
 - The stock YAML's wake word sensitivity control names `okay_nabu`, `hey_jarvis` and
   `hey_mycroft`. The overlay keeps all three for that reason. `penelope` uses the cutoff in
   its own manifest.
-- Commands, not run: install ESPHome in its own environment
+- Commands (now wrapped by `build.sh`): install ESPHome in its own environment
   (`uv venv ~/.local/share/esphome-venv`, `uv pip install --python
   ~/.local/share/esphome-venv/bin/python esphome`), then `esphome config ember-voice.yaml`,
   `esphome compile ember-voice.yaml` and `esphome upload ember-voice.yaml --device <puck IP>`.
@@ -537,6 +544,42 @@ without Hearth knowing a turn happened. Three things connect the two, all in `do
   screen reads the stamps with its timers poll: "add milk" on the puck shows on the wall
   within about 20 seconds.
 
+### 9.1 Speaking on a screen (`speak_on`)
+
+Built 2026-12-11 for the living room: the puck is the ear, and the wall's Bluetooth speaker
+is the voice. With `speak_on: "wall"` on a puck:
+
+1. On the puck's "start", the bridge posts `POST /api/ember/bridge/relay?device=wall`
+   `{event: "wake"}` while the person talks. The hub passes it to every open wall, which
+   shows "listening" and turns its music down at once. The answer is how many walls heard it.
+2. When the person stops, the bridge sends `STT_VAD_END` and, if a wall heard the wake, posts
+   the recording to the same route (`audio/wav`, with `conversation` when the puck handed back
+   a hub conversation id, and `speaker` from the puck's owner). The hub makes it an ordinary
+   wall turn (`wake: false`). The bridge's own turn loop answers it like any screen's turn,
+   with voice ID, the household, tools and the conversation. The wall follows the turn
+   (`{type: "turn"}` on its relay stream) and plays the answer through its own speaker.
+3. The puck's ring stays on "thinking" (the firmware has no timeout in that state). The
+   bridge waits on `GET /api/ember/bridge/relay/<id>?wait=60` until the wall posts
+   `POST /api/ember/turns/<id>/played {expects_reply}` after its last sound.
+4. Then `INTENT_END` and `RUN_END` end the run (in the firmware, `RUN_END` while it waits for
+   a response means "nevermind" and goes idle). If the answer asked a question, the run
+   ends instead with `continue_conversation: "1"` and a 0.3-second silent reply
+   (`TTS_END`). The firmware only listens again after playing something, so the puck plays
+   that silence and then listens for the answer in the same conversation.
+
+Fallbacks: no wall open (0 screens, 409, a hub without the route) means the puck answers by
+itself, as before. If nobody speaks, `{event: "idle"}` releases the wall, and the wall also
+gives up by itself after 20 seconds. A stop on the puck calls
+`DELETE /api/ember/bridge/relay/<id>`, which cancels the turn and stops the wall. A stop on
+the wall ends the turn, and the puck's wait ends unplayed. A wall that vanishes mid-turn is
+treated as ended 30 seconds after the turn's end. The wall's own name-listening pauses
+from the puck's wake until the turn is over, so one "Penelope" gets one answer.
+
+Routes: `GET /api/ember/relay?device=wall` (the wall's stream, device cookie) and
+`POST /api/ember/turns/[id]/played` (device cookie); the three bridge routes use the bridge
+token. All five are in `UNCOVERED_ROUTES`. The wall opens its stream in `EmberMount` when
+`useDeviceClass()` is `wall` (`watchRelay` in `src/lib/ember/client.ts`).
+
 Still missing, and not built on either side:
 
 - **Timers do not ring on the puck.** "Set a timer" from a puck sets Hearth's timer, which
@@ -589,8 +632,8 @@ Everything that touches the real device. In rough order of risk:
 9. The port proxy into WSL's localhost forwarding, and the firewall rule.
 10. Wi-Fi setup by Improv, and the factory reset timings. The support pages could not be
     read.
-11. The firmware overlay: validated, never compiled or flashed. A custom wake word model
-    does not exist yet.
+11. The Penelope wake word on a real voice: the firmware is flashed (2026-12-11) and the
+    puck reports it, but nobody has said it to the puck yet.
 12. Which firmware version the puck arrives with. The run-time behavior differs between
     versions (the 2-second and 15-second waits, the all-zeros key).
 13. Delay from the end of speech to the first sound. Not measured.

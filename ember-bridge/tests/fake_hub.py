@@ -12,6 +12,7 @@ Run it alone to poke at a bridge by hand:
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import threading
@@ -95,6 +96,21 @@ class FakeHub:
         self.household_reads = 0
         #: Every voices summary the bridge posted, in order (POST /api/ember/bridge/voices).
         self.voice_posts: list[Any] = []
+        # ---- a puck speaking on a screen (POST/GET/DELETE /api/ember/bridge/relay)
+        #: How many screens are speaking for pucks (0: a recording is refused with 409).
+        self.relay_screens = 0
+        #: `(device, event)` for every wake/idle the bridge sent, in order.
+        self.relay_events: list[tuple[str, str]] = []
+        #: The hub turns made from a puck's recording, in order, with the query they came with.
+        self.relayed: list[tuple[str, dict[str, str]]] = []
+        #: The turns the bridge stopped at the puck.
+        self.relay_stops: list[str] = []
+        #: How the screen finishes a relayed turn, by itself, `relay_after` seconds after it was
+        #: made: `{"expects_reply": bool}`. None: only `play()` finishes it.
+        self.relay_auto: dict[str, Any] | None = {"expects_reply": False}
+        self.relay_after = 0.2
+        #: turn id -> what the screen said when it finished playing.
+        self.relay_played: dict[str, dict[str, Any]] = {}
         self._queue: list[str] = []
         self._condition = threading.Condition()
         self._counter = 0
@@ -159,6 +175,45 @@ class FakeHub:
             self._queue.append(turn_id)
             self._condition.notify_all()
         return turn_id
+
+    def play(self, turn_id: str, expects_reply: bool = False) -> None:
+        """The screen finished saying a relayed turn."""
+        with self._condition:
+            self.relay_played[turn_id] = {"played": True, "expects_reply": expects_reply}
+            self._condition.notify_all()
+
+    def relay(self, query: dict[str, str], wav: bytes) -> tuple[int, dict[str, Any]]:
+        """POST /api/ember/bridge/relay with a recording."""
+        if self.relay_screens == 0:
+            return 409, {"error": "No screen is speaking for the puck."}
+        conversation = query.get("conversation")
+        turn_id = self.add_turn(
+            audio_b64=base64.b64encode(wav).decode("ascii"),
+            conversation=conversation if conversation and conversation.startswith("c_") else None,
+            speaker={"key": query["speaker"]} if query.get("speaker") else None,
+            device=query.get("device", ""),
+        )
+        self.relayed.append((turn_id, dict(query)))
+        if self.relay_auto is not None:
+            answer = dict(self.relay_auto)
+            threading.Timer(self.relay_after, lambda: self.play(turn_id, bool(answer.get("expects_reply")))).start()
+        body = self.turns[turn_id].body
+        return 201, {"id": turn_id, "conversation": body["conversation"], "screens": self.relay_screens}
+
+    def wait_played(self, turn_id: str, wait: float) -> dict[str, Any]:
+        """GET /api/ember/bridge/relay/<id>: wait for the screen to finish."""
+        deadline = time.monotonic() + wait
+        with self._condition:
+            while True:
+                if turn_id in self.relay_played:
+                    return self.relay_played[turn_id]
+                turn = self.turns.get(turn_id)
+                if turn is None or turn.cancelled:
+                    return {"played": False, "ended": True}
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return {"played": False, "ended": False}
+                self._condition.wait(min(left, 0.05))
 
     def cancel(self, turn_id: str) -> None:
         """The person stopped the turn: the bridge learns on its next post."""
@@ -384,14 +439,43 @@ class _Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/ember/bridge/household" and self.fake.household is not None:
             self.fake.household_reads += 1
             self._send(200, {"household": self.fake.household})
+        elif re.fullmatch(r"/api/ember/bridge/relay/[^/]+", url.path):
+            wait = float(parse_qs(url.query).get("wait", ["30"])[0])
+            self._send(200, self.fake.wait_played(url.path.rsplit("/", 1)[1], wait))
+        else:
+            self._send(404, {"error": "Not Found"})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        if not self._gate():
+            return
+        url = urlparse(self.path)
+        if re.fullmatch(r"/api/ember/bridge/relay/[^/]+", url.path):
+            turn_id = url.path.rsplit("/", 1)[1]
+            self.fake.relay_stops.append(turn_id)
+            if turn_id in self.fake.turns:
+                self.fake.cancel(turn_id)
+            self._send(204)
         else:
             self._send(404, {"error": "Not Found"})
 
     def do_POST(self) -> None:  # noqa: N802
+        url = urlparse(self.path)
+        if url.path == "/api/ember/bridge/relay" and self.headers.get("Content-Type", "").startswith("audio/"):
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if not self._gate():
+                return
+            query = {key: values[0] for key, values in parse_qs(url.query).items()}
+            status, answer = self.fake.relay(query, raw)
+            self._send(status, answer)
+            return
         body = self._json()
         if not self._gate():
             return
-        url = urlparse(self.path)
+        if url.path == "/api/ember/bridge/relay":
+            device = parse_qs(url.query).get("device", [""])[0]
+            self.fake.relay_events.append((device, (body or {}).get("event", "")))
+            self._send(200, {"screens": self.fake.relay_screens})
+            return
         match = re.fullmatch(r"/api/ember/bridge/turns/([^/]+)/events", url.path)
         if match:
             status, answer = self.fake.receive(match.group(1), body)

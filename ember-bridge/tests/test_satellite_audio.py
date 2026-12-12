@@ -306,7 +306,7 @@ def test_satellites_are_read_from_the_settings(tmp_path: Path) -> None:
             {
                 "satellites": [
                     {"name": " kitchen ", "host": "192.168.1.60", "encryption_key": "abc=", "room": "kitchen speaker"},
-                    {"name": "den", "host": "192.168.1.61", "port": 6054, "speaker": "Lincoln", "wake_word": "hey_jarvis", "something_else": 1},
+                    {"name": "den", "host": "192.168.1.61", "port": 6054, "speaker": "Lincoln", "wake_word": "hey_jarvis", "speak_on": "wall", "something_else": 1},
                 ],
                 "satellite_audio_url": "http://192.168.1.55:8455/",
                 "satellite_audio_format": "wav",
@@ -317,6 +317,7 @@ def test_satellites_are_read_from_the_settings(tmp_path: Path) -> None:
     assert kitchen == SatelliteConfig(name="kitchen", host="192.168.1.60", port=6053, encryption_key="abc=", room="kitchen speaker")
     assert (den.port, den.speaker, den.label(), kitchen.label()) == (6054, "Lincoln", "den", "kitchen speaker")
     assert (den.wake_word, kitchen.wake_word) == ("hey_jarvis", "")
+    assert (den.speak_on, kitchen.speak_on) == ("wall", "")
     assert config.satellite_audio_url == "http://192.168.1.55:8455"
     assert (config.satellite_audio_bind, config.satellite_audio_port, config.satellite_audio_format) == ("127.0.0.1", 8455, "wav")
 
@@ -339,6 +340,7 @@ def test_no_satellites_is_the_default_and_a_key_never_shows_in_a_repr(tmp_path: 
         {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "port": "6053"}]},
         {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "port": 0}]},
         {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "wake_word": ["hey_jarvis"]}]},
+        {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "speak_on": "kitchen tv"}]},
         {"satellites": [{"name": "kitchen", "host": "a"}, {"name": "Kitchen", "host": "b"}]},
         {"satellite_audio_url": "192.168.1.55:8455"},
         {"satellite_audio_format": "mp3"},

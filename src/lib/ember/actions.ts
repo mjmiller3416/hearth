@@ -7,10 +7,16 @@ import {
   bridgeOnline,
   cancelTurn,
   createTurn,
+  getTurn,
   getVoices,
+  markPlayed,
   pushEvents,
+  relayScreens,
+  relayTurn,
   releaseAudio,
   setVoices,
+  tellRelay,
+  whenPlayed,
   type Turn,
   type TurnSpeaker,
   type VoicesSummary,
@@ -304,4 +310,82 @@ export async function receiveEvents(id: string, input: unknown): Promise<ActionR
   const outcome = pushEvents(id, events);
   if (!outcome) return fail("No such turn.", 404);
   return ok(outcome);
+}
+
+// ── Speaking for a puck (docs/ember-satellite.md, "Speaking on a screen") ──
+// A Voice PE puck hears; the wall shows and speaks. The bridge tells the hub
+// when the puck heard the name and hands over the recording; the wall, which
+// keeps GET /api/ember/relay open, follows the turn as if it had asked, and
+// says when it has finished playing so the puck can listen for a reply.
+
+/** The longest the bridge may wait in one call for a screen to finish playing. */
+const MAX_PLAYED_WAIT_S = 120;
+
+/**
+ * POST /api/ember/bridge/relay?device=wall : about a puck's run, for the
+ * screens of that kind. JSON `{ event: "wake" | "idle" }` passes the moment on
+ * (answer: how many screens heard it). A WAV body (with `conversation` and
+ * `speaker` in the query) is the question: it becomes a turn those screens
+ * follow, or 409 when none is listening (the puck then answers by itself).
+ */
+export async function relayFromPuck(req: Request): Promise<ActionResult> {
+  if (!emberConfigured()) return fail("Ember isn't set up.", 404);
+  const params = new URL(req.url).searchParams;
+  const device = params.get("device") ?? "";
+  if (!DEVICES.has(device)) return fail("`device` must be wall, phone or personal.", 400);
+  const type = (req.headers.get("content-type") ?? "").toLowerCase();
+  if (type.startsWith("audio/")) {
+    const length = Number(req.headers.get("content-length") ?? "0");
+    if (length > MAX_AUDIO_BYTES) return fail("That was too long for me to follow.", 413);
+    const bytes = Buffer.from(await req.arrayBuffer());
+    if (bytes.length > MAX_AUDIO_BYTES) return fail("That was too long for me to follow.", 413);
+    if (!isWav(bytes)) return fail("Send the recording as a WAV file.", 415);
+    const created = relayTurn({
+      audio: bytes,
+      device,
+      conversation: params.get("conversation"),
+      speaker: speakerFor(params.get("speaker")),
+    });
+    if (!created.ok) return fail(created.error, created.status);
+    return ok({ id: created.turn.id, conversation: created.turn.conversation, screens: relayScreens(device) }, 201);
+  }
+  let body: Record<string, unknown> | null;
+  try {
+    body = (await req.json()) as Record<string, unknown> | null;
+  } catch {
+    return fail("Send a recording (audio/wav) or JSON with `event`.", 400);
+  }
+  const event = body?.event;
+  if (event !== "wake" && event !== "idle") return fail("`event` must be wake or idle.", 400);
+  return ok({ screens: tellRelay(device, { type: event }) });
+}
+
+/**
+ * GET /api/ember/bridge/relay/<id>?wait=<s> : wait for the screen to finish
+ * playing a relayed turn. `{ played: true, expects_reply }` once it has;
+ * `{ played: false, ended: true }` when the turn ended with nothing to play;
+ * `{ played: false, ended: false }` when the wait ran out.
+ */
+export async function relayPlayed(id: string, req: Request): Promise<ActionResult> {
+  const wait = Math.min(MAX_PLAYED_WAIT_S, Math.max(1, Number(new URL(req.url).searchParams.get("wait")) || 30));
+  if (!getTurn(id)?.relayed) return fail("No such turn.", 404);
+  const result = await whenPlayed(id, wait * 1000, req.signal);
+  if (result === "ended") return ok({ played: false, ended: true });
+  if (!result) return ok({ played: false, ended: false });
+  return ok({ played: true, expects_reply: result.expectsReply });
+}
+
+/** DELETE /api/ember/bridge/relay/<id> : the person stopped it at the puck; the screen stops too. */
+export async function relayStop(id: string): Promise<ActionResult> {
+  const turn = getTurn(id);
+  if (!turn?.relayed) return fail("No such turn.", 404);
+  cancelTurn(id);
+  tellRelay(turn.device, { type: "stop", id });
+  return noContent();
+}
+
+/** POST /api/ember/turns/<id>/played : the screen has finished saying a puck's turn (`{ expects_reply }`). */
+export async function turnPlayed(id: string, input: unknown): Promise<ActionResult> {
+  const expectsReply = (input as { expects_reply?: unknown } | null)?.expects_reply === true;
+  return markPlayed(id, expectsReply) ? noContent() : fail("No such turn.", 404);
 }

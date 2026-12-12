@@ -248,7 +248,8 @@ Run from PowerShell, or from WSL as
   (fakes, ~45 s); `EMBER_E2E=1 ... -m e2e` runs the real CLI, speech model and
   voice worker. `python -m ember_bridge token` makes a new token and prints only
   its digest for `HEARTH_EMBER_BRIDGE_SHA256`; `check` says what isn't ready.
-- **Voice PE pucks (satellites), never run on hardware.** `docs/ember-satellite.md`
+- **Voice PE pucks (satellites).** One is live since 2026-12-11: `nabu`, the
+  living room, 192.168.1.3, firmware `penelope-puck`. `docs/ember-satellite.md`
   is the plan, the sources and the arrival-day checklist. The bridge connects
   OUT to each puck (ESPHome native API, port 6053, `aioesphomeapi`) and is its
   voice assistant, with no Home Assistant: `ember_bridge/satellite.py` (the
@@ -263,14 +264,25 @@ Run from PowerShell, or from WSL as
   carry `turn_id: null`, it reads `GET /api/ember/bridge/household`, and its
   writes reach the screens through `changed` in the timers poll
   (`src/lib/ember/changes.ts`). Timers don't ring on a puck yet.
+- **The puck hears, the wall speaks** (`speak_on: "wall"` on a satellite,
+  2026-12-11, Mitchell: "all sound from the WONDERBOOM"). The bridge tells open
+  walls on the puck's wake (`/api/ember/bridge/relay`, `{event}`), which listen
+  and duck music, then hands the recording over as an ordinary wall turn. The
+  wall follows it through its relay stream (`GET /api/ember/relay`,
+  `watchRelay` in `client.ts`, wall-class devices only) and reports
+  `POST /api/ember/turns/[id]/played`. The puck holds "thinking" until then and
+  listens again after a 0.3 s silent reply if the answer asked something. With
+  no wall open the puck answers by itself. See `docs/ember-satellite.md` 9.1.
 - **"Penelope" for the puck** is `ember-bridge/wake-word/` (`penelope.tflite`
   + `penelope.json`, id `penelope`; the README has the recipe, the numbers and
   the weaknesses). Trained 2026-12-09 on synthetic voices only (window 5,
-  cutoff 0.97); never compiled into firmware or tried with a real voice. The
-  first model, `hey_ember.*` (2026-12-08), stays there for history. A puck
-  only gets it from a custom firmware build (`docs/ember-satellite.md` 6.4)
-  plus `wake_word: "penelope"` in the bridge config; stock firmware keeps
-  "Okay Nabu". The recipe is word-agnostic: `WAKE_ID` (default `penelope`)
+  cutoff 0.97). The first model, `hey_ember.*` (2026-12-08), stays there for
+  history. A puck only gets it from custom firmware: `ember-bridge/firmware/`
+  (`penelope-voice.yaml`, the stock 26.9.0 YAML plus the model;
+  `build.sh [--upload <ip>]` with ESPHome in `~/.local/share/esphome-venv`,
+  secrets in `~/.config/hearth-ember/puck-secrets.yaml`). Flashed over Wi-Fi
+  2026-12-11, plus `wake_word: "penelope"` in the bridge config. Stock
+  firmware keeps "Okay Nabu". The recipe is word-agnostic: `WAKE_ID` (default `penelope`)
   picks `train/phrases-<id>.json`, the model folders and the exported names.
   Working folder `~/hearth-wake-training` (~40 GB, re-creatable with
   `wake-word/train/run_all.sh`; the Hey Ember run's clips, features and

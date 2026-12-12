@@ -44,6 +44,8 @@ const OAUTH_GUARDED = {
   "src/app/api/ember/bridge/tools/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/household/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/voices/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  "src/app/api/ember/bridge/relay/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  "src/app/api/ember/bridge/relay/[id]/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   // Mission Control's Office summary, pushed from the home server: its own bearer token.
   "src/app/api/office/glance/route.ts": { name: "requireOfficeToken", module: "@/lib/office/auth" },
 };
