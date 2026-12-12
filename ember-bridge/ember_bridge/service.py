@@ -189,9 +189,13 @@ class Bridge:
             return
         try:
             from .satellite import SatelliteManager
+            from .satellite_audio import speech_detectors
 
             parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices)
-            self.satellites = SatelliteManager(parts, link_factory=self._satellite_links)
+            # Real pucks hear with the speech detector; tests' fake pucks send tones, so a test
+            # that hands in its own links (`satellite_links`) hears by loudness alone.
+            speech = speech_detectors(self.log) if self._satellite_links is None else None
+            self.satellites = SatelliteManager(parts, link_factory=self._satellite_links, speech=speech)
         except Exception as exc:
             self.log.error("satellites.unavailable", why=type(exc).__name__, detail=str(exc)[:200])
             return
@@ -294,7 +298,10 @@ class Bridge:
     async def _run_turn(self, turn: dict[str, Any]) -> None:
         """Run one turn and give its slot back."""
         try:
-            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices)
+            parts = Parts(
+                self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
+                hush_pucks=self.satellites.hush if self.satellites is not None else None,
+            )  # fmt: skip
             await TurnRunner(parts, turn).run()
         finally:
             self._slots.release()

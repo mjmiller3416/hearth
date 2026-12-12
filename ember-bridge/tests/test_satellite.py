@@ -75,7 +75,9 @@ def with_puck(config: Config, **changes: Any) -> Config:
 
 
 @asynccontextmanager
-async def serving(config: Config, puck: FakePuck, brain: Any, stt: Any, voices: Any = None) -> AsyncIterator[SimpleNamespace]:
+async def serving(
+    config: Config, puck: FakePuck, brain: Any, stt: Any, voices: Any = None, speech: Any = None
+) -> AsyncIterator[SimpleNamespace]:
     """The pucks' side of the bridge, running, with the fake puck connected."""
     log = EmberLogger("ember-test", "error")
     hub = HubClient(config.hub_url, config.bridge_token, log)
@@ -84,7 +86,7 @@ async def serving(config: Config, puck: FakePuck, brain: Any, stt: Any, voices: 
     registry = ToolRegistry(hub, govee, log)
     await registry.refresh()
     parts = Parts(config, hub, stt, brain, voice, registry, log, voices)
-    manager = SatelliteManager(parts, link_factory=puck.link)
+    manager = SatelliteManager(parts, link_factory=puck.link, speech=speech)
     task = asyncio.create_task(manager.run())
     try:
         await asyncio.wait_for(puck.connected.wait(), 5)
@@ -199,6 +201,34 @@ def test_a_wake_word_with_nothing_after_it_ends_quietly(hub: FakeHub, voice: Fak
     assert puck.names() == ["RUN_START", "STT_START", "RUN_END"]
     assert stt.heard == [] and brain.asked == [] and voice.speaks == []
     assert puck.fetches == []
+
+
+def test_music_from_another_speaker_is_not_taken_for_a_question(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    # Loud, but no voice in it: with a speech detector the run ends as if nothing was said,
+    # instead of recording the song for 30 seconds and sending it to the speech model.
+    puck = FakePuck()
+    brain, stt = FakeBrain(), ScriptedStt("should never be asked")
+    made: list[Any] = []
+
+    class NoVoice:
+        def feed(self, pcm: bytes) -> float:
+            return 0.05
+
+    def detector() -> NoVoice:
+        made.append(NoVoice())
+        return made[-1]
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, brain, stt, speech=detector) as rig:
+            await puck.wake()
+            await puck.say(talking(8.5))
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert len(made) == 1, "one detector per run"
+    assert puck.names() == ["RUN_START", "STT_START", "RUN_END"]
+    assert stt.heard == [] and brain.asked == []
 
 
 def test_a_noise_the_speech_model_hears_no_words_in_ends_without_an_answer(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
@@ -592,6 +622,40 @@ def test_a_lost_connection_drops_the_run_silently_and_reconnects(
     connects, outcome = asyncio.run(scenario())
     assert connects == 2 and outcome == "dropped"
     assert brain.stopped == [brain.asked[0][0]]
+
+
+def test_hushing_switches_the_wake_word_off_and_back_on(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, FakeBrain(), FakeStt()) as rig:
+            await asyncio.sleep(0.05)  # the session reads the wake words first
+            rig.manager.hush(0.3)
+            await asyncio.sleep(0.1)
+            assert puck.listen_calls == [()], "no wake word while hushed"
+            rig.manager.hush(0.3)  # a second recording: longer, and no second "off"
+            await asyncio.sleep(0.25)
+            assert puck.listen_calls == [()], "the second hush pushed the end back"
+            await asyncio.sleep(0.3)
+            assert puck.listen_calls == [(), ("okay_nabu",)], "and then it listens for what it listened for before"
+
+    asyncio.run(scenario())
+
+
+def test_a_bridge_that_stops_mid_hush_gives_the_puck_its_wake_word_back(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    puck.wake_word_ids = {"okay_nabu": "Okay Nabu", "penelope": "Penelope"}
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, FakeBrain(), FakeStt()) as rig:
+            rig.satellite.settings = replace(rig.satellite.settings, wake_word="penelope")
+            await asyncio.sleep(0.05)
+            rig.manager.hush(60)
+            await asyncio.sleep(0.1)
+            assert puck.active_wake_words == ()
+
+    asyncio.run(scenario())
+    assert puck.listen_calls[-1] == ("penelope",)
 
 
 def test_the_bridge_serves_the_hub_while_a_puck_is_off_and_stops_cleanly(

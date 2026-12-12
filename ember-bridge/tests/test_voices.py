@@ -234,6 +234,31 @@ def test_a_voice_sample_is_learned_without_claude_and_the_hub_hears_who_is_set_u
     assert hub.violations == []
 
 
+def test_teaching_a_voice_hushes_the_pucks(hub: FakeHub, config: Config, tmp_path: Path) -> None:
+    # The training has people say "Penelope" over and over; every one used to wake the puck
+    # and the wall (2026-12-11). The first recording switches the pucks' wake word off.
+    import time
+    from dataclasses import replace
+
+    from ember_bridge.config import SatelliteConfig
+    from fake_puck import FakePuck
+
+    puck = FakePuck()
+    with_puck = replace(config, satellites=(SatelliteConfig(name="kitchen", host="192.0.2.10"),), satellite_audio_port=0)
+    book = book_at(tmp_path / "bridge-voices")
+    with BridgeThread(with_puck, brain=FakeBrain(), stt=WavStt(""), voices=book, satellite_links=puck.link):
+        deadline = time.monotonic() + 5
+        while not puck.connected.is_set():
+            assert time.monotonic() < deadline, "the puck never connected"
+            time.sleep(0.02)
+        time.sleep(0.1)
+        assert puck.listen_calls == []
+        turn = hub.add_turn(audio_b64=b64(clip(700)), voice={"member": "lincoln", "purpose": "sentence"})
+        assert hub.wait_done(turn)[-1]["type"] == "done"
+        assert puck.listen_calls == [()], "no wake word while someone is teaching her"
+    assert puck.listen_calls[-1] == ("okay_nabu",), "and it is back when the bridge stops"
+
+
 def test_forgetting_through_the_bridge(hub: FakeHub, config: Config, tmp_path: Path) -> None:
     book = book_at(tmp_path / "bridge-voices")
     asyncio.run(enroll(book, "lincoln"))

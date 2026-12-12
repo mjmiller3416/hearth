@@ -19,7 +19,9 @@ Penelope. It has never been on a device. The first model, "Hey Ember"
 ## In short
 
 - The manifest's setting: `sliding_window_size` 5, `probability_cutoff` 0.97
-  (the same as Hey Ember and the stock Hey Jarvis).
+  (the same as Hey Ember and the stock Hey Jarvis). The puck's firmware
+  overrides it to 0.93 since 2026-12-11: it missed too often over music
+  (`../firmware/penelope-voice.yaml`).
 - **Waking** (synthetic voices only). 81 % of 2,200 noisy test clips from the
   generator it was trained on. On voices it never heard: 92 % in quiet and
   76 % in noise for 16 Piper voices, 98 % and 87 % for 28 Kokoro voices. Three

@@ -7,8 +7,10 @@ Two jobs:
 
 * Hearing. The puck sends its microphone as 16 kHz, 16-bit, mono PCM in pieces of at most
   32 ms, and keeps sending until the server says the person has stopped. Nothing on the puck
-  decides that, so `Endpointer` does, from loudness alone (the same idea as the screens'
-  recorder). `pcm_to_wav` wraps what was heard for the speech model.
+  decides that, so `Endpointer` does, from loudness (the same idea as the screens' recorder)
+  and, when the bridge has one, a speech detector (`SileroSpeech`): music from another
+  speaker in the room is loud too, and loudness alone took it for someone still talking.
+  `pcm_to_wav` wraps what was heard for the speech model.
 * Speaking. The puck has no way to take speech over its API connection: its media player
   fetches a URL. `AudioServer` is the small HTTP server it fetches from, and `AudioStream`
   is one reply, sent while it is still being synthesized. The stock firmware decodes FLAC
@@ -31,7 +33,7 @@ import sys
 import time
 import wave
 from collections import deque
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from .log import EmberLogger
 from .tts import AUDIO_RATE
@@ -57,6 +59,12 @@ START_FRAMES = 3
 END_SILENCE_SECONDS = 0.7
 #: A burst shorter than this (the tail of the wake sound, a clink) is not a command.
 MIN_SPEECH_SECONDS = 0.2
+#: With a speech detector, a frame counts as talking only when the detector's chance of speech
+#: is at least this; once talking, at least `SPEECH_STAY`. Silero's own defaults (0.5 to start,
+#: 0.15 below it to stop). Singing scores as speech, so a song's vocals still count: the wall
+#: turning its music right down while Penelope listens is what deals with those.
+SPEECH_START = 0.5
+SPEECH_STAY = 0.35
 #: How long to wait for a first word after the wake word, and after Ember asked something.
 NO_SPEECH_SECONDS = 8.0
 FOLLOW_UP_NO_SPEECH_SECONDS = 5.0
@@ -102,8 +110,70 @@ def _rms(frame: bytes) -> float:
     return math.sqrt(sum(sample * sample for sample in samples) / len(samples))
 
 
+class SpeechDetector(Protocol):
+    """Something that hears whether a stream of microphone audio is a voice."""
+
+    def feed(self, pcm: bytes) -> float:
+        """Take more 16 kHz 16-bit mono PCM; the chance (0 to 1) that the latest of it is speech."""
+        ...
+
+
+#: Silero's piece size at 16 kHz, and how much of the previous piece it is shown with each.
+_SILERO_CHUNK = 512
+_SILERO_CONTEXT = 64
+
+
+class SileroSpeech:
+    """Silero's voice detector (the copy faster-whisper ships), fed as the audio arrives.
+
+    One per run: it carries the model's memory from one 32 ms piece to the next, which is what
+    makes it tell a voice from music (measured on LibriSpeech and FMA clips, 2026-12-11: about
+    75 % of speech pieces scored as speech, about 12 % of music pieces, most of those vocals).
+    About a tenth of a millisecond of CPU per piece.
+    """
+
+    def __init__(self, session: Any) -> None:
+        import numpy as np
+
+        self._np = np
+        self._session = session
+        self._h = np.zeros((1, 1, 128), dtype=np.float32)
+        self._c = np.zeros((1, 1, 128), dtype=np.float32)
+        self._context = np.zeros(_SILERO_CONTEXT, dtype=np.float32)
+        self._pending = np.zeros(0, dtype=np.float32)
+        self.chance = 0.0
+
+    def feed(self, pcm: bytes) -> float:
+        np = self._np
+        samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+        pending = np.concatenate([self._pending, samples])
+        used = 0
+        while len(pending) - used >= _SILERO_CHUNK:
+            chunk = pending[used : used + _SILERO_CHUNK]
+            used += _SILERO_CHUNK
+            piece = np.concatenate([self._context, chunk])[None, :]
+            out, self._h, self._c = self._session.run(None, {"input": piece, "h": self._h, "c": self._c})
+            self._context = chunk[-_SILERO_CONTEXT:]
+            self.chance = float(np.asarray(out).reshape(-1)[0])
+        self._pending = pending[used:]
+        return self.chance
+
+
+def speech_detectors(log: EmberLogger) -> Callable[[], SpeechDetector] | None:
+    """Makes a fresh `SileroSpeech` for each run, or None (loudness alone) when it can't be loaded."""
+    try:
+        from faster_whisper.vad import get_vad_model
+
+        session = get_vad_model().session
+    except Exception as exc:  # no faster-whisper, or its model file: hear by loudness alone
+        log.warning("satellite.no_speech_detector", why=type(exc).__name__, detail=str(exc)[:200])
+        return None
+    return lambda: SileroSpeech(session)
+
+
 class Endpointer:
-    """Decides, from loudness alone, when a person started and stopped talking.
+    """Decides, from loudness (and a speech detector, when given one), when a person started
+    and stopped talking.
 
     Feed it the microphone as it arrives. It answers with one word when something changes:
 
@@ -121,11 +191,14 @@ class Endpointer:
         end_silence_seconds: float = END_SILENCE_SECONDS,
         max_seconds: float = MAX_SPEECH_SECONDS,
         min_speech_seconds: float = MIN_SPEECH_SECONDS,
+        speech: SpeechDetector | None = None,
     ) -> None:
         self.no_speech_frames = int(no_speech_seconds * 1000 / FRAME_MS)
         self.end_silence_frames = max(1, int(end_silence_seconds * 1000 / FRAME_MS))
         self.max_frames = int(max_seconds * 1000 / FRAME_MS)
         self.min_speech_frames = max(1, int(min_speech_seconds * 1000 / FRAME_MS))
+        #: Hears whether the sound is a voice; None: loudness alone.
+        self.speech = speech
         #: The room's quiet level (RMS), followed down at once and up slowly.
         self.quiet: float | None = None
         #: True between "speech" and the end of that burst.
@@ -167,6 +240,10 @@ class Endpointer:
         if self.quiet is None:
             self.quiet = min(level, MAX_QUIET_RMS)
         loud = level >= max(MIN_LOUD_RMS, self.quiet * LOUD_RATIO)
+        if self.speech is not None:
+            # Fed every frame, loud or not, so its memory of the room stays whole.
+            chance = self.speech.feed(frame)
+            loud = loud and chance >= (SPEECH_STAY if self.talking else SPEECH_START)
         if not self.talking and not loud:
             # The room's own level: down at once, up slowly, never as high as a voice.
             self.quiet = level if level < self.quiet else min(MAX_QUIET_RMS, self.quiet + (level - self.quiet) * 0.05)

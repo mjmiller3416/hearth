@@ -53,6 +53,7 @@ from .satellite_audio import (
     AudioServer,
     AudioStream,
     Endpointer,
+    SpeechDetector,
     pcm_to_wav,
 )
 from .sentences import SentenceSplitter, asks_question, speakable
@@ -68,6 +69,10 @@ RECONNECT_FIRST_SECONDS = 2.0
 RECONNECT_LAST_SECONDS = 60.0
 #: The longest a connection attempt, and the first question after it, may take.
 CONNECT_TIMEOUT_SECONDS = 15.0
+#: While someone teaches Penelope their voice (Settings), the pucks stop listening for her
+#: name this long after each recording reaches the bridge: the training has people say
+#: "Penelope" over and over, and every one woke the puck and the wall (2026-12-11).
+TEACHING_HUSH_SECONDS = 90.0
 INFO_TIMEOUT_SECONDS = 10.0
 #: A microphone that sends nothing for this long has stopped (the puck is gone or stuck).
 AUDIO_GAP_SECONDS = 3.0
@@ -194,6 +199,11 @@ class Link(Protocol):
         firmware tells nobody but its voice assistant."""
         ...
 
+    async def listen_for(self, ids: tuple[str, ...]) -> None:
+        """Make these the wake words the puck listens for; none switches them all off. The
+        firmware keeps the choice across restarts (`wake_words` sets it back at connect)."""
+        ...
+
     async def disconnect(self) -> None: ...
 
 
@@ -291,6 +301,14 @@ class EsphomeLink:
         except Exception as exc:
             raise self._error(exc) from exc
 
+    async def listen_for(self, ids: tuple[str, ...]) -> None:
+        try:
+            await self._client.set_voice_assistant_configuration(list(ids))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise self._error(exc) from exc
+
     async def set_key(self, key_b64: str) -> bool:
         """Give the puck its encryption key (base64 of 32 bytes). True when it kept it."""
         try:
@@ -336,7 +354,10 @@ class PuckRun:
             "speaker": {"name": settings.speaker} if settings.speaker else None,
             "household": None,
         }
-        self.endpointer = Endpointer(no_speech_seconds=FOLLOW_UP_NO_SPEECH_SECONDS if follow_up else NO_SPEECH_SECONDS)
+        self.endpointer = Endpointer(
+            no_speech_seconds=FOLLOW_UP_NO_SPEECH_SECONDS if follow_up else NO_SPEECH_SECONDS,
+            speech=satellite.speech() if satellite.speech else None,
+        )
         self.stream: AudioStream | None = None
         self.speaker: Speaker | None = None
         self.task: asyncio.Task[None] | None = None
@@ -858,11 +879,19 @@ class Satellite:
     """One puck: the connection, kept for ever, and the run it is serving."""
 
     def __init__(
-        self, settings: SatelliteConfig, parts: Parts, audio: AudioServer, link_factory: LinkFactory, log: EmberLogger
+        self,
+        settings: SatelliteConfig,
+        parts: Parts,
+        audio: AudioServer,
+        link_factory: LinkFactory,
+        log: EmberLogger,
+        speech: Callable[[], SpeechDetector] | None = None,
     ) -> None:
         self.settings = settings
         self.parts = parts
         self.audio = audio
+        #: Makes each run's speech detector (see `Endpointer`); None: loudness alone.
+        self.speech = speech
         self.log = log.child(satellite=settings.name)
         self._link_factory = link_factory
         self.link: Link | None = None
@@ -878,6 +907,60 @@ class Satellite:
         self.connects = 0
         self.runs = 0
         self.backoff = Backoff(RECONNECT_FIRST_SECONDS, RECONNECT_LAST_SECONDS)
+        #: Until when (monotonic) the puck must not listen for its wake word (`hush`).
+        self.hushed_until = 0.0
+        #: The wake words it was listening for when it was hushed; None while it isn't.
+        self._hushed_from: tuple[str, ...] | None = None
+        self._hush_task: asyncio.Task[None] | None = None
+
+    # ------------------------------------------------------------------ hushing
+
+    @property
+    def hushed(self) -> bool:
+        return time.monotonic() < self.hushed_until
+
+    def hush(self, seconds: float) -> None:
+        """Stop listening for the wake word for `seconds` from now (longer if already hushed),
+        then listen again. The button still works meanwhile."""
+        self.hushed_until = max(self.hushed_until, time.monotonic() + seconds)
+        if self._hush_task is None or self._hush_task.done():
+            self._hush_task = asyncio.create_task(self._hold_hush(), name=f"ember-satellite-hush-{self.settings.name}")
+
+    async def _hold_hush(self) -> None:
+        """Switch the wake word off, wait out the hush, switch it back on."""
+        try:
+            await self._mute()
+            while (left := self.hushed_until - time.monotonic()) > 0:
+                await asyncio.sleep(left)
+        finally:
+            await asyncio.shield(self._unmute())
+
+    async def _mute(self) -> None:
+        link = self.link
+        if link is None or not self.connected or self._hushed_from is not None:
+            return  # not connected: `_session` mutes it when it connects, if still hushed
+        before = self.wake_words.active if self.wake_words else ()
+        try:
+            await asyncio.wait_for(link.listen_for(()), INFO_TIMEOUT_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.log.warning("satellite.hush_failed", why=type(exc).__name__)
+            return
+        self._hushed_from = before
+        self.log.info("satellite.hushed", reason="voice training", seconds=round(self.hushed_until - time.monotonic()))
+
+    async def _unmute(self) -> None:
+        before, self._hushed_from = self._hushed_from, None
+        link = self.link
+        if before is None or link is None or not self.connected:
+            return  # a reconnect sets the wake word again anyway (`_wake_words`)
+        wanted = (self.settings.wake_word,) if self.settings.wake_word else before
+        try:
+            await asyncio.wait_for(link.listen_for(wanted), INFO_TIMEOUT_SECONDS)
+            self.log.info("satellite.listening_again", listening_for=", ".join(wanted) or "nothing")
+        except Exception as exc:  # the next connect sets it again
+            self.log.warning("satellite.unhush_failed", why=type(exc).__name__)
 
     def send(self, event: Event, data: dict[str, str] | None = None) -> bool:
         """Send one event to the puck. False when it couldn't be sent."""
@@ -938,6 +1021,9 @@ class Satellite:
             if not self.settings.encryption_key:
                 self.log.warning("satellite.unencrypted", hint="run `python -m ember_bridge adopt " + self.settings.name + "`")
             await self._wake_words(link)
+            if self.hushed:
+                self._hushed_from = None
+                await self._mute()
             await lost.wait()
             return "connection lost"
         except LinkError as exc:
@@ -950,6 +1036,14 @@ class Satellite:
             self.log.error("satellite.session_crashed", why=type(exc).__name__, detail=str(exc)[:200])
             return "crashed"
         finally:
+            if self._hushed_from is not None and link is not None and not lost.is_set():
+                # The bridge is stopping mid-hush: don't leave the puck deaf until it's back.
+                wanted = (self.settings.wake_word,) if self.settings.wake_word else self._hushed_from
+                self._hushed_from = None
+                try:
+                    await asyncio.wait_for(link.listen_for(wanted), 3.0)
+                except (Exception, asyncio.CancelledError):
+                    pass
             self.connected = False
             self.link = None
             run = self.current
@@ -1034,7 +1128,14 @@ class SatelliteManager:
     anything a puck or the network does.
     """
 
-    def __init__(self, parts: Parts, link_factory: LinkFactory | None = None, audio: AudioServer | None = None) -> None:
+    def __init__(
+        self,
+        parts: Parts,
+        link_factory: LinkFactory | None = None,
+        audio: AudioServer | None = None,
+        speech: Callable[[], SpeechDetector] | None = None,
+    ) -> None:
+        """`speech` makes each run's speech detector (`speech_detectors`); None hears by loudness alone."""
         config = parts.config
         self.parts = parts
         self.log = parts.log
@@ -1046,7 +1147,14 @@ class SatelliteManager:
             parts.log,
         )
         factory: LinkFactory = link_factory or EsphomeLink
-        self.satellites = [Satellite(settings, parts, self.audio, factory, parts.log) for settings in config.satellites]
+        self.satellites = [Satellite(settings, parts, self.audio, factory, parts.log, speech) for settings in config.satellites]
+        self.log.info("satellites.hearing", end_of_speech="loudness and voice" if speech else "loudness")
+
+    def hush(self, seconds: float = TEACHING_HUSH_SECONDS) -> None:
+        """Every puck stops listening for its wake word for a while (someone is teaching
+        Penelope their voice, saying her name over and over)."""
+        for satellite in self.satellites:
+            satellite.hush(seconds)
 
     def find(self, name: str) -> Satellite | None:
         """The puck with this name."""

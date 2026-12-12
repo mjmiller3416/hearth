@@ -113,6 +113,8 @@ class FakePuck:
         #: The wake words built into the firmware, and the one being listened for.
         self.wake_word_ids = {"okay_nabu": "Okay Nabu", "hey_jarvis": "Hey Jarvis", "hey_mycroft": "Hey Mycroft"}
         self.active_wake_words: tuple[str, ...] = ("okay_nabu",)
+        #: Every `listen_for` the bridge sent (hushing for voice training).
+        self.listen_calls: list[tuple[str, ...]] = []
         #: Raised by the next connects, one each (an offline puck).
         self.connect_failures: list[LinkError] = []
         #: Every event the bridge sent, in order.
@@ -170,6 +172,10 @@ class FakePuck:
         if choose in self.wake_word_ids:
             self.active_wake_words = (choose,)
         return WakeWords(dict(self.wake_word_ids), self.active_wake_words)
+
+    async def listen_for(self, ids: tuple[str, ...]) -> None:
+        self.listen_calls.append(tuple(ids))
+        self.active_wake_words = tuple(ids)
 
     def send_event(self, event: Event, data: dict[str, str] | None = None) -> None:
         if not self.connected.is_set():

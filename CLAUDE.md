@@ -273,6 +273,22 @@ Run from PowerShell, or from WSL as
   `POST /api/ember/turns/[id]/played`. The puck holds "thinking" until then and
   listens again after a 0.3 s silent reply if the answer asked something. With
   no wall open the puck answers by itself. See `docs/ember-satellite.md` 9.1.
+- **Hearing a puck over music** (2026-12-11): the puck's echo cancelling only
+  knows its own speaker, not the WONDERBOOM. End of speech is loudness AND
+  Silero's voice detector (`SileroSpeech` in `satellite_audio.py`, the model
+  faster-whisper ships, one per run, state carried between 32 ms pieces);
+  loudness alone took music for someone still talking and recorded 30 s.
+  Measured on LibriSpeech over FMA music: with music 10 dB under the voice or
+  level with it, loudness never ended, the gated one ended within about a
+  second of the real end in 23 of 24. Singing scores as speech: the wall's
+  10% duck is what handles vocals. Tests' fake pucks send tones, so the
+  detector is only on when `satellite_links` isn't handed in.
+- **Voice training hushes the pucks** (2026-12-11): each sample from Settings →
+  Voices calls `SatelliteManager.hush()`; every puck's wake words are set to
+  none (`listen_for(())`, kept in the puck's flash) until 90 s after the last
+  sample, then back. A reconnect, or the bridge stopping, sets the wake word
+  again. Before this every "Penelope" in the training woke the puck and the
+  wall.
 - **"Penelope" for the puck** is `ember-bridge/wake-word/` (`penelope.tflite`
   + `penelope.json`, id `penelope`; the README has the recipe, the numbers and
   the weaknesses). Trained 2026-12-09 on synthetic voices only (window 5,
@@ -281,7 +297,9 @@ Run from PowerShell, or from WSL as
   (`penelope-voice.yaml`, the stock 26.9.0 YAML plus the model;
   `build.sh [--upload <ip>]` with ESPHome in `~/.local/share/esphome-venv`,
   secrets in `~/.config/hearth-ember/puck-secrets.yaml`). Flashed over Wi-Fi
-  2026-12-11, plus `wake_word: "penelope"` in the bridge config. Stock
+  2026-12-11, plus `wake_word: "penelope"` in the bridge config. The YAML
+  overrides the manifest's cutoff to 0.93 (it missed over music at 0.97); the
+  firmware's sensitivity setting never reaches this model. Stock
   firmware keeps "Okay Nabu". The recipe is word-agnostic: `WAKE_ID` (default `penelope`)
   picks `train/phrases-<id>.json`, the model folders and the exported names.
   Working folder `~/hearth-wake-training` (~40 GB, re-creatable with
@@ -369,7 +387,13 @@ Run from PowerShell, or from WSL as
   is the tell) and Penelope said she couldn't find a speaker for two days. So
   `screenSpeaker.ts` keeps it: every minute it checks `/api/music/speakers`
   for its own id and starts a fresh player if it's missing or stuck short of
-  ready. And `pickSpeaker` in `actions.ts`, when the usual speaker is a Hearth
+  ready. The check matches Spotify's list by id OR name: since 2026-12-11
+  Spotify lists the screen under a steady id that is never the `device_id` the
+  SDK's `ready` reports, and an id-only check restarted the playing player
+  every minute (music "pausing after a few seconds"). The SDK also fires
+  `authentication_error` "Invalid token scopes." twice before `ready` (it wants
+  profile scopes Hearth doesn't ask for) and plays anyway: only a warning.
+  And `pickSpeaker` in `actions.ts`, when the usual speaker is a Hearth
   screen (`isScreenSpeaker`) and missing, stamps `speakers` (screens hear it on
   their timers poll and check at once) and waits up to 25 s for it. A missing
   usual speaker never falls back to "the only one there is" (another room).
@@ -393,9 +417,9 @@ Run from PowerShell, or from WSL as
   Playing `uris: [one]` alone made "skip" restart the song and the music stop
   at its end (Mitchell, 2026-12-09). Spotify's recommendations API is closed
   to new apps, so this is the "radio".
-- Ducking (`duckScreenSpeaker`): the screen speaker drops to 20% while
-  Penelope is busy and fades back 2.5 s after she goes idle, so one exchange
-  is one dip. It was an instant jump at every phase change, which read as the
+- Ducking (`duckScreenSpeaker`): the screen speaker drops to 10% (20% until
+  2026-12-11; the puck has to hear over it) in 150 ms while Penelope is busy
+  and fades back 2.5 s after she goes idle, so one exchange is one dip. It was an instant jump at every phase change, which read as the
   volume "going up and down" (2026-12-09). Keep the dip: the wall's mic has no
   echo cancellation.
 - `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,

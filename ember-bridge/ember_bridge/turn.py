@@ -14,7 +14,7 @@ import binascii
 import time
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from .brain import Brain
 from .config import Config
@@ -57,6 +57,8 @@ class Parts:
     log: EmberLogger
     #: Who is speaking (ember_bridge/voices.py). None: voices aren't part of this bridge (tests).
     voices: VoiceBook | None = None
+    #: Stops the pucks listening for their wake word for a while (voice training); None: no pucks.
+    hush_pucks: Callable[[], None] | None = None
 
 
 async def identify_speaker(parts: Parts, recording: bytes, log: EmberLogger) -> VoiceMatch | None:
@@ -146,6 +148,9 @@ class TurnRunner:
         emit = self.sender.emit
         book = self.parts.voices
         member, purpose = str(job.get("member") or ""), str(job.get("purpose") or "")
+        if purpose in ("sentence", "wake") and self.parts.hush_pucks is not None:
+            # The training goes on to "Penelope" many times over; the pucks must not answer.
+            self.parts.hush_pucks()
         try:
             if book is None:
                 raise VoiceError("Voice recognition isn't set up on the home server.")

@@ -21,13 +21,21 @@
 // checks every minute that Spotify still lists this screen and starts the
 // player again from nothing when it doesn't, or when it has been stuck short
 // of "ready". Penelope can also ask for that at once (`checkScreenSpeaker`).
+// Spotify's list is checked by name as well as by id: since 2026-12-11 the
+// list gives the screen a steady id of its own, never the one the player was
+// told when it got ready, and a check by id alone took every playing screen
+// for missing and started it again (the music stopped about once a minute).
 
 const SDK_URL = "https://sdk.scdn.co/spotify-player.js";
 const SDK_TIMEOUT_MS = 15_000;
 /** How loud the page plays when Spotify hasn't said otherwise (0 to 1). */
 const START_VOLUME = 0.8;
-/** While Ember listens or speaks, the music drops to this share of its volume. */
-const DUCK_TO = 0.2;
+/**
+ * While Ember listens or speaks, the music drops to this share of its volume.
+ * 0.2 until 2026-12-11; the puck across the room has to hear over it, and its
+ * echo cancelling only knows the puck's own speaker, not this one.
+ */
+const DUCK_TO = 0.1;
 /**
  * The music comes back up only after Ember has been quiet this long, so one
  * exchange (listen, think, answer, listen for a reply) is one dip rather than
@@ -38,6 +46,8 @@ const DUCK_TO = 0.2;
 const UNDUCK_AFTER_MS = 2500;
 /** Volume changes glide over this long instead of jumping. */
 const FADE_MS = 400;
+/** Going down is quicker: the first words after her name come straight after it. */
+const DUCK_DOWN_MS = 150;
 const FADE_STEPS = 8;
 /** How long a screen may say "Starting" before it says something more useful. */
 const READY_TIMEOUT_MS = 15_000;
@@ -274,7 +284,13 @@ async function connect(name: string): Promise<void> {
     if (mineStill()) set({ status: "needs-tap", name, detail: "Touch the screen once so the music can play.", deviceId: state.deviceId });
   });
   p.addListener("initialization_error", (e) => failed("unsupported", e.message || "This browser can't play protected music."));
-  p.addListener("authentication_error", () => failed("refused", "Spotify didn't accept the sign-in. Connect Spotify again in Settings."));
+  p.addListener("authentication_error", (e) => {
+    // Spotify's player also wants profile scopes Hearth never asks for (user-read-email,
+    // user-read-private). It says so as an authentication error, twice, and then gets
+    // ready and plays anyway (seen on the wall, 2026-12-11), so that one isn't a refusal.
+    if (/scope/i.test(e.message ?? "")) console.warn("[music] Spotify's player:", e.message);
+    else failed("refused", "Spotify didn't accept the sign-in. Connect Spotify again in Settings.");
+  });
   p.addListener("account_error", () => failed("refused", "Spotify only plays here for a Premium account."));
   p.addListener("playback_error", (e) => {
     console.warn("[music] this screen couldn't play something:", e.message ?? "");
@@ -365,13 +381,17 @@ function stopKeeper(): void {
   window.removeEventListener("online", onBack);
 }
 
-/** Whether Spotify lists `deviceId` among the account's speakers right now; null when that can't be told. */
-async function listedBySpotify(deviceId: string): Promise<boolean | null> {
+/**
+ * Whether Spotify lists this screen among the account's speakers right now
+ * (by its player's id, or by its name: see the top of this file); null when
+ * that can't be told.
+ */
+async function listedBySpotify(deviceId: string, name: string): Promise<boolean | null> {
   try {
     const res = await fetch("/api/music/speakers", { cache: "no-store" });
     if (!res.ok) return null;
-    const body = (await res.json()) as { speakers?: { id?: unknown }[] };
-    return Array.isArray(body.speakers) ? body.speakers.some((s) => s.id === deviceId) : null;
+    const body = (await res.json()) as { speakers?: { id?: unknown; name?: unknown }[] };
+    return Array.isArray(body.speakers) ? body.speakers.some((s) => s.id === deviceId || s.name === name) : null;
   } catch {
     return null;
   }
@@ -402,11 +422,12 @@ export async function checkScreenSpeaker(urgent: boolean): Promise<void> {
     if (state.status === "ready" || state.status === "needs-tap") {
       const id = state.deviceId;
       if (!id || (!urgent && age < SETTLE_BEFORE_CHECK_MS)) return;
-      let listed = await listedBySpotify(id);
+      const name = wanted;
+      let listed = await listedBySpotify(id, name);
       if (listed === false && !urgent) {
         await new Promise((r) => setTimeout(r, RECHECK_MS));
-        if (state.deviceId !== id || !wanted) return; // it moved on by itself meanwhile
-        listed = await listedBySpotify(id);
+        if (state.deviceId !== id || wanted !== name) return; // it moved on by itself meanwhile
+        listed = await listedBySpotify(id, name);
       }
       if (listed === false) restart("Spotify doesn't list it any more");
       else if (listed) restarts = 0;
@@ -427,11 +448,11 @@ export function activateScreenSpeaker(): void {
   onTouch();
 }
 
-/** Move the player's volume from `from` to `to` in small steps. */
-async function glide(p: SdkPlayer, from: number, to: number): Promise<void> {
+/** Move the player's volume from `from` to `to` in small steps, over `ms`. */
+async function glide(p: SdkPlayer, from: number, to: number, ms = FADE_MS): Promise<void> {
   for (let i = 1; i <= FADE_STEPS; i++) {
     await p.setVolume(from + ((to - from) * i) / FADE_STEPS);
-    if (i < FADE_STEPS) await new Promise((r) => setTimeout(r, FADE_MS / FADE_STEPS));
+    if (i < FADE_STEPS) await new Promise((r) => setTimeout(r, ms / FADE_STEPS));
   }
 }
 
@@ -447,7 +468,7 @@ async function settleDuck(): Promise<void> {
       const from = await p.getVolume();
       const to = from * DUCK_TO;
       ducked = { from, to };
-      await glide(p, from, to);
+      await glide(p, from, to, DUCK_DOWN_MS);
     } else if (!duckWanted && ducked) {
       const { from, to } = ducked;
       ducked = null;

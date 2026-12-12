@@ -79,6 +79,60 @@ def test_someone_who_never_stops_is_cut_off_at_the_limit() -> None:
     assert verdicts(Endpointer(max_seconds=3.0), talking(5.0)) == [(0.06, "speech"), (3.0, "end")]
 
 
+class ScriptedSpeech:
+    """A speech detector that says "voice" only between two points in the audio (seconds)."""
+
+    def __init__(self, voice_from: float, voice_to: float) -> None:
+        self.voice_from, self.voice_to = voice_from, voice_to
+        self.heard = 0.0
+        self.fed = 0
+
+    def feed(self, pcm: bytes) -> float:
+        self.fed += 1
+        self.heard += len(pcm) / 2 / 16_000
+        return 0.9 if self.voice_from <= self.heard <= self.voice_to else 0.05
+
+
+def test_with_a_speech_detector_loud_music_is_not_talking() -> None:
+    # Music from another speaker is as loud as a voice. Loudness alone never hears an end;
+    # with the detector, only the voice in it counts.
+    music = talking(1.0) + talking(1.5) + talking(3.0)
+    assert [change for _at, change in verdicts(Endpointer(), music)] == ["speech"], "loudness alone: never ends"
+    seen = verdicts(Endpointer(speech=ScriptedSpeech(1.0, 2.5)), music)
+    assert [change for _at, change in seen] == ["speech", "end"]
+    assert 1.0 <= seen[0][0] <= 1.2, "talking starts when the voice does"
+    assert 3.1 <= seen[1][0] <= 3.4, "and ends 0.7 seconds after it, with the music still playing"
+
+
+def test_with_a_speech_detector_music_alone_ends_empty() -> None:
+    detector = ScriptedSpeech(99.0, 99.0)
+    assert verdicts(Endpointer(speech=detector), talking(9.0)) == [(8.0, "empty")]
+    assert detector.fed == 400, "every 20 ms frame is shown to the detector"
+
+
+def test_a_quiet_voice_is_still_not_talking() -> None:
+    # The detector can only take talking away: a voice too faint to be loud doesn't start a command.
+    assert verdicts(Endpointer(speech=ScriptedSpeech(0.0, 99.0)), quiet(9.0)) == [(8.0, "empty")]
+
+
+def test_silero_hears_a_tone_as_no_voice() -> None:
+    pytest.importorskip("faster_whisper")
+    make = audio_module.speech_detectors(LOG)
+    assert make is not None, "faster-whisper ships the model"
+    detector = make()
+    chances = [detector.feed(talking(0.1)) for _ in range(20)]
+    assert all(0.0 <= chance <= 1.0 for chance in chances)
+    assert max(chances[5:]) < audio_module.SPEECH_START, "a steady tone is not a voice"
+    assert verdicts(Endpointer(speech=make()), talking(9.0)) == [(8.0, "empty")]
+
+
+def test_no_speech_detector_without_faster_whisper(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", None)
+    assert audio_module.speech_detectors(LOG) is None
+
+
 def test_nothing_is_judged_after_the_verdict_and_odd_pieces_are_fine() -> None:
     endpointer = Endpointer()
     seen = verdicts(endpointer, quiet(0.3) + talking(1.0) + quiet(1.5), piece=FRAME_BYTES + 7)

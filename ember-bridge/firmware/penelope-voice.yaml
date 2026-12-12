@@ -27,3 +27,9 @@ micro_wake_word:
   models:
     - model: wake-word/penelope.json
       id: penelope
+      # The manifest says 0.97. Over music from the wall's speaker it missed too often
+      # (2026-12-11), so one step easier: 0.93 missed 14.9 % of test clips instead of
+      # 19.2 %, and 80.6 % instead of 75.8 % of noisy unseen voices woke it, for 0.44
+      # false wakes an hour instead of 0.29 (../wake-word/README.md, the cutoff table).
+      # The firmware's "Wake word sensitivity" setting never reaches this model.
+      probability_cutoff: 93%
