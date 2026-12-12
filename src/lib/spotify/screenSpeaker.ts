@@ -14,6 +14,13 @@
 // browser has protected playback is asked first (`hasProtectedPlayback`), so a
 // screen without it says exactly that instead of a vague failure. Nothing else
 // on the screen is affected either way.
+//
+// Spotify's player can drop off Spotify's list without telling the page (the
+// wall's did overnight on 2026-12-10 and stayed off for two days, while
+// Penelope's own voice kept working). So while the switch is on, a keeper
+// checks every minute that Spotify still lists this screen and starts the
+// player again from nothing when it doesn't, or when it has been stuck short
+// of "ready". Penelope can also ask for that at once (`checkScreenSpeaker`).
 
 const SDK_URL = "https://sdk.scdn.co/spotify-player.js";
 const SDK_TIMEOUT_MS = 15_000;
@@ -34,6 +41,16 @@ const FADE_MS = 400;
 const FADE_STEPS = 8;
 /** How long a screen may say "Starting" before it says something more useful. */
 const READY_TIMEOUT_MS = 15_000;
+/** How often the keeper looks at a screen that should be a speaker. */
+const CHECK_EVERY_MS = 60_000;
+/** A screen must have been ready this long before its absence from Spotify's list counts. */
+const SETTLE_BEFORE_CHECK_MS = 20_000;
+/** Spotify's list can lag; one absence is looked at again after this before it is believed. */
+const RECHECK_MS = 10_000;
+/** How long a screen may stay short of "ready" before it starts again; longer after each try in a row. */
+const RETRY_AFTER_MS = [30_000, 60_000, 120_000, 300_000];
+/** Tries at Hearth's token route before the player is told there is none. */
+const TOKEN_TRIES = 3;
 /** What a screen says when its browser has no protected playback at all. */
 const NO_PROTECTED_PLAYBACK =
   "This browser won't play protected music, which Spotify needs. In a kiosk browser, turn on its setting for DRM protected content and reload. Otherwise install the Spotify app on this tablet and choose it as the usual speaker.";
@@ -85,6 +102,18 @@ const listeners = new Set<() => void>();
 let player: SdkPlayer | null = null;
 /** Bumped by every start and stop, so a start that was overtaken lets go of what it made. */
 let generation = 0;
+/** The name this screen should be registered under while the switch is on; null when it is off. */
+let wanted: string | null = null;
+/** When `state.status` last changed (ms). */
+let statusSince = 0;
+/** The keeper's timer while the switch is on. */
+let keeper: ReturnType<typeof setInterval> | undefined;
+/** One keeper check at a time. */
+let checking = false;
+/** Restarts in a row without Spotify confirming the screen; sets the wait before the next. */
+let restarts = 0;
+/** This browser can't do protected playback at all: starting again won't help. */
+let hopeless = false;
 let sdk: Promise<void> | null = null;
 /** The volume before Ember ducked it, or null when it isn't ducked. */
 let ducked: { from: number; to: number } | null = null;
@@ -95,6 +124,7 @@ let unduckTimer: ReturnType<typeof setTimeout> | undefined;
 let duckChain: Promise<void> = Promise.resolve();
 
 function set(next: ScreenSpeakerState): void {
+  if (next.status !== state.status) statusSince = Date.now();
   state = next;
   for (const listener of listeners) listener();
 }
@@ -158,16 +188,27 @@ async function hasProtectedPlayback(): Promise<boolean> {
   return false;
 }
 
-/** Hearth's hour-long Spotify token for this paired screen ("" when it can't be had). */
+/**
+ * Hearth's hour-long Spotify token for this paired screen ("" when it can't be
+ * had). Tried a few times: Spotify's player takes "" as a refused sign-in, and
+ * a deploy's few seconds of downtime must not count as one.
+ */
 async function fetchToken(): Promise<string> {
-  try {
-    const res = await fetch("/api/music/token", { cache: "no-store" });
-    if (!res.ok) return "";
-    const body = (await res.json()) as { token?: unknown };
-    return typeof body.token === "string" ? body.token : "";
-  } catch {
-    return "";
+  for (let attempt = 1; attempt <= TOKEN_TRIES; attempt++) {
+    try {
+      const res = await fetch("/api/music/token", { cache: "no-store" });
+      if (res.ok) {
+        const body = (await res.json()) as { token?: unknown };
+        if (typeof body.token === "string" && body.token) return body.token;
+      } else if (res.status < 500) {
+        return ""; // a real answer (not connected, not set up): asking again won't change it
+      }
+    } catch {
+      // Hearth unreachable for a moment
+    }
+    if (attempt < TOKEN_TRIES) await new Promise((r) => setTimeout(r, 2000 * attempt));
   }
+  return "";
 }
 
 /** A touch anywhere lets the browser make sound for the player, and starts music it had held back. */
@@ -186,10 +227,17 @@ function onTouch(): void {
   );
 }
 
-/** Register this screen with Spotify as a speaker called `name`. Safe to call again. */
+/** Register this screen with Spotify as a speaker called `name`, and keep it registered. Safe to call again. */
 export async function startScreenSpeaker(name: string): Promise<void> {
-  if (player && state.name === name) return;
+  if (player && state.name === name && wanted === name) return;
   stopScreenSpeaker();
+  wanted = name;
+  startKeeper();
+  await connect(name);
+}
+
+/** Make a fresh player and register it with Spotify as `name`. */
+async function connect(name: string): Promise<void> {
   const mine = ++generation;
   const mineStill = () => mine === generation;
   set({ status: "starting", name, detail: null, deviceId: null });
@@ -199,6 +247,7 @@ export async function startScreenSpeaker(name: string): Promise<void> {
   /** Say what went wrong. With no protected playback, that is the reason whatever Spotify's player reports. */
   const failed = (status: "unsupported" | "refused", detail: string) => {
     if (!mineStill()) return;
+    if (!protectedPlayback) hopeless = true;
     set(protectedPlayback ? { status, name, detail, deviceId: null } : { status: "unsupported", name, detail: NO_PROTECTED_PLAYBACK, deviceId: null });
   };
   try {
@@ -269,8 +318,17 @@ export function whenScreenSpeakerReady(timeoutMs: number): Promise<string | null
   });
 }
 
-/** Take this screen off Spotify's list of speakers. */
+/** Take this screen off Spotify's list of speakers, and stop keeping it there. */
 export function stopScreenSpeaker(): void {
+  wanted = null;
+  restarts = 0;
+  hopeless = false;
+  stopKeeper();
+  teardown();
+}
+
+/** Let go of the player (Spotify drops the screen from its list) and say "off". */
+function teardown(): void {
   generation++;
   window.removeEventListener("pointerdown", onTouch);
   clearTimeout(unduckTimer);
@@ -285,6 +343,83 @@ export function stopScreenSpeaker(): void {
     player = null;
   }
   if (state.status !== "off") set(SCREEN_SPEAKER_OFF);
+}
+
+// ── The keeper ──
+
+function onBack(): void {
+  if (document.visibilityState === "visible") void checkScreenSpeaker(false);
+}
+
+function startKeeper(): void {
+  if (keeper) return;
+  keeper = setInterval(() => void checkScreenSpeaker(false), CHECK_EVERY_MS);
+  document.addEventListener("visibilitychange", onBack);
+  window.addEventListener("online", onBack);
+}
+
+function stopKeeper(): void {
+  clearInterval(keeper);
+  keeper = undefined;
+  document.removeEventListener("visibilitychange", onBack);
+  window.removeEventListener("online", onBack);
+}
+
+/** Whether Spotify lists `deviceId` among the account's speakers right now; null when that can't be told. */
+async function listedBySpotify(deviceId: string): Promise<boolean | null> {
+  try {
+    const res = await fetch("/api/music/speakers", { cache: "no-store" });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { speakers?: { id?: unknown }[] };
+    return Array.isArray(body.speakers) ? body.speakers.some((s) => s.id === deviceId) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Start the player again from nothing, as a page load would. */
+function restart(why: string): void {
+  const name = wanted;
+  if (!name) return;
+  restarts++;
+  console.warn(`[music] starting this screen's speaker again: ${why}`);
+  teardown();
+  void connect(name);
+}
+
+/**
+ * Make sure this screen is still one of Spotify's speakers, and start it again
+ * if it isn't. The keeper calls it every minute; `urgent` is Penelope having
+ * just failed to find it (the "speakers" stamp, see `pickSpeaker` in
+ * lib/spotify/actions.ts), so one absence is enough and no wait applies.
+ */
+export async function checkScreenSpeaker(urgent: boolean): Promise<void> {
+  if (!wanted || checking || hopeless) return;
+  if (!urgent && document.visibilityState !== "visible") return;
+  checking = true;
+  try {
+    const age = Date.now() - statusSince;
+    if (state.status === "ready" || state.status === "needs-tap") {
+      const id = state.deviceId;
+      if (!id || (!urgent && age < SETTLE_BEFORE_CHECK_MS)) return;
+      let listed = await listedBySpotify(id);
+      if (listed === false && !urgent) {
+        await new Promise((r) => setTimeout(r, RECHECK_MS));
+        if (state.deviceId !== id || !wanted) return; // it moved on by itself meanwhile
+        listed = await listedBySpotify(id);
+      }
+      if (listed === false) restart("Spotify doesn't list it any more");
+      else if (listed) restarts = 0;
+      return;
+    }
+    // Still starting (or stuck there, or refused): give a start its time, then try again.
+    const wait = RETRY_AFTER_MS[Math.min(restarts, RETRY_AFTER_MS.length - 1)];
+    if (state.status === "starting" && age < (urgent ? READY_TIMEOUT_MS : wait)) return;
+    if (!urgent && age < wait) return;
+    restart(`it was ${state.status}${state.detail ? ` (${state.detail})` : ""}`);
+  } finally {
+    checking = false;
+  }
 }
 
 /** Count a touch that has just happened (the Settings switch) as the one the browser wants. */

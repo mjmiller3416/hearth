@@ -6,6 +6,14 @@
 export type MusicKind = "track" | "album" | "artist" | "playlist";
 export const MUSIC_KINDS: readonly MusicKind[] = ["track", "album", "artist", "playlist"];
 
+/** The name each kind of Hearth screen takes among Spotify's speakers ("Play music on this screen"). */
+export const SCREEN_SPEAKER_NAMES = { wall: "Hearth Wall", phone: "Hearth Phone", personal: "Hearth Screen" } as const;
+
+/** True when a speaker is a Hearth screen: one that can be asked to register again. */
+export function isScreenSpeaker(name: string): boolean {
+  return (Object.values(SCREEN_SPEAKER_NAMES) as string[]).includes(name);
+}
+
 /** Something that can play music: a Spotify Connect device the account can see right now. */
 export interface Speaker {
   id: string;

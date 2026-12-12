@@ -11,6 +11,7 @@ import { EMBER_CHANGED_EVENT } from "@/lib/ember/types";
 import { useDeviceClass, useMounted, usePref } from "@/lib/prefs";
 import {
   activateScreenSpeaker,
+  checkScreenSpeaker,
   duckScreenSpeaker,
   getScreenSpeaker,
   SCREEN_SPEAKER_OFF,
@@ -19,7 +20,7 @@ import {
   subscribeScreenSpeaker,
   type ScreenSpeakerState,
 } from "@/lib/spotify/screenSpeaker";
-import type { MusicPayload, NowPlaying, Speaker, SpeakersPayload } from "@/lib/spotify/types";
+import { SCREEN_SPEAKER_NAMES, type MusicPayload, type NowPlaying, type Speaker, type SpeakersPayload } from "@/lib/spotify/types";
 
 // Music on screen. It is asked for out loud ("Ember, play some jazz"); what
 // the screens add is a way to see what is on and to quiet it by touch when the
@@ -107,8 +108,6 @@ export function useMusicShowing(): boolean {
 
 // ── This screen as a speaker ──
 
-const SCREEN_NAMES = { wall: "Hearth Wall", phone: "Hearth Phone", personal: "Hearth Screen" } as const;
-
 /** This screen's state as a Spotify speaker, live. */
 export function useScreenSpeaker(): ScreenSpeakerState {
   return useSyncExternalStore(subscribeScreenSpeaker, getScreenSpeaker, () => SCREEN_SPEAKER_OFF);
@@ -116,13 +115,15 @@ export function useScreenSpeaker(): ScreenSpeakerState {
 
 /** The name this screen takes among Spotify's speakers. */
 export function useScreenSpeakerName(): string {
-  return SCREEN_NAMES[useDeviceClass()];
+  return SCREEN_SPEAKER_NAMES[useDeviceClass()];
 }
 
 /**
  * Keeps "Play music on this screen" true to its switch: registers the page
- * with Spotify while it is on and Spotify is connected, and turns the music
- * down while Ember is listening or talking.
+ * with Spotify while it is on and Spotify is connected (lib/spotify/screenSpeaker
+ * keeps it registered), and turns the music down while Ember is listening or
+ * talking. When Penelope couldn't find the usual speaker she stamps "speakers",
+ * and this screen checks at once that Spotify still has it.
  */
 function ScreenSpeakerMount({ connected }: { connected: boolean }) {
   const mounted = useMounted();
@@ -136,6 +137,15 @@ function ScreenSpeakerMount({ connected }: { connected: boolean }) {
     void startScreenSpeaker(name);
     return () => stopScreenSpeaker();
   }, [mounted, on, connected, name]);
+
+  useEffect(() => {
+    if (!mounted || !on || !connected) return;
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent<{ areas?: string[] }>).detail?.areas?.includes("speakers")) void checkScreenSpeaker(true);
+    };
+    window.addEventListener(EMBER_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(EMBER_CHANGED_EVENT, onChanged);
+  }, [mounted, on, connected]);
 
   useEffect(() => {
     duckScreenSpeaker(busy);

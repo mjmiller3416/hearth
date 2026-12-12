@@ -638,10 +638,39 @@ async function music() {
     check("pausing when nothing is on says so", quiet.body?.ok === false && /Nothing is playing/.test(quiet.body.error), JSON.stringify(quiet.body));
     check("and the screens show nothing playing", (await status()).now === null);
     const saved = state.devices;
+    state.devices = saved.filter((d) => d.id !== "dev-tv");
+    const elsewhere = await tool("play_music", { query: "jazz", kind: "playlist" }, null);
+    check("a usual speaker that isn't showing is named, and the music doesn't go to another room instead",
+      elsewhere.body?.ok === false && /Living Room TV isn't showing up/.test(elsewhere.body.error) && /Kitchen/.test(elsewhere.body.error) &&
+      !state.devices.some((d) => d.is_active), JSON.stringify(elsewhere.body));
+    await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: null }) });
     state.devices = [];
     const nowhere = await tool("play_music", { query: "jazz", kind: "playlist" }, null);
     state.devices = saved;
-    check("no speaker at all is explained", nowhere.body?.ok === false && /can't see a speaker/.test(nowhere.body.error));
+    check("no speaker at all is explained", nowhere.body?.ok === false && /can't see a speaker/.test(nowhere.body.error), JSON.stringify(nowhere.body));
+
+    // The wall's in-page player dropped off Spotify overnight while the wall
+    // itself worked (2026-12-10): a request for the usual speaker, when that is
+    // a Hearth screen, asks the screens to register again and waits for it.
+    const wall = { id: "dev-wall", name: "Hearth Wall", type: "Computer", is_active: false, is_restricted: false, is_private_session: false, volume_percent: 80, supports_volume: true };
+    state.devices = [...saved, wall];
+    await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "dev-wall" }) });
+    state.devices = saved;
+    const stampsBefore = (await (await asDevice("/api/ember/timers")).json()).changed ?? {};
+    const waiting = tool("play_music", { query: "jazz", kind: "playlist" }, null);
+    let asked = false;
+    for (let i = 0; i < 40 && !asked; i++) {
+      await sleep(250);
+      const stamps = (await (await asDevice("/api/ember/timers")).json()).changed ?? {};
+      asked = (stamps.speakers ?? 0) > (stampsBefore.speakers ?? 0);
+    }
+    check("a missing screen speaker is asked to register again (the screens' timers poll carries it)", asked);
+    // The screen hears it and registers again, as Spotify's player would; its id is new.
+    state.devices = [...saved, { ...wall, id: "dev-wall-2" }];
+    const backAgain = await waiting;
+    check("and the music waits for it and plays there", backAgain.body?.ok === true && backAgain.body.result.speaker === "Hearth Wall" &&
+      spotify.seen("PUT", "/v1/me/player/play").at(-1).query.device_id === "dev-wall-2", JSON.stringify(backAgain.body));
+    state.devices = saved;
 
     spotify.revoke();
     const gone = await tool("play_music", { query: "jazz", kind: "playlist" }, null);

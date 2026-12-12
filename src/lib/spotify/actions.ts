@@ -20,8 +20,9 @@ import {
   type RawItem,
   type RawPlayer,
 } from "./client";
+import { noteChanged } from "@/lib/ember/changes";
 import { readLink, updateLink } from "./store";
-import { MUSIC_KINDS, type MusicKind, type MusicPayload, type NowPlaying, type Speaker, type SpeakersPayload } from "./types";
+import { isScreenSpeaker, MUSIC_KINDS, type MusicKind, type MusicPayload, type NowPlaying, type Speaker, type SpeakersPayload } from "./types";
 
 // Music: what the screens, Ember and the connector can do with the household's
 // Spotify account. SERVER-ONLY. Each function is one wall action
@@ -49,6 +50,14 @@ const NOW_TTL_MS = 4_000;
  */
 const SETTLE_MS = 6_000;
 const SETTLE_TTL_MS = 900;
+/**
+ * How long a request waits for a Hearth screen that has dropped off Spotify's
+ * list to register again. Screens hear the request with their timers poll
+ * (every 20 seconds) and take a few seconds to register; the bridge gives a
+ * tool 45.
+ */
+const SCREEN_RETURN_MS = 25_000;
+const SCREEN_LOOK_EVERY_MS = 2_500;
 
 // ── Shared pieces ──
 
@@ -120,30 +129,100 @@ function isDefault(device: RawDevice, chosen: { id: string; name: string } | nul
 
 type Picked = { ok: true; speaker: Usable } | { ok: false; result: ActionResult };
 
+const gs = globalThis as typeof globalThis & { __hearthScreenReturn?: Promise<Usable | null> | null };
+
 /**
- * Where to play: the speaker that was named; else the household's default
- * (Settings → Music); else the one music is already on; else the only one
- * there is. With several and nothing to choose by, the answer names them so
- * the person can say which.
+ * Ask the Hearth screens to make sure Spotify still has them (the "speakers"
+ * stamp; see `checkScreenSpeaker` in screenSpeaker.ts), then wait for
+ * `screen` to show up again. A screen's in-page player can drop off Spotify's
+ * list without the page knowing. One wait at a time: a second request shares it.
+ */
+function awaitScreen(screen: { id: string; name: string }): Promise<Usable | null> {
+  gs.__hearthScreenReturn ??= (async () => {
+    try {
+      noteChanged(["speakers"]);
+      const until = Date.now() + SCREEN_RETURN_MS;
+      while (Date.now() < until) {
+        await new Promise((r) => setTimeout(r, SCREEN_LOOK_EVERY_MS));
+        const back = (await usableSpeakers()).find((d) => isDefault(d, screen));
+        if (back) return back;
+      }
+      return null;
+    } finally {
+      gs.__hearthScreenReturn = null;
+    }
+  })();
+  return gs.__hearthScreenReturn;
+}
+
+/**
+ * Where to play: the speaker that was named; else the household's usual one
+ * (Settings → Music); else the one music is already on; else, with no usual
+ * speaker set, the only one there is. With several and nothing to choose by,
+ * the answer names them so the person can say which.
+ *
+ * A usual speaker that is a Hearth screen and missing from Spotify's list is
+ * asked to register again and waited for (`awaitScreen`): the wall's player
+ * once dropped off overnight while the wall itself, and Penelope's voice on
+ * it, worked fine. Music never goes to some other room's speaker just because
+ * the usual one is missing.
  */
 async function pickSpeaker(asked: unknown): Promise<Picked> {
-  const devices = await usableSpeakers();
-  const names = devices.map((d) => d.name);
+  let devices = await usableSpeakers();
   const want = tidy(asked, 80);
+  const chosen = (await readLink())?.speaker ?? null;
+  const screen = chosen && isScreenSpeaker(chosen.name) ? chosen : null;
+  const seen = () => devices.map((d) => d.name);
+
   if (want) {
     const found = byName(devices, want);
     if (found) return { ok: true, speaker: found };
+    // "Play it on the wall" while the wall has dropped off: bring it back.
+    if (screen && byName([{ ...screen, is_restricted: false } as Usable], want)) {
+      const back = await awaitScreen(screen);
+      if (back) return { ok: true, speaker: back };
+      devices = await usableSpeakers();
+      return { ok: false, result: fail(screenGone(screen.name, seen()), 409) };
+    }
+    const names = seen();
     return {
       ok: false,
       result: fail(names.length ? `I can't see a speaker called "${want}". Right now I can see ${listWords(names)}.` : NO_SPEAKERS, 404),
     };
   }
+
+  const usual = devices.find((d) => isDefault(d, chosen));
+  if (usual) return { ok: true, speaker: usual };
+  if (screen) {
+    const back = await awaitScreen(screen);
+    if (back) return { ok: true, speaker: back };
+    devices = await usableSpeakers();
+  }
+  const active = devices.find((d) => d.is_active);
+  if (active) return { ok: true, speaker: active };
+  const names = seen();
+  if (chosen) {
+    if (screen) return { ok: false, result: fail(screenGone(screen.name, names), 409) };
+    return {
+      ok: false,
+      result: fail(
+        `${chosen.name} isn't showing up on Spotify right now. ${names.length ? `I can see ${listWords(names)}; say which one to use.` : "Open Spotify on it, then ask again."}`,
+        409,
+      ),
+    };
+  }
   if (devices.length === 0) return { ok: false, result: fail(NO_SPEAKERS, 409) };
-  const chosen = (await readLink())?.speaker ?? null;
-  const speaker =
-    devices.find((d) => isDefault(d, chosen)) ?? devices.find((d) => d.is_active) ?? (devices.length === 1 ? devices[0] : null);
-  if (speaker) return { ok: true, speaker };
+  if (devices.length === 1) return { ok: true, speaker: devices[0] };
   return { ok: false, result: fail(`Which speaker? I can see ${listWords(names)}.`, 409) };
+}
+
+/** What to say when a Hearth screen didn't come back to Spotify's list after being asked. */
+function screenGone(name: string, names: string[]): string {
+  return (
+    `${name} has dropped off Spotify and didn't come back when I asked it to reconnect. ` +
+    `Reload Hearth on that screen, or check "Play music on this screen" in its Settings, then ask again.` +
+    (names.length ? ` I can see ${listWords(names)} if you'd like it there instead.` : "")
+  );
 }
 
 // ── What is playing (shared by every screen, asked of Spotify at most every few seconds) ──

@@ -352,6 +352,15 @@ Run from PowerShell, or from WSL as
   that; `autoplay_failed` shows "Touch the screen so the music can play" on
   every page (`ScreenSpeakerMount`), and the touch calls `activateElement()`
   then `resume()`.
+- The in-page player can drop off Spotify's list without the page knowing:
+  the wall's did overnight on 2026-12-10 (its last `/api/music/token` request
+  is the tell) and Penelope said she couldn't find a speaker for two days. So
+  `screenSpeaker.ts` keeps it: every minute it checks `/api/music/speakers`
+  for its own id and starts a fresh player if it's missing or stuck short of
+  ready. And `pickSpeaker` in `actions.ts`, when the usual speaker is a Hearth
+  screen (`isScreenSpeaker`) and missing, stamps `speakers` (screens hear it on
+  their timers poll and check at once) and waits up to 25 s for it. A missing
+  usual speaker never falls back to "the only one there is" (another room).
 - Never run on the real tablet. Checked only in desktop Chrome: with the real
   SDK and a fake token (headless has no key system; the SDK then throws two
   page errors of its own, "No supported keysystem" and one in its
