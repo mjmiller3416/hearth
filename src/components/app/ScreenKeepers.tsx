@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { appConfig, IDLE_HOME_MS, NIGHT_END, NIGHT_START } from "@/lib/config";
 import { zonedFields } from "@/lib/calendar/dates";
-import { setPref, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
+import { getPref, setPref, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
 import {
   clockLabel,
   isScreenOff,
@@ -14,7 +14,8 @@ import {
   SCREEN_WAKE_EVENT,
 } from "@/lib/screenSchedule";
 import { keepSpeakerAwake } from "@/lib/speakerKeeper";
-import { useIdleReset } from "@/hooks/useIdleReset";
+import { idleHeld, useIdleHold, useIdleReset } from "@/hooks/useIdleReset";
+import { FACE_PRESENCE_EVENT } from "@/lib/ember/types";
 import { useClock } from "@/hooks/useNow";
 import { useTimeZone } from "@/components/common/TimeZone";
 
@@ -98,6 +99,111 @@ export function IdleHome() {
     },
     { timeoutMs: IDLE_HOME_MS, enabled: device === "wall" },
   );
+
+  return null;
+}
+
+/** How often an awake wall tells Hearth it wants the camera watching (Hearth keeps it 45 s). */
+const FACE_WATCH_EVERY_MS = 20_000;
+/** A touch this recent means someone is using the wall: the camera doesn't switch it. */
+const FACE_TOUCH_GUARD_MS = 20_000;
+/** The longest a person the camera named keeps their page from the idle return to Today. */
+const FACE_HOLD_MS = 30 * 60_000;
+
+/**
+ * The wall switches to whoever is standing in front of it (lib/ember/faces.ts,
+ * ember_bridge/faces.py). While this screen is awake it asks Hearth every 20
+ * seconds to keep the camera watching; the camera's answer arrives over the
+ * relay stream as FACE_PRESENCE_EVENT. A person named: their page (the lens),
+ * on Today. Nobody, or several people: the family's view again, but only if
+ * the camera was the one that chose the person. Someone touching the wall, or
+ * something being read (a recipe, Penelope talking), is never switched away
+ * from. Walls only; Settings → Faces can turn it off per screen
+ * (`hearth.faceSwitch` = "off").
+ */
+export function FaceSwitch() {
+  const device = useDeviceClass();
+  const switchPref = usePref("faceSwitch");
+  const enabled = device === "wall" && switchPref !== "off";
+  const router = useRouter();
+  const pathname = usePathname();
+  const pathRef = useRef(pathname);
+  useLayoutEffect(() => {
+    pathRef.current = pathname;
+  });
+  // Who the camera put on screen, while it is still them.
+  const [chosen, setChosen] = useState<string | null>(null);
+  const chosenRef = useRef<string | null>(null);
+  const lens = usePref("lens");
+  const holding = enabled && chosen !== null && lens === chosen;
+  // While the person the camera named is still in front, the wall doesn't go back to Today by itself.
+  useIdleHold(holding, FACE_HOLD_MS);
+  const holdingRef = useRef(false);
+  useLayoutEffect(() => {
+    holdingRef.current = holding;
+  });
+
+  // Ask for the camera while this screen is awake and visible.
+  useEffect(() => {
+    if (!enabled) return;
+    let pausedUntil = 0;
+    const ask = () => {
+      if (document.visibilityState !== "visible") return;
+      if (document.documentElement.dataset.screen === "off") return;
+      if (Date.now() < pausedUntil) return;
+      fetch("/api/ember/faces", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "watch" }),
+      })
+        .then((res) => {
+          // No assistant here: don't keep asking.
+          if (res.status === 404) pausedUntil = Date.now() + 10 * 60_000;
+        })
+        .catch(() => {});
+    };
+    ask();
+    const timer = setInterval(ask, FACE_WATCH_EVERY_MS);
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", ask);
+    };
+  }, [enabled]);
+
+  // What the camera says.
+  useEffect(() => {
+    if (!enabled) return;
+    let touchedAt = 0;
+    const touched = () => {
+      touchedAt = Date.now();
+    };
+    const seen = (e: Event) => {
+      const { member } = (e as CustomEvent<{ member: string | null; several: boolean }>).detail ?? {};
+      if (document.documentElement.dataset.screen === "off") return;
+      // Our own hold (the person still there) doesn't count as something being read.
+      if (Date.now() - touchedAt < FACE_TOUCH_GUARD_MS || idleHeld(holdingRef.current ? 1 : 0)) return;
+      const current = getPref("lens");
+      if (member) {
+        if (current !== member) setPref("lens", member);
+        chosenRef.current = member;
+        setChosen(member);
+        if (pathRef.current !== appConfig.defaultRoute) router.push(appConfig.defaultRoute);
+      } else {
+        // Back to the family only if the camera chose who was showing.
+        if (chosenRef.current !== null && current === chosenRef.current) setPref("lens", null);
+        chosenRef.current = null;
+        setChosen(null);
+      }
+    };
+    const events: (keyof WindowEventMap)[] = ["pointerdown", "keydown"];
+    events.forEach((ev) => window.addEventListener(ev, touched, { passive: true }));
+    window.addEventListener(FACE_PRESENCE_EVENT, seen);
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, touched));
+      window.removeEventListener(FACE_PRESENCE_EVENT, seen);
+    };
+  }, [enabled, router]);
 
   return null;
 }

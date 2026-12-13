@@ -112,7 +112,9 @@ keys. Every key is optional except `bridge_token`. Restart the service after a c
 | `log_level` | `info` | `debug` also logs the words. |
 | `voices_dir` | `~/.local/share/hearth-ember/voices` | Each person's voice recordings and fingerprint. See Who is speaking. |
 | `speaker_model` | `~/.local/share/hearth-ember/models/wespeaker_en_voxceleb_resnet34_LM.onnx` | The fingerprint model (`python -m ember_bridge voice-model`). |
-| `face_model` | `~/.local/share/hearth-ember/models/face_detection_yunet_2023mar.onnx` | The camera check's face detector (`python -m ember_bridge face-model`); also needs `wall_file`. |
+| `face_model` | `~/.local/share/hearth-ember/models/face_detection_yunet_2023mar.onnx` | The wall camera's face detector (`python -m ember_bridge face-model`); also needs `wall_file`. |
+| `face_recognizer_model` | `~/.local/share/hearth-ember/models/face_recognition_sface_2021dec.onnx` | Face prints, for teaching and watching (same command). Without it only the camera check works. |
+| `faces_dir` | `~/.local/share/hearth-ember/faces` | Each person's face prints, one owner-only file each. Never leaves this machine. |
 | `speaker_threshold` | `0.55` | How alike (cosine) a voice must be to someone's fingerprint to be named. |
 | `speaker_margin` | `0.15` | How far ahead of the next person the best match must be. |
 | `stt_device` | `cpu` | `cuda`: speech to text runs on the graphics card (the model in `stt_gpu_model`), about ten times quicker and better over music. `stt_model` stays loaded on the CPU and answers whenever the card can't. Needs the NVIDIA libraries in the venv (see Install). |
@@ -357,18 +359,28 @@ named correctly, own-voice scores 0.43 to 0.95 (mean 0.72), the closest stranger
 Never yet tried with the family's real voices: if someone is often missed, lower
 `speaker_threshold` a little; if someone is taken for someone else, raise `speaker_margin`.
 
-### The camera check
+### The wall's camera (who is in front of it)
 
-Settings → Camera check asks the bridge to look through the wall tablet's camera for three
-minutes and say how big and clear a face is (`ember_bridge/faces.py`). Stills come from
-Fully Kiosk's motion detection (`getCamshot`, 352×288), which the bridge switches on only
-for a check. Each still is measured in memory and dropped: nothing is written, no face is
-learned or recognised, Hearth gets numbers. Needs `wall_file`, `opencv-python-headless`
-and the model (230 KB, MIT, kept only if its SHA-256 matches):
+The wall switches to the page of whoever stands in front of it (`ember_bridge/faces.py`).
+Stills come from Fully Kiosk's motion detection (`getCamshot`, 352×288), which the bridge
+switches on only while Hearth wants the camera: watching (a wall is awake and someone is
+taught), teaching (Settings → Faces) or a camera check (Settings → Camera check). Each still
+is decoded and measured in memory and dropped; nothing is written. OpenCV's YuNet finds
+faces and SFace turns each into a print of 128 numbers. Teaching keeps 15 clear prints of a
+person in `faces_dir`; watching compares each face with everyone's (mean of the three
+closest, at least 0.45 and 0.07 ahead of the next person) and tells Hearth when the same
+person is in 2 of 3 looks, two faces are there, or nobody has been for 45 s. Hearth gets
+names and counts, never a print. Needs `wall_file`, `opencv-python-headless` and the two
+models (YuNet 230 KB, MIT; SFace 37 MB, Apache-2.0; each kept only if its SHA-256 matches):
 
 ```bash
 ~/.local/share/hearth-ember/venv/bin/python -m ember_bridge face-model
+~/.local/share/hearth-ember/venv/bin/python -m ember_bridge faces   # who is known, how far apart
 ```
+
+The journal has `faces.presence` (who, with every person's score), `faces.taught`,
+`faces.forgot` and `faces.check_ended`. If someone is often missed, lower `MATCH_THRESHOLD`;
+if someone is taken for someone else, raise `MATCH_MARGIN` (both in `faces.py`).
 
 ## Satellites (Voice PE)
 

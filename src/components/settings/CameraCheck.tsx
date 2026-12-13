@@ -10,9 +10,9 @@ import { CHECK_MS, type FaceCheckStatus, type FaceVerdict } from "@/lib/ember/ty
 // Settings → Camera check: can the wall's camera make out a face well enough to
 // tell who is standing there? Someone starts it, stands in front of the wall,
 // and this says what the camera makes of them. The home server measures each
-// still in memory and throws it away: no picture is kept, nobody's face is
-// learned or recognised, and only numbers reach Hearth (src/lib/ember/faces.ts).
-// It's the test before the wall could switch to a person's page by itself.
+// still in memory and throws it away: the check keeps no picture and learns no
+// face, and only numbers reach Hearth (src/lib/ember/faces.ts). Learning faces
+// is Settings → Faces (FaceSettings).
 
 async function getCheck(): Promise<FaceCheckStatus> {
   const res = await fetch("/api/ember/faces", { cache: "no-store" });
@@ -97,8 +97,8 @@ export function CameraCheck() {
     <div className="flex flex-col gap-4">
       <p className="text-small text-fg-soft">
         Can the wall&rsquo;s camera see a face well enough to tell who&rsquo;s standing there? Start the check, stand in
-        front of the wall and face it. Nothing is kept: no pictures, and nobody&rsquo;s face is learned. The home server
-        only measures how big and clear a face is. It stops by itself after three minutes.
+        front of the wall and face it. The check keeps nothing and learns nobody&rsquo;s face (that&rsquo;s Faces): it only
+        measures how big and clear a face is. It stops by itself after three minutes.
       </p>
 
       {running && (

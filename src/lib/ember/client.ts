@@ -1,6 +1,6 @@
 import { Microphone, MicError, SpeechPlayer } from "./audio";
 import { wakeScreen } from "@/lib/screenSchedule";
-import { EMBER_CHANGED_EVENT, EMBER_ONE_VOLUME_EVENT, EMBER_QUIET_END_EVENT, type EmberEvent, type EmberStatus } from "./types";
+import { EMBER_CHANGED_EVENT, EMBER_ONE_VOLUME_EVENT, EMBER_QUIET_END_EVENT, FACE_PRESENCE_EVENT, type EmberEvent, type EmberStatus } from "./types";
 
 // Ember on a screen: one conversation at a time, from the tap (or the name)
 // to the last spoken word. CLIENT-ONLY.
@@ -326,7 +326,8 @@ type RelayMessage =
   | { type: "wake"; sound?: boolean; oneVolume?: boolean }
   | { type: "turn"; id: string; conversation: string }
   | { type: "idle" }
-  | { type: "stop"; id: string };
+  | { type: "stop"; id: string }
+  | { type: "presence"; member: string | null; several: boolean };
 
 /** A puck that heard the name but sent nothing more within this long is given up on. */
 const RELAY_LISTEN_MS = 20_000;
@@ -378,6 +379,12 @@ function onRelay(message: RelayMessage): void {
       break;
     case "stop":
       if (turn?.id === message.id) stop();
+      break;
+    case "presence":
+      // Who the camera sees in front of the wall: FaceSwitch decides what to do with it.
+      window.dispatchEvent(
+        new CustomEvent(FACE_PRESENCE_EVENT, { detail: { member: message.member, several: message.several } }),
+      );
       break;
   }
 }

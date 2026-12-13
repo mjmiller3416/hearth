@@ -466,27 +466,44 @@ Run from PowerShell, or from WSL as
   sample, then back. A reconnect, or the bridge stopping, sets the wake word
   again. Before this every "Penelope" in the training woke the puck and the
   wall.
-- **The camera check** (2026-12-13; the first step towards the wall switching to whoever
-  stands in front of it, Mitchell: "allows the kids to stand in front of the wall and not
-  captures them"). Settings → Camera check (`CameraCheck.tsx`) starts a three-minute check
-  (`POST /api/ember/faces`); the bridge long-polls `GET /api/ember/bridge/faces`, switches on
-  Fully's `motionDetection` (the only way to get a still: `getCamshot`, always 352×288
-  whatever `motionCameraApi` says), measures a still a second with OpenCV's YuNet on the CPU
-  (`ember_bridge/faces.py`; `opencv-python-headless` in the venv, model via `python -m
-  ember_bridge face-model`) and posts numbers only (face width as a share of the picture,
-  detector score, light, sharpness, a verdict). Motion detection goes off at the end and at
-  every bridge start. No picture is written, no face print computed, nobody recognised;
-  `src/lib/ember/faces.ts` keeps only the known numeric fields, and writes the running check
-  to `camera-check.json` in the data dir so it carries on through a deploy (two deploys cut
-  Ollie's first checks short; the bridge keeps looking while Hearth is down). One line per
-  check in the journal (`faces.check_ended`: `ended` = stopped / time_up / not_started from
-  Hearth, or bridge_limit / bridge_stopping / camera_wont_start / refused_N / error;
-  `unreachable` = readings lost to a restart; medians of width, score, light, sharpness),
-  and `[faces]` lines in Railway's deploy log (started, stopped, carried on after a restart).
-  First look 2026-12-13: a face at the wall was ~80 px wide (about a quarter of the
-  picture), score 0.6 to 0.8. Recognition and switching the lens are NOT built: the
-  checks' numbers decide whether they can work, and learning anyone's face (the kids'
-  included) waits for Mitchell's and Maryann's yes.
+- **The wall switches to whoever is in front of it** (2026-12-13, Mitchell: "camera would
+  detect motion, determine who's there, swap to their page"; he and Maryann are fine with
+  the kids' faces being learned). The bridge runs the tablet's camera in three modes Hearth
+  picks (`src/lib/ember/faces.ts`; teach > check > watch > idle), following a long-poll
+  `GET /api/ember/bridge/faces?have=<key>` that answers when the mode changes. Stills come
+  from Fully's `motionDetection` (`getCamshot`, always 352×288 whatever `motionCameraApi`
+  says), switched on only while a mode is active, off at the end and at every bridge start.
+  Measured in memory on the CPU (`ember_bridge/faces.py`: OpenCV YuNet finds faces, SFace
+  makes a 128-number print; `opencv-python-headless` in the venv, both models via `python -m
+  ember_bridge face-model`); no still is ever written.
+  - **Watch**: `FaceSwitch` (`ScreenKeepers.tsx`, walls only, `hearth.faceSwitch` "off" to
+    stop) posts `{action:"watch"}` every 20 s while the screen is visible and not in its off
+    hours; Hearth watches for 45 s per ask, and only once someone is taught. One look a
+    second; the same person in 2 of 3 looks, or two faces (the family view), or nobody for
+    45 s is posted to `/api/ember/bridge/faces/presence` and sent to wall screens as a relay
+    `presence` message. The wall sets the lens and goes to Today, unless it was touched in
+    the last 20 s or something holds the idle reset (`idleHeld()`); it clears only a lens the
+    camera chose, and holds the idle return while that person stays (30 min cap).
+    `faces.presence` journal lines carry every member's score.
+  - **Teach**: Settings → Faces (`FaceSettings.tsx`), per person, 45 s at most: 15 clear
+    looks (face ≥ 14% of the picture) become prints in `faces_dir`
+    (`~/.local/share/hearth-ember/faces/<key>.json`, 0600, newest 60 kept). Hearth gets
+    counts only (`/api/ember/bridge/faces/book`, re-posted every 2 min); "Forget" queues
+    the key in Hearth until the bridge's book no longer has it. Matching (`FaceBook.match`):
+    mean of a person's three closest prints, needs ≥ 0.45 and 0.07 ahead of the next
+    person. `python -m ember_bridge faces` prints how far apart everyone is: tune
+    `MATCH_THRESHOLD`/`MATCH_MARGIN` from it once the family has taught it.
+  - **Check**: Settings → Camera check (`CameraCheck.tsx`), three minutes of numbers per
+    still (face width as a share of the picture, score, light, sharpness, verdict); learns
+    nothing. One `faces.check_ended` journal line per check (`ended` = stopped / time_up /
+    not_started from Hearth, or bridge_limit / bridge_stopping / camera_wont_start /
+    refused_N / mode_changed / error; `unreachable` = readings lost to a restart).
+  - Hearth never gets a picture or a print; `faces.ts` keeps only known fields and writes
+    the running check/teaching, the counts and pending forgets to `camera-check.json`, so a
+    deploy doesn't end them. `[faces]` lines in Railway's deploy log. A bridge from before
+    the modes sends no `have`: it is treated as waiting while idle. Face data is never a
+    connector tool (`UNCOVERED_ROUTES`). First looks 2026-12-13: a face at the wall ~80-100
+    px wide (a quarter of the picture), score 0.9.
 - **"Penelope" for the puck** is `ember-bridge/wake-word/` (`penelope.tflite`
   + `penelope.json`, id `penelope`; the README has the recipe, the numbers and
   the weaknesses). Trained 2026-12-09 on synthetic voices only (window 5,

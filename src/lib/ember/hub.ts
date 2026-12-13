@@ -98,7 +98,9 @@ export type RelayMessage =
   | { type: "wake"; sound?: boolean; oneVolume?: boolean }
   | { type: "turn"; id: string; conversation: string }
   | { type: "idle" }
-  | { type: "stop"; id: string };
+  | { type: "stop"; id: string }
+  /** Who the camera sees in front of the wall (lib/ember/faces.ts): a member, several people, or nobody. */
+  | { type: "presence"; member: string | null; several: boolean };
 
 interface HubState {
   turns: Map<string, Turn>;

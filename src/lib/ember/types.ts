@@ -105,6 +105,10 @@ export const EMBER_ONE_VOLUME_EVENT = "hearth:ember-one-volume";
 
 /** How long one camera check runs. */
 export const CHECK_MS = 3 * 60_000;
+/** The longest one person's face teaching runs (it needs about 10 seconds of clear looks). */
+export const TEACH_MS = 45_000;
+/** A window event from the relay stream: who the camera sees in front of the wall. */
+export const FACE_PRESENCE_EVENT = "hearth:face-presence";
 
 /** What one still came to: no face, too far, too dark, blurry, clear enough, several, or no still. */
 export type FaceVerdict = "none" | "far" | "dark" | "blurry" | "good" | "several" | "unseen";
@@ -141,4 +145,36 @@ export interface FaceCheckStatus {
   reading: FaceReading | null;
   /** The running or the last check, counted. */
   tally: { looks: number; withFace: number; good: number; best: number | null } | null;
+  /** A face being taught right now, or null. */
+  teach: FaceTeaching | null;
+  /** The last teaching that finished, until another starts. */
+  taught: { member: string; at: string } | null;
+  /** Who the home server knows by face (counts only), or null until it has said. */
+  book: FaceBookSummary | null;
+  /** Who the camera last said was in front of the wall. */
+  presence: FacePresence | null;
+  /** The camera is watching for the wall now. */
+  watch: boolean;
+}
+
+export interface FaceTeaching {
+  member: string;
+  looks: number;
+  needed: number;
+  verdict: FaceVerdict | null;
+  until: string;
+}
+
+export interface FaceBookSummary {
+  /** False when the home server has no face recogniser installed. */
+  available: boolean;
+  readyAt: number;
+  members: Record<string, { prints: number; ready: boolean; updated: string | null }>;
+}
+
+export interface FacePresence {
+  /** A member's key, or null for nobody (or several people). */
+  member: string | null;
+  several: boolean;
+  at: string;
 }

@@ -117,7 +117,10 @@ class Bridge:
         #: The wall tablet's own volume (ember_bridge/wall.py); not set up unless `wall_file` is.
         self.wall = WallVolume(config.wall_file, log)
         #: The wall's camera check (ember_bridge/faces.py); not set up without `wall_file` and its model.
-        self.faces = FaceCheck(self.hub, self.wall, Path(config.face_model), log)
+        self.faces = FaceCheck(
+            self.hub, self.wall, Path(config.face_model), log,
+            faces_dir=config.faces_dir, recognizer_model=config.face_recognizer_model,
+        )  # fmt: skip
         #: Hearth's volume settings on the tablet (ember_bridge/volume.py); off without `wall_file`.
         self.volume = VolumeKeeper(self.hub, self.wall, log, state_dir() / "volume.json")
         #: The living room TV (ember_bridge/tv.py); its tools say how to pair it until `tv_file` is set.

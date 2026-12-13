@@ -36,6 +36,9 @@ DEFAULT_VOICES_DIR = "~/.local/share/hearth-ember/voices"
 DEFAULT_SPEAKER_MODEL = "~/.local/share/hearth-ember/models/wespeaker_en_voxceleb_resnet34_LM.onnx"
 #: The face detector for the camera check (ember_bridge/faces.py).
 DEFAULT_FACE_MODEL = "~/.local/share/hearth-ember/models/face_detection_yunet_2023mar.onnx"
+#: The face recogniser (face prints) and where each person's prints are kept.
+DEFAULT_FACE_RECOGNIZER_MODEL = "~/.local/share/hearth-ember/models/face_recognition_sface_2021dec.onnx"
+DEFAULT_FACES_DIR = "~/.local/share/hearth-ember/faces"
 
 
 class ConfigError(Exception):
@@ -182,6 +185,12 @@ class Config:
     #: The face detector for the camera check (ember_bridge/faces.py), which also needs
     #: `wall_file`. Missing: no check, and Settings says the home server isn't watching.
     face_model: str = DEFAULT_FACE_MODEL
+    #: The face recogniser for teaching and watching (Settings → Faces). Missing: only the
+    #: camera check works.
+    face_recognizer_model: str = DEFAULT_FACE_RECOGNIZER_MODEL
+    #: Where each person's face prints are kept (one owner-only file each). Never leaves
+    #: this machine.
+    faces_dir: str = DEFAULT_FACES_DIR
 
     # --- the request box (ember_bridge/requests.py, request-box/README.md) ---
     #: The folder a problem or an idea told to Penelope is written into, for the home server's

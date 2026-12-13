@@ -38,6 +38,15 @@ export function useIdleHold(active: boolean, maxMs: number = DEFAULT_HOLD_MS) {
   }, [active, maxMs]);
 }
 
+/**
+ * True while something on this screen is being read rather than touched (a
+ * recipe, the assistant talking). `own` is how many of the holds are the
+ * caller's own, to leave out.
+ */
+export function idleHeld(own = 0): boolean {
+  return holds.size > own;
+}
+
 export function useIdleReset(
   onIdle: () => void,
   { timeoutMs = DEFAULT_TIMEOUT_MS, enabled = true }: {

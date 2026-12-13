@@ -99,10 +99,12 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "GET /api/ember/voices": "Who has taught the wall's voice assistant their voice. Voice data never goes to ChatGPT.",
   "POST /api/ember/voices/samples": "Recording a person's voice for the wall's voice assistant. Voice data never goes to ChatGPT.",
   "DELETE /api/ember/voices/[member]": "Forgetting a person's voice on the home server. Voice data never goes to ChatGPT.",
-  "GET /api/ember/faces": "The wall's camera check, a screen's own plumbing. Camera data never goes to ChatGPT.",
-  "POST /api/ember/faces": "Starting or stopping the wall's camera check. Camera data never goes to ChatGPT.",
-  "GET /api/ember/bridge/faces": "The voice assistant's home-server half waiting for a camera check (its own token).",
-  "POST /api/ember/bridge/faces": "The voice assistant's home-server half reporting a camera check's numbers (its own token).",
+  "GET /api/ember/faces": "The wall's camera (who is in front, teaching faces, the camera check). Camera and face data never go to ChatGPT.",
+  "POST /api/ember/faces": "Teaching, forgetting and checking faces at the wall, and the wall saying it is awake. Camera and face data never go to ChatGPT.",
+  "GET /api/ember/bridge/faces": "The voice assistant's home-server half waiting for what the wall's camera should do (its own token).",
+  "POST /api/ember/bridge/faces": "The voice assistant's home-server half reporting a camera look's numbers (its own token).",
+  "POST /api/ember/bridge/faces/presence": "The voice assistant's home-server half saying who is in front of the wall (its own token).",
+  "POST /api/ember/bridge/faces/book": "The voice assistant's home-server half saying whose faces it knows, as counts (its own token).",
   "GET /api/tasks/wins":
     "Her streak and badges are a celebration on her own page; ChatGPT reads Tada! through Tada!'s own connector.",
   "GET /api/office":

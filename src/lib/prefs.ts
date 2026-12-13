@@ -20,7 +20,8 @@ export type PrefKey =
   | "fidgetSound"
   | "emberWake"
   | "musicSpeaker"
-  | "speakerAwake";
+  | "speakerAwake"
+  | "faceSwitch";
 
 const PREFIX = "hearth.";
 const listeners = new Set<() => void>();
@@ -63,6 +64,11 @@ export function setPref(key: PrefKey, value: string | null): void {
     // Still applies for this page load.
   }
   listeners.forEach((l) => l());
+}
+
+/** The stored preference read now, outside render (an event handler). Null on the server. */
+export function getPref(key: PrefKey): string | null {
+  return typeof window === "undefined" ? null : read(key);
 }
 
 /** The stored preference, or null (also null during SSR and hydration). */

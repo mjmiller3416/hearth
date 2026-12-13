@@ -134,11 +134,17 @@ async def _check(config: Config, log: EmberLogger) -> int:
     from .faces import FaceCheck
     from .wall import WallVolume
 
-    faces = FaceCheck(None, WallVolume(config.wall_file, log), Path(config.face_model), log)  # type: ignore[arg-type]
-    if faces.available:
-        log.info("check.faces", ready=True, detail="the wall's camera check is ready")
+    faces = FaceCheck(
+        None, WallVolume(config.wall_file, log), Path(config.face_model), log,  # type: ignore[arg-type]
+        faces_dir=config.faces_dir, recognizer_model=config.face_recognizer_model,
+    )  # fmt: skip
+    if not faces.available:
+        log.warning("check.faces", ready=False, detail=f"{faces.unavailable}: no camera")
+    elif not faces.can_recognise:
+        log.warning("check.faces", ready=False, detail="camera check only: the recogniser isn't installed (python -m ember_bridge face-model)")
     else:
-        log.warning("check.faces", ready=False, detail=f"{faces.unavailable}: no camera check")
+        known = sorted(k for k, v in faces.book.summary()["members"].items() if v["ready"])
+        log.info("check.faces", ready=True, detail=f"camera ready; faces known: {', '.join(known) or 'none yet'}")
 
     if config.satellites:
         # Only with pucks configured: this is what brings the ESPHome client in.
@@ -146,6 +152,21 @@ async def _check(config: Config, log: EmberLogger) -> int:
 
         await check_satellites(config, log)
     return 0 if ok else 1
+
+
+def _faces(config: Config, log: EmberLogger) -> int:
+    """`faces`: who has taught the wall their face, and how far apart everyone's prints are,
+    which is how MATCH_THRESHOLD and MATCH_MARGIN in faces.py are judged. Numbers only."""
+    import json as _json
+
+    from .faces import MATCH_MARGIN, MATCH_THRESHOLD, FaceBook
+
+    book = FaceBook(Path(config.faces_dir), log)
+    sys.stdout.write(_json.dumps({
+        "threshold": MATCH_THRESHOLD, "margin": MATCH_MARGIN,
+        "known": book.summary()["members"], "separation": book.separation(),
+    }, indent=2) + "\n")  # fmt: skip
+    return 0
 
 
 def _usage(config: Config, log: EmberLogger, what: str, days: list[str], last: int) -> int:
@@ -249,7 +270,7 @@ def _tv_pair(config: Config, log: EmberLogger, command: str, value: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
-    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "face-model", "usage", "tv-pair", "tv-pin"))
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "face-model", "faces", "usage", "tv-pair", "tv-pin"))
     parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config. For usage: `replay` or `screens`. For tv-pair: the TV's address; for tv-pin: its PIN")
     parser.add_argument("--day", action="append", default=[], help="for usage: a day (YYYY-MM-DD); may be given more than once")
     parser.add_argument("--last", type=int, default=0, help="for usage: only the last N lines")
@@ -278,7 +299,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "face-model":
         from .faces import install_model as install_face_model
 
-        return 0 if install_face_model(Path(config.face_model), log) else 1
+        got = install_face_model(Path(config.face_model), log, "detector")
+        got = install_face_model(Path(config.face_recognizer_model), log, "recognizer") and got
+        return 0 if got else 1
+    if args.command == "faces":
+        return _faces(config, log)
     if args.command == "usage":
         return _usage(config, log, args.name, args.day, args.last)
     if args.command in ("tv-pair", "tv-pin"):

@@ -45,6 +45,8 @@ const OAUTH_GUARDED = {
   "src/app/api/ember/bridge/household/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/voices/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/faces/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  "src/app/api/ember/bridge/faces/presence/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  "src/app/api/ember/bridge/faces/book/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/volume/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/usage/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/relay/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },

@@ -174,47 +174,17 @@ class HubClient:
             return False
         return True
 
-    # ------------------------------------------------------------------ the camera check (faces.py)
+    # ------------------------------------------------------------------ the wall's camera (faces.py)
 
-    async def face_check_wanted(self, wait: int = 25) -> bool:
-        """Long-poll: True as soon as a screen starts a camera check, False when none did in time.
+    async def face_mode(self, have: str, wait: int = 25) -> dict[str, Any]:
+        """Long-poll for what the camera should do: answers at once when Hearth's mode isn't
+        `have` (a mode's `key`), otherwise when it changes or after `wait` seconds.
+        `{wanted, mode: check|teach|watch, member, key, forget: [keys]}`.
 
-        Raises HubRefused(404) on a hub without the camera check (an older deploy).
-        """
-        response = await self._request("GET", f"/api/ember/bridge/faces?wait={int(wait)}", timeout=wait + 15.0)
-        if response.status_code != 200:
-            raise HubRefused(response.status_code, _error_text(response))
-        try:
-            return response.json().get("wanted") is True
-        except (ValueError, AttributeError) as exc:
-            raise HubUnavailable("the hub's answer wasn't JSON") from exc
-
-    async def post_face_reading(self, reading: dict[str, Any]) -> str | None:
-        """Report one still's numbers. None while the check is still wanted; once it isn't,
-        why it ended, in the hub's words (`stopped`, `time_up`, `not_started`; `over` from a
-        hub that gives no reason)."""
-        response = await self._request("POST", "/api/ember/bridge/faces", json=reading, timeout=10.0)
-        if response.status_code != 200:
-            raise HubRefused(response.status_code, _error_text(response))
-        try:
-            body = response.json()
-        except ValueError:
-            return "over"
-        if not isinstance(body, dict) or body.get("wanted") is True:
-            return None if isinstance(body, dict) else "over"
-        ended = body.get("ended")
-        return ended[:40] if isinstance(ended, str) and ended else "over"
-
-    # ------------------------------------------------------------------ the room's volume (volume.py)
-
-    async def volume_wanted(self, known: int, period: str, wait: int = 25) -> dict[str, Any]:
-        """Long-poll: Hearth's volume settings, the schedule's part of the day and a level asked
-        for in Settings, as soon as any differs from `known` / `period`, else after `wait` s.
-
-        Raises HubRefused(404) on a hub without the volume settings (an older deploy).
+        Raises HubRefused(404) on a hub without the camera (an older deploy).
         """
         response = await self._request(
-            "GET", "/api/ember/bridge/volume", params={"known": str(known), "period": period, "wait": str(int(wait))}, timeout=wait + 15.0
+            "GET", "/api/ember/bridge/faces", params={"wait": int(wait), "have": have}, timeout=wait + 15.0
         )
         if response.status_code != 200:
             raise HubRefused(response.status_code, _error_text(response))
@@ -226,13 +196,31 @@ class HubClient:
             raise HubUnavailable("the hub's answer wasn't an object")
         return body
 
-    async def post_volume(self, master: int, hardware: int, done: str | None = None) -> None:
-        """Tell Hearth the levels after a change (`done`: the Settings request it carried out)."""
-        body: dict[str, Any] = {"master": master, "hardware": hardware}
-        if done:
-            body["done"] = done
-        response = await self._request("POST", "/api/ember/bridge/volume", json=body, timeout=10.0)
+    async def post_face_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
+        """Report one look (a check's or a teaching's). Returns Hearth's answer: `{wanted, mode,
+        member, key}`, with `ended` (stopped, time_up, not_started) once a check is over."""
+        response = await self._request("POST", "/api/ember/bridge/faces", json=reading, timeout=10.0)
         if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            body = response.json()
+        except ValueError:
+            return {"wanted": False, "ended": "over"}
+        return body if isinstance(body, dict) else {"wanted": False, "ended": "over"}
+
+    async def post_face_presence(self, member: str | None, several: bool) -> None:
+        """Tell Hearth who is in front of the wall now (a member's key, several people, or
+        nobody). Hearth passes it to the wall screens."""
+        response = await self._request(
+            "POST", "/api/ember/bridge/faces/presence", json={"member": member, "several": several}, timeout=10.0
+        )
+        if response.status_code not in (200, 204):
+            raise HubRefused(response.status_code, _error_text(response))
+
+    async def post_face_book(self, summary: dict[str, Any]) -> None:
+        """Tell Hearth who has taught the wall their face (counts only; FaceBook.summary)."""
+        response = await self._request("POST", "/api/ember/bridge/faces/book", json=summary, timeout=10.0)
+        if response.status_code not in (200, 204):
             raise HubRefused(response.status_code, _error_text(response))
 
     # ------------------------------------------------------------------ a puck speaking on a screen

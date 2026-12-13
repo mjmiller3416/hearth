@@ -216,6 +216,12 @@ Mitchell asked for music by voice, Spotify preferred. What shapes it:
 - **Light on Govee's limits.** The page polls only while it is on screen, and the server shares one short cache among every screen.
 - **Not in the ChatGPT connector.** Switching the house's lights is the wall's and Ember's; widening that to the connector is a spec amendment.
 
+**D18 — The wall switches to whoever is standing in front of it.** *(Added 2026-12-13, Mitchell: "Ideally camera would detect motion, determine who's there, swap to their page." He and Maryann agreed to the kids' faces being learned.)*
+- **Faces are learned on the home server, nowhere else.** Each person is taught once at the wall (Settings → Faces). The home server keeps a face print per person (numbers that can't be turned back into a picture) in its own folder; "Forget" deletes it. No picture is ever written, and Hearth learns only who is known and how many looks it took.
+- **The camera watches only while a wall is awake** and someone has been taught; it is off in the screen's off hours.
+- **A person seen is a lens, not a login.** The wall shows their page (spec §6.3: attribution, not auth). Touching the wall always wins: the camera never switches a screen someone touched in the last 20 seconds, or one holding a recipe or Penelope's answer. When they leave, the wall goes back to the family view only if the camera chose the person. Two people in front: the family view.
+- **Never to ChatGPT or any outside service.** Faces join photos and voices: no connector tool, no upstream call.
+
 **D12 — Family colors are customizable, and that preference is Hearth's one piece of persisted state.** *(Added in Phase 2. As of D13 it is one of two.)*
 Member color is load-bearing (D3, §7), so the household can tune it. The Settings view (§4.7) lets anyone recolor each member — and the shared "Family" color — from a fixed set of swatches. The choice is written to the single shared file in D1 (`HEARTH_DATA_DIR`) and injected as CSS custom-property overrides at first paint on every device, so the wall and a phone/laptop always agree and there is no recolor flash. This is the deliberate, bounded exception to "no persistence": it holds a preference, not household data, and nothing computes on it. Swatch set, the write path, and the fallback-when-no-volume behavior are all fixed; widening this file to hold anything else is a spec amendment.
 

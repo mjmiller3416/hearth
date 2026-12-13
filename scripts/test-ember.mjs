@@ -617,6 +617,104 @@ async function run() {
     check("after stop the bridge is told the check is over, and that a screen stopped it", over.wanted === false && over.ended === "stopped", JSON.stringify(over));
   }
 
+  console.log("Faces: teaching, watching, who is in front");
+  {
+    const mode = (have, wait = 1) => asBridge(`/api/ember/bridge/faces?wait=${wait}&have=${encodeURIComponent(have)}`).then((r) => r.json());
+    const status = () => asDevice("/api/ember/faces").then((r) => r.json());
+    check("only the bridge posts who is known or in front",
+      (await asDevice("/api/ember/bridge/faces/book", json({ members: {} }))).status === 401 &&
+      (await asDevice("/api/ember/bridge/faces/presence", json({ member: null }))).status === 401);
+
+    // The bridge says who it knows: counts only, household members only.
+    const book = await asBridge("/api/ember/bridge/faces/book", json({
+      ready_at: 15, available: true,
+      members: { lincoln: { prints: 15, ready: true, updated: "2026-12-13T20:00:00+00:00", prints_data: [[1, 2]] }, stranger: { prints: 15, ready: true } },
+    }));
+    const known = await status();
+    check("the book is kept as counts, strangers dropped", book.status === 204 && known.book?.members?.lincoln?.ready === true &&
+      !("stranger" in known.book.members) && !JSON.stringify(known).includes("prints_data"), JSON.stringify(known.book));
+
+    // A wall that is awake asks for watching: with someone known, the mode is watch.
+    const idle = await mode("x");
+    check("nobody asked: idle", idle.mode === "idle" && idle.key === "idle", JSON.stringify(idle));
+    const waiting = mode("idle", 20);
+    await sleep(300);
+    const t0 = Date.now();
+    check("a wall says it is awake → 204", (await asDevice("/api/ember/faces", json({ action: "watch" }))).status === 204);
+    const watch = await waiting;
+    check("the waiting bridge is told to watch at once", watch.mode === "watch" && watch.wanted === true && Date.now() - t0 < 3000, JSON.stringify(watch));
+
+    // Teaching: someone who doesn't live here is refused; a member takes over the camera.
+    check("teaching a stranger is refused", (await asDevice("/api/ember/faces", json({ action: "teach", member: "stranger" }))).status === 404);
+    const teachWait = mode("watch:", 20);
+    await sleep(300);
+    const taught = await (await asDevice("/api/ember/faces", json({ action: "teach", member: "ollie" }))).json();
+    check("teach → the screens see it", taught.teach?.member === "ollie" && taught.teach.looks === 0, JSON.stringify(taught.teach));
+    const teach = await teachWait;
+    check("the bridge is told to teach that person", teach.mode === "teach" && teach.member === "ollie" && teach.key === "teach:ollie", JSON.stringify(teach));
+    const look = await (await asBridge("/api/ember/bridge/faces", json({
+      verdict: "good", light: 110, faces: [{ size: 0.2, score: 0.9, light: 120, sharp: 140, verdict: "good" }],
+      teach: { member: "ollie", looks: 7, needed: 15, done: false }, print: [0.1, 0.2],
+    }))).json();
+    const mid = await status();
+    check("a teaching look updates the progress, and the bridge keeps teaching", look.mode === "teach" &&
+      mid.teach?.looks === 7 && mid.teach.needed === 15 && mid.teach.verdict === "good" && !JSON.stringify(mid).includes("print\""), JSON.stringify(mid.teach));
+    const done = await (await asBridge("/api/ember/bridge/faces", json({
+      verdict: "good", faces: [], teach: { member: "ollie", looks: 15, needed: 15, done: true },
+    }))).json();
+    const after = await status();
+    check("the last look ends the teaching and goes back to watching", done.mode === "watch" && after.teach === null && after.taught?.member === "ollie", JSON.stringify(done));
+    check("stop_teach ends one early", await (async () => {
+      await asDevice("/api/ember/faces", json({ action: "teach", member: "maryann" }));
+      const s = await (await asDevice("/api/ember/faces", json({ action: "stop_teach" }))).json();
+      return s.teach === null;
+    })());
+
+    // Who is in front reaches every wall's relay stream.
+    const got = [];
+    const abort = new AbortController();
+    (async () => {
+      const res = await asDevice("/api/ember/relay?device=wall", { signal: abort.signal });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done: finished } = await reader.read();
+        if (finished) break;
+        buffer += decoder.decode(value, { stream: true });
+        let cut;
+        while ((cut = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 2);
+          for (const line of block.split("\n")) if (line.startsWith("data: ")) got.push(JSON.parse(line.slice(6)));
+        }
+      }
+    })().catch(() => {});
+    await sleep(500);
+    const seen = await (await asBridge("/api/ember/bridge/faces/presence", json({ member: "lincoln", several: false }))).json();
+    const end = Date.now() + 3000;
+    while (!got.some((m) => m.type === "presence") && Date.now() < end) await sleep(25);
+    const message = got.find((m) => m.type === "presence");
+    check("presence → the wall's relay stream hears who", seen.told >= 1 && message?.member === "lincoln" && message.several === false, JSON.stringify(got));
+    await asBridge("/api/ember/bridge/faces/presence", json({ member: null, several: true }));
+    await sleep(300);
+    check("several people → member null, several", got.some((m) => m.type === "presence" && m.member === null && m.several === true));
+    check("someone who doesn't live here is refused", (await asBridge("/api/ember/bridge/faces/presence", json({ member: "stranger" }))).status === 404);
+    check("the screens see the last presence", (await status()).presence?.several === true);
+    abort.abort();
+
+    // Forget: the bridge is told (even without a change of mode) until its book no longer has them.
+    const forgot = await (await asDevice("/api/ember/faces", json({ action: "forget", member: "lincoln" }))).json();
+    check("forget → gone from the screens at once", !("lincoln" in (forgot.book?.members ?? {})));
+    const told = await mode("watch:");
+    check("the bridge is told to forget", JSON.stringify(told.forget) === JSON.stringify(["lincoln"]), JSON.stringify(told));
+    await asBridge("/api/ember/bridge/faces/book", json({ ready_at: 15, members: { lincoln: { prints: 15, ready: true } } }));
+    check("a book that still has them doesn't bring them back", !("lincoln" in ((await status()).book?.members ?? {})));
+    await asBridge("/api/ember/bridge/faces/book", json({ ready_at: 15, members: {} }));
+    const cleared = await mode("idle");
+    check("once the book drops them the forget is done; nobody known → idle", cleared.forget.length === 0 && cleared.mode === "idle", JSON.stringify(cleared));
+  }
+
   console.log("The room's volume (Settings → Volume)");
   {
     const put = (body) => asDevice("/api/volume", { ...json(body), method: "PUT" });
