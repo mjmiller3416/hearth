@@ -13,7 +13,8 @@
 // screen what changed, a refusal, the ones Ember must not have), timers and
 // alarms, music (Spotify, played by scripts/fake-spotify.mjs: the sign-in, a
 // renewed and a withdrawn token, speakers, play, controls, refusals), stopping
-// a turn, and a turn nobody takes. About a minute.
+// a turn, the camera check (the screen's half and the bridge's), and a turn
+// nobody takes. About a minute.
 // Don't run it alongside test:mcp or test:home-base: two `next dev`s can't share .next.
 
 import { spawn, execFileSync } from "node:child_process";
@@ -566,6 +567,54 @@ async function run() {
     check("the bridge is told to stop", told.body?.cancelled === true);
     const { events } = await reading;
     check("the stream ends without the rest", events.map((e) => e.type).join(",") === "heard,say");
+  }
+
+  console.log("The camera check");
+  {
+    const idle = await (await asDevice("/api/ember/faces")).json();
+    check("the device reads the check's state", idle.configured === true && idle.running === false, JSON.stringify(idle));
+    check("only the bridge may wait for a check", (await asDevice("/api/ember/bridge/faces?wait=1")).status === 401 &&
+      (await asBridge("/api/ember/bridge/faces?wait=1", {}, "wrong-token")).status === 401);
+    check("the bridge token doesn't open the screen's route", (await asBridge("/api/ember/faces")).status === 401);
+    // The bridge waits; nobody starts one in time.
+    const quiet = await (await asBridge("/api/ember/bridge/faces?wait=1")).json();
+    check("no check wanted → wanted false after the wait", quiet.wanted === false);
+    const watching = await (await asDevice("/api/ember/faces")).json();
+    check("having asked, the bridge counts as watching", watching.watching === true);
+    check("a reading with no check running is told to stop",
+      (await (await asBridge("/api/ember/bridge/faces", json({ verdict: "good", faces: [] }))).json()).wanted === false);
+    check("a screen must say start or stop", (await asDevice("/api/ember/faces", json({ action: "look" }))).status === 400);
+
+    // The bridge is waiting when a screen starts one: the wait ends at once.
+    const started = Date.now();
+    const waiting = asBridge("/api/ember/bridge/faces?wait=20").then((r) => r.json());
+    await sleep(300);
+    const start = await asDevice("/api/ember/faces", json({ action: "start" }));
+    const begun = await start.json();
+    check("start → running for three minutes", start.status === 200 && begun.running === true && Date.parse(begun.until) - Date.now() > 170_000);
+    const woke = await waiting;
+    check("the waiting bridge hears at once", woke.wanted === true && Date.now() - started < 5000, `${Date.now() - started} ms`);
+
+    const reported = await asBridge("/api/ember/bridge/faces", json({
+      verdict: "far", light: 101, picture: "AAAA", faces: [{ size: 0.123456, score: 0.871, light: 99.6, sharp: 151.2, verdict: "far", embedding: [1, 2] }],
+    }));
+    check("a reading is taken and the check is still wanted", reported.status === 200 && (await reported.json()).wanted === true);
+    await asBridge("/api/ember/bridge/faces", json({ verdict: "good", light: 100, faces: [{ size: 0.25, score: 0.93, light: 120, sharp: 140, verdict: "good" }] }));
+    await asBridge("/api/ember/bridge/faces", json({ verdict: "unseen" }));
+    const live = await (await asDevice("/api/ember/faces")).json();
+    check("the screen sees the latest reading", live.reading?.verdict === "unseen");
+    check("the tally counts looks, faces, clear faces and the closest",
+      live.tally?.looks === 2 && live.tally.withFace === 2 && live.tally.good === 1 && live.tally.best === 0.25, JSON.stringify(live.tally));
+    check("a bad reading is refused", (await asBridge("/api/ember/bridge/faces", json({ verdict: "photo" }))).status === 400);
+    await asBridge("/api/ember/bridge/faces", json({ verdict: "far", light: 101, picture: "AAAA", faces: [{ size: 0.123456, score: 0.871, light: 99.6, sharp: 151.2, verdict: "far", embedding: [1, 2] }] }));
+    const kept = (await (await asDevice("/api/ember/faces")).json()).reading;
+    check("only the known numbers are kept (no picture, nothing else)",
+      !("picture" in kept) && JSON.stringify(kept.faces) === JSON.stringify([{ size: 0.123, score: 0.87, light: 100, sharp: 151, verdict: "far" }]), JSON.stringify(kept));
+
+    const stop = await (await asDevice("/api/ember/faces", json({ action: "stop" }))).json();
+    check("stop → not running, the last check's tally kept", stop.running === false && stop.tally?.looks === 3);
+    check("after stop the bridge is told the check is over",
+      (await (await asBridge("/api/ember/bridge/faces", json({ verdict: "none", faces: [] }))).json()).wanted === false);
   }
 
   console.log("A turn nobody takes");

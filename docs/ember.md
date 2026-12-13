@@ -152,6 +152,17 @@ refresh; the bridge does nothing extra. With no turn there is no screen to
 tell, so the hub stamps the area instead and every screen picks it up with its
 next timers read (below), about 20 seconds at most.
 
+### `GET /api/ember/bridge/faces?wait=25` and `POST /api/ember/bridge/faces`
+
+The camera check (`src/lib/ember/faces.ts`, `ember_bridge/faces.py`). The `GET`
+long-polls: `200 { "wanted": true, "until" }` at once while a screen's check is
+running, else when one starts or after `wait` seconds `{ "wanted": false }`.
+Each call is also how screens know the bridge is watching. The `POST` is one
+still's numbers: `{ "verdict": "none|far|dark|blurry|good|several|unseen",
+"light": 0-255, "faces": [{ "size": 0-1, "score": 0-1, "light", "sharp",
+"verdict" }] }`, answered `{ "wanted" }` (false: stop and switch the camera
+off). The hub keeps only those fields, in memory. Never a picture.
+
 ## Screen API (device cookie)
 
 - `GET /api/ember/status` → `{ "configured", "online", "wake_word": "Penelope" }`.
@@ -164,6 +175,8 @@ next timers read (below), about 20 seconds at most.
   hub. Ends after `done`, `error` or `ignored`.
 - `DELETE /api/ember/turns/{id}` → stop (`204`).
 - Voices: see below.
+- Camera check: `GET /api/ember/faces` → `{ configured, watching, running, until,
+  reading, tally }`; `POST /api/ember/faces` `{ "action": "start" | "stop" }`.
 - Timers: `GET/POST /api/ember/timers`, `DELETE /api/ember/timers/{id}`. The
   `GET` also answers `changed`: `{ "<area>": <ms> }`, when Ember last changed
   each area from a turn no screen was part of. A screen that sees a stamp move

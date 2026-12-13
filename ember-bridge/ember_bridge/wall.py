@@ -81,6 +81,36 @@ class WallVolume:
             return None
         return body if isinstance(body, dict) else None
 
+    async def fetch(self, command: str, **values: str) -> bytes | None:
+        """A Remote Admin command whose answer is not JSON (`getCamshot`: a JPEG). None when it failed.
+
+        An answer that is JSON is Fully saying no (motion detection off, a wrong password), so
+        it is treated as a failure too.
+        """
+        settings = self._settings()
+        if settings is None:
+            return None
+        host, password = settings
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=TIMEOUT_SECONDS)
+        try:
+            response = await self._client.get(f"http://{host}:2323/", params={"cmd": command, "password": password, **values})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # never the text: it holds the address
+            self.log.warning("wall.unreachable", command=command, why=type(exc).__name__)
+            return None
+        body = response.content
+        if response.status_code != 200 or not body or body.lstrip()[:1] in (b"{", b"<"):
+            self.log.warning("wall.refused", command=command, status=response.status_code)
+            return None
+        return body
+
+    async def set_switch(self, key: str, on: bool) -> bool:
+        """Turn one of Fully's on/off settings on or off. True when Fully said OK."""
+        answer = await self._call("setBooleanSetting", key=key, value="true" if on else "false")
+        return answer is not None and str(answer.get("status", "")).upper() == "OK"
+
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.aclose()

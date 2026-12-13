@@ -450,6 +450,22 @@ Run from PowerShell, or from WSL as
   sample, then back. A reconnect, or the bridge stopping, sets the wake word
   again. Before this every "Penelope" in the training woke the puck and the
   wall.
+- **The camera check** (2026-12-13; the first step towards the wall switching to whoever
+  stands in front of it, Mitchell: "allows the kids to stand in front of the wall and not
+  captures them"). Settings → Camera check (`CameraCheck.tsx`) starts a three-minute check
+  (`POST /api/ember/faces`); the bridge long-polls `GET /api/ember/bridge/faces`, switches on
+  Fully's `motionDetection` (the only way to get a still: `getCamshot`, always 352×288
+  whatever `motionCameraApi` says), measures a still a second with OpenCV's YuNet on the CPU
+  (`ember_bridge/faces.py`; `opencv-python-headless` in the venv, model via `python -m
+  ember_bridge face-model`) and posts numbers only (face width as a share of the picture,
+  detector score, light, sharpness, a verdict). Motion detection goes off at the end and at
+  every bridge start. No picture is written, no face print computed, nobody recognised;
+  `src/lib/ember/faces.ts` keeps only the known numeric fields, in memory. One line per
+  check in the journal (`faces.check_ended`: medians of width, score, light, sharpness).
+  First look 2026-12-13: a face at the wall was ~80 px wide (about a quarter of the
+  picture), score 0.6 to 0.8. Recognition and switching the lens are NOT built: the
+  checks' numbers decide whether they can work, and learning anyone's face (the kids'
+  included) waits for Mitchell's and Maryann's yes.
 - **"Penelope" for the puck** is `ember-bridge/wake-word/` (`penelope.tflite`
   + `penelope.json`, id `penelope`; the README has the recipe, the numbers and
   the weaknesses). Trained 2026-12-09 on synthetic voices only (window 5,

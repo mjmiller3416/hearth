@@ -31,6 +31,7 @@ from .usage import UsageLog
 from .voices import VoiceBook
 from .wake import WAKE_WORD
 from .wall import WallVolume
+from .faces import FaceCheck
 
 #: Turns worked on at once (the wall and a phone talking at the same moment).
 MAX_TURNS_AT_ONCE = 3
@@ -113,6 +114,8 @@ class Bridge:
         self.govee = govee or GoveeClient(config.govee_api_key, log)
         #: The wall tablet's own volume (ember_bridge/wall.py); not set up unless `wall_file` is.
         self.wall = WallVolume(config.wall_file, log)
+        #: The wall's camera check (ember_bridge/faces.py); not set up without `wall_file` and its model.
+        self.faces = FaceCheck(self.hub, self.wall, Path(config.face_model), log)
         self.registry = ToolRegistry(self.hub, self.govee, log, RequestBox(config.requests_dir, log), self.wall)
         #: The record of real use (ember_bridge/usage.py); keeps nothing unless `usage_dir` is set.
         self.usage = UsageLog(config.usage_dir, config.usage_days, log)
@@ -164,10 +167,13 @@ class Bridge:
             asyncio.create_task(self._load_stt(), name="ember-stt-load"),
             asyncio.create_task(self._keep_voices_posted(), name="ember-voices"),
         ]
+        if self.faces.available:
+            self._helpers.append(asyncio.create_task(self.faces.run(self._stopping), name="ember-faces"))
         self.log.info(
             "bridge.start", hub=self.config.hub_url, model=self.config.model, voice=self.config.voice,
             stt=self.config.stt_model, lights=self.govee.configured, voices=self.voices.available,
             stt_device=self.config.stt_device, usage=self.usage.on, wall_volume=self.wall.configured,
+            camera_check=self.faces.available or self.faces.unavailable,
         )  # fmt: skip
         self._start_satellites()
         self.ready = True

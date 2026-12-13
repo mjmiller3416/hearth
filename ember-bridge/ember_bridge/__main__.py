@@ -111,6 +111,16 @@ async def _check(config: Config, log: EmberLogger) -> int:
     else:
         log.warning("check.voices", ready=False, detail=f"{book.unavailable}: nobody is recognised by voice (python -m ember_bridge voice-model)")
 
+    # The camera check: optional, and only with the wall tablet's settings file.
+    from .faces import FaceCheck
+    from .wall import WallVolume
+
+    faces = FaceCheck(None, WallVolume(config.wall_file, log), Path(config.face_model), log)  # type: ignore[arg-type]
+    if faces.available:
+        log.info("check.faces", ready=True, detail="the wall's camera check is ready")
+    else:
+        log.warning("check.faces", ready=False, detail=f"{faces.unavailable}: no camera check")
+
     if config.satellites:
         # Only with pucks configured: this is what brings the ESPHome client in.
         from .satellite_setup import check_satellites
@@ -155,7 +165,7 @@ def _usage(config: Config, log: EmberLogger, what: str, days: list[str], last: i
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
-    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "usage"))
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "face-model", "usage"))
     parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config. For usage: `replay`")
     parser.add_argument("--day", action="append", default=[], help="for usage: a day (YYYY-MM-DD); may be given more than once")
     parser.add_argument("--last", type=int, default=0, help="for usage: only the last N lines")
@@ -181,6 +191,10 @@ def main(argv: list[str] | None = None) -> int:
         from .voices import install_model
 
         return 0 if install_model(Path(config.speaker_model), log) else 1
+    if args.command == "face-model":
+        from .faces import install_model as install_face_model
+
+        return 0 if install_face_model(Path(config.face_model), log) else 1
     if args.command == "usage":
         return _usage(config, log, args.name, args.day, args.last)
     if args.command == "adopt":

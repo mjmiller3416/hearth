@@ -174,6 +174,31 @@ class HubClient:
             return False
         return True
 
+    # ------------------------------------------------------------------ the camera check (faces.py)
+
+    async def face_check_wanted(self, wait: int = 25) -> bool:
+        """Long-poll: True as soon as a screen starts a camera check, False when none did in time.
+
+        Raises HubRefused(404) on a hub without the camera check (an older deploy).
+        """
+        response = await self._request("GET", f"/api/ember/bridge/faces?wait={int(wait)}", timeout=wait + 15.0)
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            return response.json().get("wanted") is True
+        except (ValueError, AttributeError) as exc:
+            raise HubUnavailable("the hub's answer wasn't JSON") from exc
+
+    async def post_face_reading(self, reading: dict[str, Any]) -> bool:
+        """Report one still's numbers. Returns whether the check is still wanted."""
+        response = await self._request("POST", "/api/ember/bridge/faces", json=reading, timeout=10.0)
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            return response.json().get("wanted") is True
+        except (ValueError, AttributeError):
+            return False
+
     # ------------------------------------------------------------------ a puck speaking on a screen
     # docs/ember-satellite.md, "Speaking on a screen": the puck hears, a Hearth screen (the
     # wall) shows the turn and says the answer through its own speaker.

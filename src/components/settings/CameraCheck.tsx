@@ -1,0 +1,132 @@
+"use client";
+
+import { useState } from "react";
+import { CircleAlert, CircleCheck, ScanFace } from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { useUpstream } from "@/hooks/useUpstream";
+import { useIdleHold } from "@/hooks/useIdleReset";
+import { CHECK_MS, type FaceCheckStatus, type FaceVerdict } from "@/lib/ember/types";
+
+// Settings → Camera check: can the wall's camera make out a face well enough to
+// tell who is standing there? Someone starts it, stands in front of the wall,
+// and this says what the camera makes of them. The home server measures each
+// still in memory and throws it away: no picture is kept, nobody's face is
+// learned or recognised, and only numbers reach Hearth (src/lib/ember/faces.ts).
+// It's the test before the wall could switch to a person's page by itself.
+
+async function getCheck(): Promise<FaceCheckStatus> {
+  const res = await fetch("/api/ember/faces", { cache: "no-store" });
+  if (!res.ok) throw new Error(`faces ${res.status}`);
+  return (await res.json()) as FaceCheckStatus;
+}
+
+/** What a person standing there should read, for each verdict. */
+const SAYS: Record<FaceVerdict, { line: string; good: boolean }> = {
+  none: { line: "Looking… stand in front of the wall and face it.", good: false },
+  far: { line: "I can see a face. Come a little closer.", good: false },
+  dark: { line: "It’s too dark for the camera. Turn a light on.", good: false },
+  blurry: { line: "A bit blurry. Hold still for a moment.", good: false },
+  good: { line: "Got it! Your face is clear enough.", good: true },
+  several: { line: "I can see more than one face.", good: true },
+  unseen: { line: "The camera isn’t answering yet…", good: false },
+};
+
+const percent = (share: number) => `${Math.round(share * 100)}%`;
+
+export function CameraCheck() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [fast, setFast] = useState(false);
+  const { data, refetch } = useUpstream(getCheck, {
+    intervalMs: fast ? 1000 : 15_000,
+    onData: (next) => setFast(next.running),
+  });
+  const running = data?.running ?? false;
+  // Someone is standing and reading, not touching: don't go back to Today.
+  useIdleHold(running, CHECK_MS);
+
+  async function control(action: "start" | "stop") {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/ember/faces", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(body?.error ?? "That didn’t work. Try again in a minute.");
+      }
+      setFast(action === "start" && res.ok);
+    } finally {
+      setBusy(false);
+      void refetch();
+    }
+  }
+
+  if (!data) return <p className="text-body text-fg-soft">Checking…</p>;
+  if (!data.configured) {
+    return <p className="text-body text-fg-soft">This needs the home server&rsquo;s helper, which isn&rsquo;t set up.</p>;
+  }
+
+  const reading = data.reading;
+  const says = reading ? SAYS[reading.verdict] : SAYS.none;
+  const tally = data.tally;
+  const Icon = says.good ? CircleCheck : running ? ScanFace : CircleAlert;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-small text-fg-soft">
+        Can the wall&rsquo;s camera see a face well enough to tell who&rsquo;s standing there? Start the check, stand in
+        front of the wall and face it. Nothing is kept: no pictures, and nobody&rsquo;s face is learned. The home server
+        only measures how big and clear a face is. It stops by itself after three minutes.
+      </p>
+
+      {running && (
+        <div className={`flex items-center gap-4 rounded-2xl px-5 py-4 ${says.good ? "bg-good-soft" : "bg-fill"}`}>
+          <Icon className={`size-10 shrink-0 ${says.good ? "text-good" : "text-fg-soft"}`} strokeWidth={2.2} aria-hidden />
+          <div className="flex flex-col gap-1">
+            <p className="font-display text-big leading-tight text-fg">{says.line}</p>
+            {reading && reading.faces.length > 0 && (
+              <p className="text-small text-fg-soft">
+                {reading.faces
+                  .map((f) => `face ${percent(f.size)} of the picture, ${Math.round(f.score * 100)}% sure`)
+                  .join(" · ")}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tally && tally.looks > 0 && (
+        <p className="text-small text-fg-soft">
+          {running ? "So far" : "Last check"}: a face in {tally.withFace} of {tally.looks} looks, clear enough in{" "}
+          {tally.good}
+          {tally.best !== null ? `. Closest: ${percent(tally.best)} of the picture.` : "."}
+        </p>
+      )}
+
+      {!data.watching && !running && (
+        <p className="text-small text-bad">The home server isn&rsquo;t watching the camera right now.</p>
+      )}
+      {error && <p className="text-small text-bad">{error}</p>}
+
+      {running ? (
+        <Button className="self-start" disabled={busy} onClick={() => void control("stop")}>
+          Stop the check
+        </Button>
+      ) : (
+        <Button
+          variant="primary"
+          className="self-start"
+          disabled={busy || !data.watching}
+          onClick={() => void control("start")}
+        >
+          <ScanFace className="size-5" strokeWidth={2.25} aria-hidden />
+          Start the camera check
+        </Button>
+      )}
+    </div>
+  );
+}

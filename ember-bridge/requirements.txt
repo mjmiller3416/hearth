@@ -17,3 +17,6 @@ sherpa-onnx>=2.0
 nvidia-cublas-cu12>=12.9
 nvidia-cuda-nvrtc-cu12>=12.9
 nvidia-cudnn-cu12>=9.29
+# The wall's camera check (ember_bridge/faces.py): decodes Fully's stills and finds faces
+# (YuNet). Optional: without it there is no camera check. Written against 5.1.0.
+opencv-python-headless>=4.10

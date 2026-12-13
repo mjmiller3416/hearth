@@ -1,9 +1,10 @@
 "use client";
 
-import { CloudSun, Images, Mic, MonitorSmartphone, Music2, Palette, PlugZap, Smartphone } from "lucide-react";
+import { CloudSun, Images, Mic, MonitorSmartphone, Music2, Palette, PlugZap, ScanFace, Smartphone } from "lucide-react";
 import { Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
 import { PhotoSettings } from "@/components/photos/PhotoSettings";
+import { CameraCheck } from "./CameraCheck";
 import { EmberSettings } from "./EmberSettings";
 import { WAKE_WORD } from "@/lib/ember/types";
 import { MusicSettings } from "./MusicSettings";
@@ -12,7 +13,7 @@ import { ColorSettings, type ColorEntry } from "./ColorSettings";
 import { Connections, ScreenSettings } from "./ScreenSettings";
 
 // Settings, laid out: how this screen behaves, the family's colors, the
-// weather town, the photos, Ember (the voice), music, what Hearth is connected to, and
+// weather town, the photos, Ember (the voice), the camera check, music, what Hearth is connected to, and
 // how a new screen is paired. The page (a server component) resolves the colors and hands them in.
 
 export function SettingsView({ entries }: { entries: ColorEntry[] }) {
@@ -40,6 +41,10 @@ export function SettingsView({ entries }: { entries: ColorEntry[] }) {
 
         <Tile tone="paper" title={WAKE_WORD} icon={Mic}>
           <EmberSettings />
+        </Tile>
+
+        <Tile tone="paper" title="Camera check" icon={ScanFace}>
+          <CameraCheck />
         </Tile>
 
         <Tile tone="paper" title="Music" icon={Music2}>

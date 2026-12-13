@@ -34,6 +34,8 @@ SATELLITE_AUDIO_FORMATS = ("flac", "wav")
 DEFAULT_VOICES_DIR = "~/.local/share/hearth-ember/voices"
 #: The speaker embedding model (README: "Who is speaking"). Missing: voices are off.
 DEFAULT_SPEAKER_MODEL = "~/.local/share/hearth-ember/models/wespeaker_en_voxceleb_resnet34_LM.onnx"
+#: The face detector for the camera check (ember_bridge/faces.py).
+DEFAULT_FACE_MODEL = "~/.local/share/hearth-ember/models/face_detection_yunet_2023mar.onnx"
 
 
 class ConfigError(Exception):
@@ -172,6 +174,9 @@ class Config:
     #: (`tablet_ip`, `remote_admin_password`). With it "louder" and a puck's dial change the
     #: tablet's own volume, which is what the Bluetooth speaker follows. Empty: music's only.
     wall_file: str = ""
+    #: The face detector for the camera check (ember_bridge/faces.py), which also needs
+    #: `wall_file`. Missing: no check, and Settings says the home server isn't watching.
+    face_model: str = DEFAULT_FACE_MODEL
 
     # --- the request box (ember_bridge/requests.py, request-box/README.md) ---
     #: The folder a problem or an idea told to Penelope is written into, for the home server's

@@ -98,3 +98,45 @@ export const EMBER_QUIET_END_EVENT = "hearth:ember-quiet-end";
  * (the puck's dial and "louder" move it): the music player keeps to its usual level.
  */
 export const EMBER_ONE_VOLUME_EVENT = "hearth:ember-one-volume";
+
+// ── The camera check (src/lib/ember/faces.ts, ember_bridge/faces.py) ──
+
+/** How long one camera check runs. */
+export const CHECK_MS = 3 * 60_000;
+
+/** What one still came to: no face, too far, too dark, blurry, clear enough, several, or no still. */
+export type FaceVerdict = "none" | "far" | "dark" | "blurry" | "good" | "several" | "unseen";
+
+export interface FaceSeen {
+  /** Width as a share of the picture's width (0 to 1). */
+  size: number;
+  /** The detector's confidence (0 to 1). */
+  score: number;
+  /** Mean brightness of the face (0 to 255). */
+  light: number;
+  /** Sharpness: higher is sharper. */
+  sharp: number;
+  verdict: FaceVerdict;
+}
+
+export interface FaceReading {
+  at: string;
+  verdict: FaceVerdict;
+  /** Mean brightness of the whole still (0 to 255). */
+  light: number | null;
+  faces: FaceSeen[];
+}
+
+export interface FaceCheckStatus {
+  /** The assistant is set up at all (a bridge token exists). */
+  configured: boolean;
+  /** The home server has asked for checks recently, so starting one will do something. */
+  watching: boolean;
+  running: boolean;
+  /** When the running check stops by itself (ISO), or null. */
+  until: string | null;
+  /** The latest still's numbers, from the running or the last check. */
+  reading: FaceReading | null;
+  /** The running or the last check, counted. */
+  tally: { looks: number; withFace: number; good: number; best: number | null } | null;
+}
