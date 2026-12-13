@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { CircleAlert, CircleCheck, ScanFace } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { useUpstream } from "@/hooks/useUpstream";
@@ -36,10 +36,26 @@ const percent = (share: number) => `${Math.round(share * 100)}%`;
 export function CameraCheck() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fast, setFast] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Once a second during a check; every few seconds while the home server isn't
+  // watching (it is reconnecting after Hearth restarted), so the button comes back
+  // by itself; otherwise slowly.
+  const [pace, setPace] = useState(15_000);
+  const wasRunning = useRef(false);
+  const stopping = useRef(false);
   const { data, refetch } = useUpstream(getCheck, {
-    intervalMs: fast ? 1000 : 15_000,
-    onData: (next) => setFast(next.running),
+    intervalMs: pace,
+    onData: (next) => {
+      setPace(next.running ? 1000 : next.watching ? 15_000 : 3000);
+      // A check that vanished with its tally: Hearth restarted (a new version going
+      // live) and forgot it. Say so, instead of a bare "not watching".
+      if (wasRunning.current && !next.running && !stopping.current && next.tally === null) {
+        setNotice("Hearth restarted in the middle of the check. Start it again.");
+      }
+      if (next.running) setNotice(null);
+      if (next.watching) setError(null);
+      wasRunning.current = next.running;
+    },
   });
   const running = data?.running ?? false;
   // Someone is standing and reading, not touching: don't go back to Today.
@@ -48,6 +64,8 @@ export function CameraCheck() {
   async function control(action: "start" | "stop") {
     setBusy(true);
     setError(null);
+    setNotice(null);
+    stopping.current = action === "stop";
     try {
       const res = await fetch("/api/ember/faces", {
         method: "POST",
@@ -58,7 +76,7 @@ export function CameraCheck() {
         const body = (await res.json().catch(() => null)) as { error?: string } | null;
         setError(body?.error ?? "That didn’t work. Try again in a minute.");
       }
-      setFast(action === "start" && res.ok);
+      if (action === "start" && res.ok) setPace(1000);
     } finally {
       setBusy(false);
       void refetch();
@@ -107,10 +125,15 @@ export function CameraCheck() {
         </p>
       )}
 
-      {!data.watching && !running && (
-        <p className="text-small text-bad">The home server isn&rsquo;t watching the camera right now.</p>
+      {notice && <p className="text-small text-fg">{notice}</p>}
+      {!data.watching && !running ? (
+        <p className="text-small text-fg-soft">
+          The home server isn&rsquo;t watching the camera yet. After Hearth restarts this takes under a minute, and the
+          button turns on by itself.
+        </p>
+      ) : (
+        error && <p className="text-small text-bad">{error}</p>
       )}
-      {error && <p className="text-small text-bad">{error}</p>}
 
       {running ? (
         <Button className="self-start" disabled={busy} onClick={() => void control("stop")}>

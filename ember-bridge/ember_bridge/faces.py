@@ -64,10 +64,12 @@ WARM_UP_SECONDS = 3.0
 MAX_CHECK_SECONDS = 240.0
 #: How long the long-poll for "a check is wanted" is held open.
 WAIT_SECONDS = 25
-#: After a failed poll, wait this long before the next.
-RETRY_SECONDS = 15.0
-#: A hub without the camera check (an older deploy) is asked again this often.
-OLD_HUB_SECONDS = 600.0
+#: After a failed poll, wait this long before the next. Short: a failed poll is usually Hearth
+#: restarting for a new version, and until the bridge asks again the screens say it isn't
+#: watching.
+RETRY_SECONDS = 3.0
+#: A hub without the camera check (an older deploy, or one mid-deploy) is asked again this often.
+OLD_HUB_SECONDS = 60.0
 #: Fully's setting that runs its camera.
 CAMERA_SWITCH = "motionDetection"
 
