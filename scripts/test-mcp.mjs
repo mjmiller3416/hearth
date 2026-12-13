@@ -598,7 +598,7 @@ async function run() {
     const lightsRes = await req("/api/lights", { headers: cookie });
     const lightsBody = await lightsRes.json();
     const all = lightsBody.lights ?? [];
-    check("wall: GET /api/lights lists the mock lights", lightsRes.status === 200 && lightsBody.configured === true && all.length === 9);
+    check("wall: GET /api/lights lists the mock lights", lightsRes.status === 200 && lightsBody.configured === true && all.length === 12);
     const tree = all.find((l) => l.name === "Christmas Lights");
     check("wall: a plug named as a light is a light that only switches",
       tree && tree.model === "H5083" && tree.on === true && tree.brightness === null &&
@@ -648,6 +648,48 @@ async function run() {
     check("wall: an unknown light → 404", unknown.status === 404);
     const lightsNoCookie = await req("/api/lights");
     check("wall: lights without the device cookie → 401", lightsNoCookie.status === 401);
+
+    // Modes, the bar's whole-house switch and the schedules.
+    const relax = await (await jsonPost("/api/lights/mode", "POST", { action: "relax" })).json();
+    const relaxed = relax.lights.filter((l) => l.online && l.can.brightness);
+    check("wall: relax mode dims every light to a warm white",
+      relax.done === "relax" && relax.mode?.mode === "relax" && relax.failed.length === 0 &&
+      relaxed.every((l) => l.on && l.brightness === 35 && l.kelvin === Math.max(2700, l.can.kelvin[0])));
+    check("wall: a mode leaves the offline light out", relax.lights.find((l) => l.name === "Hallway").online === false);
+    const party = await (await jsonPost("/api/lights/mode", "POST", { action: "party", rooms: ["Master Bedroom"] })).json();
+    check("wall: a dance party in one room uses the lights' own scene",
+      party.failed.length === 0 && party.lights.filter((l) => l.room === "Master Bedroom").every((l) => l.on && l.rgb === null && l.kelvin === null));
+    const cached = await (await req("/api/lights?cached=1", { headers: cookie })).json();
+    check("wall: the cached read answers like the full one", cached.configured === true && cached.lights.length === 12);
+    const toggledOff = await (await jsonPost("/api/lights/mode", "POST", { action: "toggle" })).json();
+    check("wall: the switch with lights on turns everything off",
+      toggledOff.done === "off" && toggledOff.lights.filter((l) => l.online).every((l) => !l.on) && toggledOff.mode === null);
+    const toggledOn = await (await jsonPost("/api/lights/mode", "POST", { action: "toggle" })).json();
+    check("wall: the switch with everything off turns it all on", toggledOn.done === "on" && toggledOn.lights.filter((l) => l.online).every((l) => l.on));
+    check("wall: an unknown mode → 400", (await jsonPost("/api/lights/mode", "POST", { action: "disco" })).status === 400);
+    check("wall: a room with no lights → 404", (await jsonPost("/api/lights/mode", "POST", { action: "on", rooms: ["Attic"] })).status === 404);
+    check("wall: modes without the device cookie → 401", (await req("/api/lights/mode", { method: "POST", body: "{}" })).status === 401);
+
+    const badSchedule = await jsonPost("/api/lights/schedules", "PUT", { schedules: [{ at: "25:00", days: [1], action: "on", rooms: "all" }] });
+    check("wall: a schedule at 25:00 → 400", badSchedule.status === 400);
+    const noDays = await jsonPost("/api/lights/schedules", "PUT", { schedules: [{ at: "07:00", days: [], action: "on", rooms: "all" }] });
+    check("wall: a schedule with no days → 400", noDays.status === 400);
+    // One due this very minute, household time: the server runs it on its own within ~20 s.
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: TEST_ENV.HOUSEHOLD_TIMEZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(new Date()).map((x) => [x.type, x.value]));
+    const at = `${parts.hour}:${parts.minute}`;
+    const savedSchedules = await (await jsonPost("/api/lights/schedules", "PUT", { schedules: [{ at, days: [0, 1, 2, 3, 4, 5, 6], action: "off", rooms: ["Dining Room"], enabled: true }] })).json();
+    check("wall: a schedule is saved with an id", savedSchedules.schedules?.length === 1 && typeof savedSchedules.schedules[0].id === "string");
+    const listedSchedules = await (await req("/api/lights/schedules", { headers: cookie })).json();
+    check("wall: GET /api/lights/schedules lists it", listedSchedules.schedules?.[0]?.at === at);
+    let ranOff = false;
+    for (let i = 0; i < 30 && !ranOff; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const now = await (await req("/api/lights", { headers: cookie })).json();
+      ranOff = now.lights.filter((l) => l.room === "Dining Room").every((l) => !l.on) && now.lights.find((l) => l.name === "Living room light").on;
+    }
+    check("wall: the server runs a due schedule by itself, only in its rooms", ranOff);
+    await jsonPost("/api/lights/schedules", "PUT", { schedules: [] });
   }
 
   console.log("Refresh, expiry, revocation");

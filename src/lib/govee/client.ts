@@ -11,6 +11,11 @@ import { namesALight } from "./types";
 //   POST /router/api/v1/device/state   {requestId, payload: {sku, device}}
 //   POST /router/api/v1/device/control {requestId, payload: {sku, device,
 //                                      capability: {type, instance, value}}}
+//   POST /router/api/v1/device/scenes  {requestId, payload: {sku, device}}:
+//                                      the light's own animated scenes, as
+//                                      options {name, value: {id, paramId}}
+//                                      (checked 2026-12-13: every bulb in the
+//                                      house has "Dance Party")
 //
 // Header `Govee-API-Key`. Limits: the device list 30 a minute per account;
 // control 2 a second per light; state 30 a minute per light. Past them, 429.
@@ -26,6 +31,7 @@ const TIMEOUT_MS = 10_000;
 const DEVICES_PATH = "/router/api/v1/user/devices";
 const STATE_PATH = "/router/api/v1/device/state";
 const CONTROL_PATH = "/router/api/v1/device/control";
+const SCENES_PATH = "/router/api/v1/device/scenes";
 const LIGHT_TYPE = "devices.types.light";
 const SOCKET_TYPE = "devices.types.socket";
 
@@ -33,6 +39,7 @@ export const CAP = {
   onOff: "devices.capabilities.on_off",
   range: "devices.capabilities.range",
   color: "devices.capabilities.color_setting",
+  scene: "devices.capabilities.dynamic_scene",
 } as const;
 
 /** Something to tell the person, in words (shown on the page as it is). */
@@ -183,12 +190,37 @@ export async function readState(device: GoveeDevice): Promise<GoveeState> {
   return state;
 }
 
+/** One of a light's own scenes, as Govee names it. */
+export interface GoveeScene {
+  name: string;
+  value: Record<string, unknown>;
+}
+
+/** The light's own animated scenes ("Dance Party", "Candlelight", ...). */
+export async function listScenes(device: GoveeDevice): Promise<GoveeScene[]> {
+  const body = await send(SCENES_PATH, {
+    method: "POST",
+    body: { requestId: crypto.randomUUID(), payload: { sku: device.sku, device: device.device } },
+  });
+  const caps = Array.isArray(body.payload?.capabilities) ? body.payload.capabilities : [];
+  const out: GoveeScene[] = [];
+  for (const cap of caps) {
+    const options = (cap as { parameters?: { options?: unknown } })?.parameters?.options;
+    if (!Array.isArray(options)) continue;
+    for (const o of options) {
+      const { name, value } = (o ?? {}) as { name?: unknown; value?: unknown };
+      if (typeof name === "string" && value && typeof value === "object") out.push({ name, value: value as Record<string, unknown> });
+    }
+  }
+  return out;
+}
+
 /** Change one thing on one light. */
 export async function control(
   device: GoveeDevice,
   capability: string,
   instance: string,
-  value: number,
+  value: number | Record<string, unknown>,
 ): Promise<void> {
   await send(CONTROL_PATH, {
     method: "POST",

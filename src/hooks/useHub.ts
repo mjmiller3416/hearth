@@ -27,7 +27,16 @@ import type { SchedulePayload } from "@/lib/tandem/types";
 import type { OfficePayload } from "@/lib/office/types";
 import type { PhotosPayload } from "@/lib/photos/types";
 import type { WeatherPayload } from "@/lib/weather/types";
-import type { LightsChange, LightsChangeResult, LightsPayload, LightView } from "@/lib/govee/types";
+import type {
+  LightAction,
+  LightSchedule,
+  LightSchedulesPayload,
+  LightsChange,
+  LightsChangeResult,
+  LightsModeRequest,
+  LightsPayload,
+  LightView,
+} from "@/lib/govee/types";
 
 // One hook per household source. Each owns its polling (on the stale-data
 // contract in useUpstream) and its optimistic writes, so Today's cards and the
@@ -644,6 +653,11 @@ export function useLights() {
   const fetcher = useCallback(() => getJson<LightsPayload>("/api/lights"), []);
   const state = useUpstream<LightsPayload>(fetcher, { enabled: mounted && visible, intervalMs: 30_000, cacheKey: "/api/lights" });
   const { refetch } = state;
+  useEffect(() => {
+    const on = () => void refetch();
+    window.addEventListener(LIGHTS_CHANGED_EVENT_FOR_PAGE, on);
+    return () => window.removeEventListener(LIGHTS_CHANGED_EVENT_FOR_PAGE, on);
+  }, [refetch]);
   const [overrides, setOverrides] = useState<Record<string, { seq: number; patch: Partial<LightView> }>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const seqRef = useRef(0);
@@ -684,6 +698,7 @@ export function useLights() {
       }
       // The server remembers what it set, so this read is answered from its cache.
       await refetch();
+      announceLights();
       // Retire this change's overrides, unless a newer change to the same light is in flight.
       setOverrides((prev) => {
         const next = { ...prev };
@@ -694,12 +709,122 @@ export function useLights() {
     [refetch],
   );
 
+  const [pendingMode, setPendingMode] = useState<LightAction | null>(null);
+  /** A mode, or all on/off, for every room or some (see POST /api/lights/mode). */
+  const runMode = useCallback(
+    async (action: LightAction, rooms: string[] | "all" = "all") => {
+      setPendingMode(action);
+      setNotice(null);
+      const answer = await postLightsMode({ action, rooms });
+      if (answer.error) setNotice(answer.error);
+      else if (answer.failed.length > 0) setNotice(`${answer.failed.length === 1 ? answer.failed[0].name : `${answer.failed.length} lights`} didn't change.`);
+      await refetch();
+      setPendingMode(null);
+      announceLights();
+    },
+    [refetch],
+  );
+
   return {
     state,
     configured: state.data?.configured ?? false,
     lights,
+    mode: state.data?.mode ?? null,
+    pendingMode,
     change,
+    runMode,
     notice,
     clearNotice: useCallback(() => setNotice(null), []),
   };
+}
+
+/** Fired on `window` after the lights were changed from this screen, so the bar's switch catches up at once. */
+const LIGHTS_CHANGED_EVENT = "hearth:lights";
+
+function announceLights(): void {
+  window.dispatchEvent(new Event(LIGHTS_CHANGED_EVENT));
+}
+
+async function postLightsMode(request: LightsModeRequest): Promise<{ error: string | null; failed: LightsChangeResult["failed"]; result: LightsChangeResult | null }> {
+  try {
+    const res = await fetch("/api/lights/mode", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(request) });
+    const body = (await res.json().catch(() => null)) as (LightsChangeResult & { error?: string }) | null;
+    if (!res.ok) return { error: body?.error ?? "Couldn't change the lights just now.", failed: [], result: null };
+    return { error: null, failed: body?.failed ?? [], result: body };
+  } catch {
+    return { error: "Couldn't reach Hearth just now.", failed: [], result: null };
+  }
+}
+
+/**
+ * The bar's whole-house switch: whether any light is on, from what Hearth last
+ * knew (`?cached=1`, no Govee calls, so every screen can poll it), and a toggle
+ * that turns everything off when any light is on, else on.
+ */
+export function useLightsSwitch() {
+  const mounted = useMounted();
+  const visible = usePageVisible();
+  const fetcher = useCallback(() => getJson<LightsPayload>("/api/lights?cached=1"), []);
+  const state = useUpstream<LightsPayload>(fetcher, { enabled: mounted && visible, intervalMs: 30_000, cacheKey: "/api/lights?cached=1" });
+  const { refetch } = state;
+  const [busy, setBusy] = useState(false);
+  const [optimistic, setOptimistic] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const on = () => void refetch();
+    window.addEventListener(LIGHTS_CHANGED_EVENT, on);
+    return () => window.removeEventListener(LIGHTS_CHANGED_EVENT, on);
+  }, [refetch]);
+
+  const lights = state.data?.lights ?? [];
+  const anyOn = optimistic ?? lights.some((l) => l.online && l.on);
+
+  const toggle = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setOptimistic(!anyOn);
+    await postLightsMode({ action: "toggle" });
+    await refetch();
+    setOptimistic(null);
+    setBusy(false);
+    window.dispatchEvent(new Event(LIGHTS_CHANGED_EVENT_FOR_PAGE));
+  }, [anyOn, busy, refetch]);
+
+  return {
+    shown: (state.data?.configured ?? false) && lights.length > 0,
+    anyOn,
+    busy,
+    toggle,
+  };
+}
+
+/** Fired after the bar's switch, so an open Lights page reads the lights again. */
+const LIGHTS_CHANGED_EVENT_FOR_PAGE = "hearth:lights-switched";
+
+/** The lights' schedules, read once and saved as a whole list. */
+export function useLightSchedules(enabled: boolean) {
+  const fetcher = useCallback(() => getJson<LightSchedulesPayload>("/api/lights/schedules"), []);
+  const state = useUpstream<LightSchedulesPayload>(fetcher, { enabled, intervalMs: 5 * 60_000 });
+  const { refetch } = state;
+  const [error, setError] = useState<string | null>(null);
+  const save = useCallback(
+    async (schedules: LightSchedule[]): Promise<boolean> => {
+      setError(null);
+      try {
+        const res = await fetch("/api/lights/schedules", { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ schedules }) });
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (!res.ok) {
+          setError(body?.error ?? "Couldn't save the schedules just now.");
+          return false;
+        }
+      } catch {
+        setError("Couldn't reach Hearth just now.");
+        return false;
+      }
+      await refetch();
+      return true;
+    },
+    [refetch],
+  );
+  return { state, schedules: state.data?.schedules ?? [], save, error };
 }

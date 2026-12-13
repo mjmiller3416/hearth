@@ -22,6 +22,7 @@ function light(device: string, deviceName: string, sku: string, kelvin: [number,
       cap("brightness", RANGE(1, 100)),
       cap("colorRgb", RANGE(0, 16777215)),
       cap("colorTemperatureK", RANGE(kelvin[0], kelvin[1])),
+      cap("lightScene"),
     ],
   };
 }
@@ -39,6 +40,9 @@ const DEVICES: GoveeDevice[] = devicesFrom([
   light("AA:00:00:00:00:00:00:06", "Master Bedroom 2", "H6008", [2000, 9000]),
   light("AA:00:00:00:00:00:00:07", "Master Bedroom 3", "H6008", [2000, 9000]),
   light("AA:00:00:00:00:00:00:08", "Bathroom", "H6008", [2000, 9000]),
+  light("AA:00:00:00:00:00:00:11", "Bathroom Vanity 1", "H6008", [2000, 9000]),
+  light("AA:00:00:00:00:00:00:12", "Bathroom Vanity 2", "H6008", [2000, 9000]),
+  light("AA:00:00:00:00:00:00:13", "Bathroom Vanity 3", "H6008", [2000, 9000]),
   plug("AA:00:00:00:00:00:00:09", "Christmas Lights"),
   plug("AA:00:00:00:00:00:00:10", "Fish Tank"),
 ]);
@@ -65,6 +69,14 @@ function states(): Map<string, GoveeState> {
   return store.__hearthMockLights;
 }
 
+/** Every mock bulb has the scene the dance party uses. */
+export function mockScenes(): { name: string; value: Record<string, unknown> }[] {
+  return [
+    { name: "Party", value: { id: 1, paramId: 1 } },
+    { name: "Dance Party", value: { id: 2, paramId: 2 } },
+  ];
+}
+
 export function mockDevices(): GoveeDevice[] {
   return DEVICES;
 }
@@ -74,9 +86,18 @@ export function mockState(d: GoveeDevice): GoveeState {
 }
 
 /** Apply a change the way Govee does: a color clears the white and the other way round. */
-export function mockControl(d: GoveeDevice, instance: string, value: number): void {
+export function mockControl(d: GoveeDevice, instance: string, value: number | Record<string, unknown>): void {
   const s = { ...(states().get(d.device) ?? {}) };
   if (s.online === false) throw new Error("offline");
+  if (instance === "lightScene") {
+    // A scene shows as on, with no single color or white.
+    s.on = true;
+    delete s.rgb;
+    delete s.kelvin;
+    states().set(d.device, s);
+    return;
+  }
+  if (typeof value !== "number") throw new Error("bad value");
   if (instance === "powerSwitch") s.on = value === 1;
   if (instance === "brightness") s.brightness = value;
   if (instance === "colorRgb") {

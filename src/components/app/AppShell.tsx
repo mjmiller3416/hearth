@@ -22,6 +22,7 @@ import { EmberButton, EmberMount } from "@/components/ember/Ember";
 import { TimerChips, TimersProvider, useTimersRunning } from "@/components/ember/Timers";
 import { MusicChip, MusicProvider, useMusicShowing } from "@/components/music/Music";
 import { HeaderCountdown } from "@/components/layout/HeaderCountdown";
+import { LightsSwitch } from "@/components/lights/LightsSwitch";
 import { Avatar, FamilyAvatar } from "@/components/ui/Avatar";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { Backdrop, useScene } from "./Backdrop";
@@ -33,7 +34,8 @@ import { useHousehold } from "./Household";
 //
 //   wide   the bottom bar holds the people (who's looking), the five
 //          destinations plus Lights as a dock, and any running timer, the countdown,
-//          Ember's microphone and Settings. The dock adds Lights after the five.
+//          Ember's microphone, Settings and, in the corner, the whole house's
+//          lights switch. The dock adds Lights after the five.
 //   phone  a slim top line (date, a running timer, the microphone, who's
 //          looking, Settings), the page scrolling beneath, and the same five
 //          destinations as a floating tab bar.
@@ -269,6 +271,8 @@ function WideBar() {
         >
           <Settings className="size-6" strokeWidth={settings ? 2.4 : 2} aria-hidden />
         </Link>
+        {/* Every light in the house, from any page: the bottom right corner. */}
+        <LightsSwitch />
       </div>
     </footer>
   );

@@ -520,6 +520,20 @@ Run from PowerShell, or from WSL as
   `/api/lights` (GET list, POST one change for `[ids] | "all"`), in
   `UNCOVERED_ROUTES`: the connector gets no house controls. Hook `useLights` in
   `useHub.ts` polls every 30 s only while the page is visible.
+- **Modes, schedules, the corner switch** (family's asks, 2026-12-13). Work
+  (100%, 5000 K), Relax (35%, 2700 K, plugs on) and Dance party (each bulb's
+  own Govee scene "Dance Party", looked up per model with `/device/scenes`)
+  are `runLightAction` in `actions.ts`, behind `POST /api/lights/mode`
+  (`{action, rooms?}`; `toggle` = any on → all off, else all on). Lights last
+  seen offline are skipped. Schedules are `light-schedules.json` in the data
+  dir, run by the server itself (`src/lib/govee/schedules.ts`, started from
+  `src/instrumentation.ts`, checked every 20 s, household time, up to 5 min
+  late, written down before running so a restart doesn't repeat one). The
+  bottom-right switch on every wide page (`LightsSwitch`) reads
+  `GET /api/lights?cached=1`: what Hearth last knew, re-read in the background
+  at most every 10 min, because Govee allows ~10,000 calls a day per account
+  and a full read is one call per light. The page fits every room without
+  scrolling (`columnsFor`; past two rows the cards move colors into a sheet).
 - Key: `GOVEE_API_KEY` on Railway AND `govee_api_key` in the bridge's config,
   the same key. A new key from Govee switches the old one off: update both.
 - **Lights on a plug** (Mitchell 2026-12-13: "Add the Christmas lights in the

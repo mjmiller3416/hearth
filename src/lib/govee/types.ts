@@ -33,6 +33,88 @@ export interface LightsPayload {
   /** False when Hearth has no Govee key: the page says the lights aren't connected. */
   configured: boolean;
   lights: LightView[];
+  /** The mode last set through Hearth (until another change), so the page can show it. */
+  mode?: { mode: LightMode; rooms: string[] | "all" } | null;
+}
+
+// ── Modes ───────────────────────────────────────────────────────────────────
+// One tap for the whole house (or chosen rooms). Asked for by the family on
+// 2026-12-13: work mode, relax mode, dance party, and a schedule for them.
+
+export type LightMode = "work" | "relax" | "party";
+
+/** What a schedule (or the page) can do: a mode, or every light on or off. */
+export type LightAction = LightMode | "on" | "off";
+
+export const MODES: { mode: LightMode; label: string; hint: string }[] = [
+  { mode: "work", label: "Work", hint: "Bright, cool white" },
+  { mode: "relax", label: "Relax", hint: "Dim, warm white" },
+  { mode: "party", label: "Dance party", hint: "Govee's moving colors" },
+];
+
+export const ACTION_LABELS: Record<LightAction, string> = {
+  on: "All on",
+  off: "All off",
+  work: "Work",
+  relax: "Relax",
+  party: "Dance party",
+};
+
+export function isLightAction(v: unknown): v is LightAction {
+  return typeof v === "string" && v in ACTION_LABELS;
+}
+
+/** POST /api/lights/mode: a mode or all on/off, for every room or some; or `toggle` (any on: all off, else all on). */
+export interface LightsModeRequest {
+  action: LightAction | "toggle";
+  /** Room names (LightView.room), or "all". Default "all". */
+  rooms?: string[] | "all";
+}
+
+// ── Schedules ───────────────────────────────────────────────────────────────
+
+/** One scheduled change, run by the server at `at` on `days` in the household's timezone. */
+export interface LightSchedule {
+  id: string;
+  /** "HH:MM", 24-hour, household time. */
+  at: string;
+  /** Days of the week it runs, 0 = Sunday. */
+  days: number[];
+  action: LightAction;
+  rooms: string[] | "all";
+  enabled: boolean;
+}
+
+export interface LightSchedulesPayload {
+  schedules: LightSchedule[];
+}
+
+/** "7:30 AM" from "07:30". */
+export function clockLabel(at: string): string {
+  const [h, m] = at.split(":").map(Number);
+  const hour = h % 12 === 0 ? 12 : h % 12;
+  return `${hour}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
+const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** "Every day", "Weekdays", "Weekends" or "Mon, Wed, Fri". */
+export function daysLabel(days: number[]): string {
+  const set = [...new Set(days)].sort();
+  if (set.length === 7) return "Every day";
+  if (set.join() === "1,2,3,4,5") return "Weekdays";
+  if (set.join() === "0,6") return "Weekends";
+  if (set.length === 0) return "Never";
+  return set.map((d) => DAY_NAMES[d]).join(", ");
+}
+
+/** A light's name inside its room's card: "Master Bedroom 2" → "2", "Living room light" → "Light". */
+export function shortName(light: { name: string; room: string }): string {
+  const name = light.name.trim();
+  if (!name.toLowerCase().startsWith(light.room.toLowerCase())) return name;
+  const rest = name.slice(light.room.length).replace(/^[\s#-]+/, "").trim();
+  if (!rest) return name;
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
 /** POST /api/lights: what to change, on which lights. Exactly one change per request. */
@@ -51,6 +133,8 @@ export interface LightsChange {
 /** The answer to a change: every light as it now is, and the ones Govee refused. */
 export interface LightsChangeResult extends LightsPayload {
   failed: { id: string; name: string; error: string }[];
+  /** What a mode request did (a toggle says which way it went). */
+  done?: LightAction;
 }
 
 /** True when a plug's name says lights are on it ("Christmas Lights", "Desk Lamp"). */

@@ -115,6 +115,9 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "GET /api/music/token": "A screen that plays music itself asks for a short-lived Spotify token: plumbing, not an action.",
   "GET /api/lights": "The Govee lights page on the wall. ChatGPT has no house controls; Ember has the lights through its own bridge tools.",
   "POST /api/lights": "Switching the Govee lights from the wall. ChatGPT has no house controls; Ember has the lights through its own bridge tools.",
+  "POST /api/lights/mode": "The lights' modes and the bar's whole-house switch. ChatGPT has no house controls.",
+  "GET /api/lights/schedules": "The lights' schedules, on the Lights page. ChatGPT has no house controls.",
+  "PUT /api/lights/schedules": "Saving the lights' schedules from the Lights page. ChatGPT has no house controls.",
   "POST /api/allowance/pin":
     "The parent PIN guards the wall's screens; the connector is already limited to a parent by its connect password.",
 };

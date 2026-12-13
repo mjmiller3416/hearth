@@ -1,8 +1,27 @@
 import { fail, ok, type ActionResult } from "@/lib/action";
-import { CAP, control, GoveeError, listDevices, rangeOf, readState, type GoveeDevice, type GoveeState } from "./client";
+import {
+  CAP,
+  control,
+  GoveeError,
+  listDevices,
+  listScenes,
+  rangeOf,
+  readState,
+  type GoveeDevice,
+  type GoveeScene,
+  type GoveeState,
+} from "./client";
 import { goveeKey, lightsMockOn } from "./config";
-import { mockControl, mockDevices, mockState } from "./mock";
-import { roomOf, type LightsChangeResult, type LightsPayload, type LightView } from "./types";
+import { mockControl, mockDevices, mockScenes, mockState } from "./mock";
+import {
+  isLightAction,
+  roomOf,
+  type LightAction,
+  type LightMode,
+  type LightsChangeResult,
+  type LightsPayload,
+  type LightView,
+} from "./types";
 
 // The Lights page: list the household's Govee lights and change them.
 // SERVER-ONLY. Only the wall's routes run these; the ChatGPT connector has no
@@ -16,11 +35,24 @@ import { roomOf, type LightsChangeResult, type LightsPayload, type LightView } f
 
 const DEVICES_TTL_MS = 10 * 60_000;
 const STATE_TTL_MS = 20_000;
+/**
+ * The bar's whole-house switch is on every page of every screen, so its reads
+ * (`cached`) answer from what Hearth last knew and never wait on Govee. What it
+ * knows is read again in the background once it is this old: Govee allows an
+ * account about 10,000 calls a day, and a read is one call per light.
+ */
+const KNOWN_TTL_MS = 10 * 60_000;
 const PARALLEL = 4;
 
 interface Cache {
   devices: { at: number; list: GoveeDevice[] } | null;
   states: Map<string, { at: number; state: GoveeState }>;
+  /** Each model's own scenes (Govee's list is per model). */
+  scenes?: Map<string, GoveeScene[]>;
+  /** The mode last set through Hearth, until another change. In memory only. */
+  mode?: { mode: LightMode; rooms: string[] | "all" } | null;
+  /** A background re-read of every light is running. */
+  refreshing?: boolean;
 }
 const g = globalThis as unknown as { __hearthLights?: Cache };
 function cache(): Cache {
@@ -105,11 +137,37 @@ function goveeFail(e: unknown, what: string): ActionResult {
   return fail("Couldn't reach Govee just now.", 502);
 }
 
-/** GET /api/lights : every light with what it is doing now. */
-export async function getLights(): Promise<ActionResult> {
+/**
+ * Every light as Hearth last knew it, without asking Govee unless a light has
+ * never been read. Knowledge older than KNOWN_TTL_MS is refreshed in the
+ * background for the next caller.
+ */
+async function knownSnapshot(): Promise<LightView[]> {
+  const list = await devices();
+  if (lightsMockOn()) return snapshot();
+  const c = cache();
+  if (list.some((d) => !c.states.has(d.device))) return snapshot();
+  const oldest = Math.min(...list.map((d) => c.states.get(d.device)?.at ?? 0));
+  if (Date.now() - oldest > KNOWN_TTL_MS && !c.refreshing) {
+    c.refreshing = true;
+    void snapshot()
+      .catch((e) => console.error("[lights] background read failed:", e instanceof Error ? e.message : e))
+      .finally(() => {
+        c.refreshing = false;
+      });
+  }
+  return list.map((d) => view(d, c.states.get(d.device)?.state ?? { online: false }));
+}
+
+/**
+ * GET /api/lights : every light with what it is doing now. `cached` (the bar's
+ * whole-house switch) answers from what Hearth last knew; see knownSnapshot.
+ */
+export async function getLights(opts: { cached?: boolean } = {}): Promise<ActionResult> {
   if (!configured()) return ok(NOT_SET);
   try {
-    return ok({ configured: true, lights: await snapshot() } satisfies LightsPayload);
+    const lights = opts.cached ? await knownSnapshot() : await snapshot();
+    return ok({ configured: true, lights, mode: cache().mode ?? null } satisfies LightsPayload);
   } catch (e) {
     return goveeFail(e, "list");
   }
@@ -217,6 +275,7 @@ export async function changeLights(body: unknown): Promise<ActionResult> {
   const able = targets.filter((d) => change.instance in d.capabilities);
 
   const c = cache();
+  c.mode = null;
   const failed: LightsChangeResult["failed"] = missing.map((d) => ({ id: d.device, name: d.name, error: "It can't do that." }));
   await each(able, async (d) => {
     const value = change.value(d);
@@ -246,8 +305,182 @@ export async function changeLights(body: unknown): Promise<ActionResult> {
   }
   try {
     const lights = await snapshot();
-    return ok({ configured: true, lights, failed } satisfies LightsChangeResult);
+    return ok({ configured: true, lights, failed, mode: null } satisfies LightsChangeResult);
   } catch (e) {
     return goveeFail(e, "list");
   }
+}
+
+// ── Modes, all on/off and the whole-house switch ────────────────────────────
+
+/** The levels each mode sets. Whites are clamped to each light's own range. */
+const WORK = { brightness: 100, kelvin: 5000 };
+const RELAX = { brightness: 35, kelvin: 2700 };
+/** The scene the dance party asks each light for, best first. */
+const PARTY_SCENES = ["dance party", "party", "disco"];
+/** Bright colors for a light that has colors but no party scene. */
+const PARTY_COLORS: [number, number, number][] = [
+  [255, 0, 140],
+  [140, 0, 255],
+  [0, 200, 255],
+  [255, 140, 0],
+];
+
+/** One call to Govee for one light, and what Hearth then believes about it. */
+interface Step {
+  capability: string;
+  instance: string;
+  value: number | Record<string, unknown>;
+  apply: (s: GoveeState) => GoveeState;
+}
+
+const power = (on: boolean): Step => ({
+  capability: CAP.onOff,
+  instance: "powerSwitch",
+  value: on ? 1 : 0,
+  apply: (s) => ({ ...s, on }),
+});
+const level = (v: number): Step => ({
+  capability: CAP.range,
+  instance: "brightness",
+  value: v,
+  apply: (s) => ({ ...s, brightness: v, on: true }),
+});
+const white = (d: GoveeDevice, kelvin: number): Step => {
+  const [lo, hi] = rangeOf(d, "colorTemperatureK") ?? [2000, 9000];
+  const v = Math.round(Math.min(Math.max(kelvin, lo), hi));
+  return { capability: CAP.color, instance: "colorTemperatureK", value: v, apply: (s) => ({ ...s, kelvin: v, rgb: undefined, on: true }) };
+};
+const color = ([r, gr, b]: [number, number, number]): Step => ({
+  capability: CAP.color,
+  instance: "colorRgb",
+  value: (r << 16) | (gr << 8) | b,
+  apply: (s) => ({ ...s, rgb: [r, gr, b], kelvin: undefined, on: true }),
+});
+
+/** The model's scene for the dance party, looked up once per model. */
+async function partyScene(d: GoveeDevice): Promise<GoveeScene | null> {
+  if (!("lightScene" in d.capabilities)) return null;
+  const c = cache();
+  if (!c.scenes) c.scenes = new Map();
+  let scenes = c.scenes.get(d.sku);
+  if (!scenes) {
+    scenes = lightsMockOn() ? mockScenes() : await listScenes(d);
+    c.scenes.set(d.sku, scenes);
+  }
+  for (const want of PARTY_SCENES) {
+    const hit = scenes.find((sc) => sc.name.trim().toLowerCase() === want);
+    if (hit) return hit;
+  }
+  return scenes.find((sc) => sc.name.toLowerCase().includes("party")) ?? null;
+}
+
+/** The calls that put one light into `action`. Empty: leave it as it is. */
+async function stepsFor(d: GoveeDevice, action: LightAction, index: number): Promise<Step[]> {
+  const caps = d.capabilities;
+  const plug = !("brightness" in caps) && !("colorRgb" in caps) && !("colorTemperatureK" in caps);
+  if (action === "on" || action === "off") return [power(action === "on")];
+  if (plug) return action === "work" ? [] : [power(true)];
+  const steps: Step[] = [power(true)];
+  if (action === "work" || action === "relax") {
+    const want = action === "work" ? WORK : RELAX;
+    if ("brightness" in caps) steps.push(level(want.brightness));
+    if ("colorTemperatureK" in caps) steps.push(white(d, want.kelvin));
+    return steps;
+  }
+  const scene = await partyScene(d).catch(() => null);
+  if (scene) {
+    steps.push({
+      capability: CAP.scene,
+      instance: "lightScene",
+      value: scene.value,
+      apply: (s) => ({ ...s, on: true, rgb: undefined, kelvin: undefined }),
+    });
+  } else if ("colorRgb" in caps) {
+    if ("brightness" in caps) steps.push(level(100));
+    steps.push(color(PARTY_COLORS[index % PARTY_COLORS.length]));
+  }
+  return steps;
+}
+
+/**
+ * Put the lights of `rooms` (every light for "all") into `action`, or with
+ * "toggle" switch them all off when any is on and all on when none is.
+ * Shared by POST /api/lights/mode and the schedules.
+ */
+export async function runLightAction(action: LightAction | "toggle", rooms: string[] | "all" = "all"): Promise<ActionResult> {
+  if (!configured()) return fail("The lights aren't set up.", 503);
+  let list: GoveeDevice[];
+  try {
+    list = await devices();
+  } catch (e) {
+    return goveeFail(e, "list");
+  }
+  const wanted = rooms === "all" ? null : new Set(rooms.map((r) => r.trim().toLowerCase()));
+  const inRooms = wanted ? list.filter((d) => wanted.has(roomOf(d.name).toLowerCase())) : list;
+  if (inRooms.length === 0) return fail("There are no lights in those rooms.", 404);
+  // A light last seen offline (switched off at the wall) is left out rather than reported as a failure.
+  const c0 = cache();
+  const known = (d: GoveeDevice) => (lightsMockOn() ? mockState(d) : c0.states.get(d.device)?.state);
+  const targets = inRooms.filter((d) => known(d)?.online !== false);
+  if (targets.length === 0) return fail("Those lights are offline.", 409);
+
+  let chosen: LightAction;
+  if (action === "toggle") {
+    const states = await each(targets, stateOf);
+    chosen = states.some((s) => s.online !== false && s.on === true) ? "off" : "on";
+  } else {
+    chosen = action;
+  }
+
+  const c = cache();
+  const failed: LightsChangeResult["failed"] = [];
+  await each(
+    targets.map((d, i) => [d, i] as const),
+    async ([d, i]) => {
+      try {
+        for (const step of await stepsFor(d, chosen, i)) {
+          if (lightsMockOn()) {
+            try {
+              mockControl(d, step.instance, step.value);
+            } catch {
+              throw new GoveeError("That light is offline.");
+            }
+          } else {
+            await control(d, step.capability, step.instance, step.value);
+            const before = c.states.get(d.device)?.state ?? {};
+            c.states.set(d.device, { at: Date.now(), state: step.apply(before) });
+          }
+        }
+      } catch (e) {
+        failed.push({ id: d.device, name: d.name, error: e instanceof GoveeError ? e.message : "Govee didn't answer." });
+      }
+    },
+  );
+  c.mode = chosen === "on" || chosen === "off" ? null : { mode: chosen, rooms };
+  console.log(`[lights] ${action === "toggle" ? `toggle → ${chosen}` : chosen} for ${rooms === "all" ? "every room" : rooms.join(", ")}${failed.length ? ` (${failed.length} failed)` : ""}`);
+  if (failed.length === targets.length && failed.every((f) => f.error.startsWith("Govee says the lights were changed too often"))) {
+    return fail(failed[0].error, 429);
+  }
+  try {
+    const lights = await knownSnapshot();
+    return ok({ configured: true, lights, failed, mode: c.mode, done: chosen } satisfies LightsChangeResult);
+  } catch (e) {
+    return goveeFail(e, "list");
+  }
+}
+
+/** POST /api/lights/mode : `{action, rooms?}` (see LightsModeRequest). */
+export async function setLightsMode(body: unknown): Promise<ActionResult> {
+  if (typeof body !== "object" || body === null) return fail("Send the action as JSON.");
+  const { action, rooms } = body as Record<string, unknown>;
+  if (action !== "toggle" && !isLightAction(action)) return fail("action is one of on, off, work, relax, party or toggle.");
+  let where: string[] | "all" = "all";
+  if (rooms !== undefined && rooms !== "all") {
+    if (!Array.isArray(rooms) || rooms.length === 0 || rooms.length > 30 || !rooms.every((r) => typeof r === "string" && r.length <= 80)) {
+      return fail('rooms is "all" or a list of room names.');
+    }
+    where = rooms as string[];
+  }
+  return runLightAction(action, where);
 }
