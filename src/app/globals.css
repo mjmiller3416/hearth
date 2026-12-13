@@ -581,6 +581,98 @@
     opacity: 0;
   }
 }
+/* Chores, "vibrant and fun" (2026-12-13): bits flying out of a fresh check
+   (`Burst` in tasks/fun.tsx sets --bx/--by per bit), a cheer floating up,
+   bubbles drifting behind a card, a picture that wiggles, a chore tile that
+   presses down like a candy button. */
+.burst-bit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0;
+  animation: hearth-burst 700ms cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+@keyframes hearth-burst {
+  0% {
+    transform: translate(-50%, -50%) scale(0.4);
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(calc(var(--bx) - 50%), calc(var(--by) - 50%)) scale(1) rotate(200deg);
+    opacity: 0;
+  }
+}
+.cheer-pop {
+  bottom: 100%;
+  opacity: 0;
+  animation: hearth-cheer 1.8s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+@keyframes hearth-cheer {
+  0% {
+    transform: translate(-50%, 0.6rem) scale(0.6);
+    opacity: 0;
+  }
+  15% {
+    transform: translate(-50%, -0.2rem) scale(1.08);
+    opacity: 1;
+  }
+  75% {
+    transform: translate(-50%, -0.6rem) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -1.4rem) scale(1);
+    opacity: 0;
+  }
+}
+.fun-bubble {
+  animation: hearth-bob 9s ease-in-out infinite alternate;
+}
+@keyframes hearth-bob {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(0.8rem, -1.2rem, 0) scale(1.06);
+  }
+}
+.fun-wiggle {
+  animation: hearth-wiggle 2.6s ease-in-out infinite;
+  transform-origin: 50% 60%;
+}
+@keyframes hearth-wiggle {
+  0%,
+  70%,
+  100% {
+    transform: rotate(0deg);
+  }
+  76% {
+    transform: rotate(-12deg);
+  }
+  84% {
+    transform: rotate(10deg);
+  }
+  92% {
+    transform: rotate(-5deg);
+  }
+}
+.candy-press {
+  box-shadow:
+    0 0.32rem 0 var(--candy-edge),
+    0 0.9rem 1.4rem -0.9rem rgba(6, 10, 40, 0.6);
+  transition:
+    transform 90ms ease-out,
+    box-shadow 90ms ease-out;
+}
+.candy-press:active {
+  transform: translateY(0.28rem);
+  box-shadow:
+    0 0.04rem 0 var(--candy-edge),
+    0 0.3rem 0.6rem -0.4rem rgba(6, 10, 40, 0.5);
+}
 @keyframes hearth-shimmer {
   0%,
   100% {

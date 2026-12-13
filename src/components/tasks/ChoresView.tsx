@@ -9,6 +9,7 @@ import { Segmented } from "@/components/ui/Button";
 import { AsOf, EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
 import { KidChoreBoard } from "./KidChoreBoard";
+import { FunBubbles } from "./fun";
 import { CleanTask, DoneToday, RoomPicker } from "./CleanSession";
 
 // Chores: everything Tada! runs, in one place. Two modes, because the two
@@ -107,6 +108,7 @@ export function ChoresView({ initialMode }: { initialMode: Mode | null }) {
         >
           <div className="flex flex-col gap-4 wide:h-full wide:flex-row wide:gap-5">
             <Tile tone="ocean" watermark={Sparkles} className="min-h-[24rem] wide:min-h-0 wide:flex-[5]" bodyClassName="flex flex-col pt-5">
+              <FunBubbles />
               {clean.rooms.length > 0 && (
                 <RoomPicker
                   rooms={clean.rooms}
@@ -126,7 +128,7 @@ export function ChoresView({ initialMode }: { initialMode: Mode | null }) {
               bodyClassName="flex flex-col"
               stamp={<AsOf isStale={clean.state.isStale} lastUpdated={clean.state.lastUpdated} />}
             >
-              <DoneToday completions={clean.completions} color={clean.adult?.color ?? null} />
+              <DoneToday completions={clean.completions} rooms={clean.rooms} />
             </Tile>
           </div>
         </SourceGate>

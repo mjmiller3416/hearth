@@ -3,6 +3,7 @@
 import { ON_LIGHT } from "@/components/ui/Avatar";
 import { Check, Home, RotateCcw, Sparkles } from "lucide-react";
 import { NameIcon } from "./choreIcons";
+import { Burst, cheerFor, toneMap } from "./fun";
 import type { Completion, Room } from "@/lib/tada/types";
 import type { CleanSession } from "@/hooks/useHub";
 import { colorVar } from "@/lib/calendar/palette";
@@ -18,7 +19,8 @@ import { Button } from "@/components/ui/Button";
 // queue, no count, no "up next", no progress. If a change to these components
 // makes the amount of undone work visible, that change is wrong.
 
-/** "Whole house" or one room. Rooms are places, so the pills stay neutral. On a
+/** "Whole house" or one room. Each room's picture sits on its own candy color
+ * (`toneMap`, decoration only: it says nothing about what's left). On a
  * wide screen they wrap (the family has nine rooms; a strip that scrolls
  * sideways hides most of them on the wall). */
 export function RoomPicker({
@@ -34,8 +36,9 @@ export function RoomPicker({
     `flex min-h-11 shrink-0 items-center gap-2 rounded-full pl-1.5 pr-4 text-small font-semibold leading-none transition-[background-color,transform] active:scale-95 ${
       active ? "bg-accent text-on-accent shadow-[0_0.5rem_1.2rem_-0.6rem_rgba(6,10,40,0.6)]" : "bg-fill text-fg"
     }`;
+  const toneOf = toneMap(rooms.map((r) => r.name));
   const bubble = (active: boolean) =>
-    `flex size-8 items-center justify-center rounded-full ${active ? "bg-[rgba(20,26,51,0.08)]" : "bg-fill-2"}`;
+    `flex size-8 items-center justify-center rounded-full transition-transform ${active ? "scale-110" : ""}`;
   return (
     <div className="scroll-strip -mx-4 flex items-center gap-2 px-4 wide:mx-0 wide:flex-wrap wide:px-0" role="group" aria-label="Room">
       <button
@@ -44,7 +47,7 @@ export function RoomPicker({
         onClick={() => onSelect(null)}
         className={pill(activeRoomId === null)}
       >
-        <span className={bubble(activeRoomId === null)}>
+        <span className={bubble(activeRoomId === null)} style={{ backgroundColor: "#ffc531", color: "#3a2600" }}>
           <Home className="size-[1.1rem]" strokeWidth={2.25} aria-hidden />
         </span>
         Whole house
@@ -59,7 +62,10 @@ export function RoomPicker({
             onClick={() => onSelect(room.id)}
             className={pill(active)}
           >
-            <span className={bubble(active)}>
+            <span
+              className={bubble(active)}
+              style={{ backgroundColor: toneOf(room.name).bg, color: toneOf(room.name).ink }}
+            >
               <NameIcon name={room.name} kind="room" className="size-[1.1rem]" strokeWidth={2.25} />
             </span>
             {room.name}
@@ -72,7 +78,7 @@ export function RoomPicker({
 
 /**
  * The session itself: the one task, large and alone, with a single Done
- * target; then a brief "Nice." with Undo; or a calm rest state. `compact` is the
+ * target; then a brief cheer ("Sparkling!") with a burst and Undo; or a calm rest state. `compact` is the
  * Today card (the task on the left, Done on the right); the Chores page gives
  * it the room it deserves.
  */
@@ -153,14 +159,19 @@ export function CleanTask({
     >
       {justDone ? (
         <>
-          <span
-            className="flex size-24 animate-pop items-center justify-center rounded-full shadow-[0_0_0_4px_rgba(255,255,255,0.8)] wide:size-32"
-            style={{ backgroundColor: fill, color: onFill }}
-          >
-            <Check className="size-12 wide:size-16" strokeWidth={2.75} aria-hidden />
+          <span className="relative">
+            <span
+              className="flex size-24 animate-pop items-center justify-center rounded-full shadow-[0_0_0_4px_rgba(255,255,255,0.8)] wide:size-32"
+              style={{ backgroundColor: fill, color: onFill }}
+            >
+              <Check className="size-12 wide:size-16" strokeWidth={2.75} aria-hidden />
+            </span>
+            <Burst scale={2.6} />
           </span>
           <div>
-            <p className="font-display text-big font-medium text-fg">Nice.</p>
+            <p className="animate-pop font-display text-huge font-medium text-fg">
+              {cheerFor(justDone.task.id, "clean")}
+            </p>
             <p className="mt-1 text-balance text-body text-fg-soft">{justDone.task.name}</p>
           </div>
           <Button onClick={session.undo} disabled={!justDone.canUndo}>
@@ -171,7 +182,7 @@ export function CleanTask({
       ) : task ? (
         <>
           <div className="flex flex-col items-center">
-            {task.room && <RoomBadge room={task.room} />}
+            {task.room && <RoomBadge room={task.room} rooms={session.rooms} />}
             <h3 className="text-balance font-display text-huge font-medium leading-tight text-fg wide:text-giant">
               {task.name}
             </h3>
@@ -204,7 +215,7 @@ export function CleanTask({
       ) : (
         <>
           <span className="flex size-28 animate-pop items-center justify-center rounded-full bg-fill-2 wide:size-32">
-            <Sparkles className="size-16 text-spark" strokeWidth={1.5} aria-hidden />
+            <Sparkles className="fun-wiggle size-16 text-spark" strokeWidth={1.5} aria-hidden />
           </span>
           <p className="text-balance font-display text-huge leading-tight text-fg">
             {roomName ? `All caught up in the ${roomName}.` : "All caught up."}
@@ -221,10 +232,14 @@ export function CleanTask({
 }
 
 /** The room a task is in, as a pill with its picture (the full session only). */
-function RoomBadge({ room }: { room: string }) {
+function RoomBadge({ room, rooms }: { room: string; rooms: Room[] }) {
+  const tone = toneMap(rooms.map((r) => r.name))(room);
   return (
     <span className="mb-4 inline-flex items-center gap-2 rounded-full bg-fill py-1.5 pl-1.5 pr-4 text-small font-bold uppercase tracking-[0.14em] text-fg">
-      <span className="flex size-8 items-center justify-center rounded-full bg-fill-2">
+      <span
+        className="flex size-8 items-center justify-center rounded-full"
+        style={{ backgroundColor: tone.bg, color: tone.ink }}
+      >
         <NameIcon name={room} kind="room" className="size-[1.1rem]" strokeWidth={2.25} />
       </span>
       {room}
@@ -236,15 +251,10 @@ function RoomBadge({ room }: { room: string }) {
  * What's been finished today, newest first. A celebration, never a tally: no
  * total, no denominator, no progress bar (D4).
  */
-export function DoneToday({
-  completions,
-  color,
-}: {
-  completions: Completion[];
-  color: string | null;
-}) {
+export function DoneToday({ completions, rooms }: { completions: Completion[]; rooms: Room[] }) {
   const timeZone = useTimeZone();
-  const textOn = useTextOn();
+  // The same colors the room pills use; a task with no room gets one from its name.
+  const toneOf = toneMap(rooms.map((r) => r.name));
   if (completions.length === 0) {
     return <p className="text-body text-fg-soft">Nothing yet today. The first one lands here.</p>;
   }
@@ -255,11 +265,8 @@ export function DoneToday({
           <li key={c.completionId} className="flex animate-rise items-center gap-3 rounded-2xl bg-fill py-2.5 pl-2.5 pr-3.5">
             <span className="relative shrink-0">
               <span
-                className="flex size-11 items-center justify-center rounded-xl"
-                style={{
-                  backgroundColor: color ? `var(${colorVar(color)})` : "var(--color-fill-2)",
-                  color: color && textOn(color) === "dark" ? ON_LIGHT : "#ffffff",
-                }}
+                className="flex size-11 -rotate-6 items-center justify-center rounded-xl shadow-[inset_0_-0.2rem_0_rgba(0,0,0,0.16)]"
+                style={{ backgroundColor: toneOf(c.room ?? c.taskName).bg, color: toneOf(c.room ?? c.taskName).ink }}
                 aria-hidden
               >
                 {c.room ? (

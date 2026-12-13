@@ -8,6 +8,8 @@ import { colorVar } from "@/lib/calendar/palette";
 import { useTextOn } from "@/components/common/ColorProvider";
 import { ON_LIGHT } from "@/components/ui/Avatar";
 import { NameIcon } from "./choreIcons";
+import type { FunTone } from "./fun";
+import { Burst, CheerPop, FunBubbles, cheerFor, toneMap } from "./fun";
 
 // One kid's chores for today on the Chores page (spec §4.3, D5): a card in the
 // kid's own color, what's left as big picture tiles to tap, and what's done
@@ -17,6 +19,11 @@ import { NameIcon } from "./choreIcons";
 // The ring around the initial is today's list filling up and nothing more: no
 // streaks, stars, badges or scores. Tada! owns reward state (spec §4.3) and
 // this screen neither shows nor sums it.
+//
+// Vibrant and fun (Mitchell via Penelope, 2026-12-13): each chore's picture
+// sits on its own candy color (`toneMap`: an even rainbow per list), the
+// tiles press down like buttons, a tapped chore bursts and gets a cheer, and
+// bubbles drift behind the card. Decoration only (`fun.tsx`).
 //
 // Colors: the card is the member color as a solid fill with a literal white /
 // black sheen over it (the wall's WebView once dropped gradients built from
@@ -28,15 +35,6 @@ import { NameIcon } from "./choreIcons";
 function useInk(color: string): string {
   const textOn = useTextOn();
   return textOn(color) === "dark" ? ON_LIGHT : "#ffffff";
-}
-
-/**
- * The member color pulled toward the paper's own text color: darker on a white
- * sheet, lighter on the evening's slate one, so the check's outline reads on
- * both (`--color-fg` is redefined inside `.paper`).
- */
-function deep(color: string): string {
-  return `color-mix(in srgb, var(${colorVar(color)}) 70%, var(--color-fg))`;
 }
 
 /** The initial inside a ring that fills as today's chores get done. */
@@ -74,8 +72,10 @@ function ProgressBadge({
           className="transition-[stroke-dashoffset] duration-700 ease-out"
         />
       </svg>
+      {/* Keyed on the count, so the initial gives a little bounce at each check. */}
       <span
-        className="flex size-[74%] items-center justify-center rounded-full font-display text-big font-semibold leading-none"
+        key={done}
+        className="flex size-[74%] animate-pop items-center justify-center rounded-full font-display text-big font-semibold leading-none"
         style={{ backgroundColor: ink, color: `var(${colorVar(color)})` }}
       >
         {name.slice(0, 1).toUpperCase()}
@@ -84,41 +84,42 @@ function ProgressBadge({
   );
 }
 
-/** A chore still to do: a big paper tile with its picture and a round check. */
+/** A chore still to do: a candy button with its picture on its own color and a round check. */
 function TodoTile({
   row,
-  color,
-  ink,
+  tone,
+  index,
   dense,
   onComplete,
 }: {
   row: ChoreRowState;
-  color: string;
-  /** The text color on the member color (for the picture on its colored square). */
-  ink: string;
+  tone: FunTone;
+  /** Its place in the list: the tiles pop in one after another. */
+  index: number;
   /** A long list: smaller tiles so a day's worth fits the wall without scrolling. */
   dense: boolean;
   onComplete: () => void;
 }) {
   const { chore, error } = row;
   return (
-    <li className="min-w-0">
+    <li className="min-w-0 animate-pop" style={{ animationDelay: `${Math.min(index, 12) * 45}ms`, animationFillMode: "both" }}>
       <button
         type="button"
         onClick={onComplete}
         aria-label={`Complete: ${chore.name}`}
-        className={`paper group flex w-full animate-rise items-center gap-3.5 rounded-[1.4rem] px-3.5 text-left shadow-[0_0.6rem_1.4rem_-0.9rem_rgba(6,10,40,0.55)] transition-transform active:scale-[0.97] wide:gap-3.5 wide:px-3.5 ${
+        className={`paper candy-press group flex w-full items-center gap-3.5 rounded-[1.4rem] px-3.5 text-left wide:gap-3.5 wide:px-3.5 ${
           dense ? "min-h-[4rem] py-2 wide:min-h-[4.25rem]" : "min-h-[4.75rem] py-3 wide:min-h-[6rem] wide:gap-4 wide:px-4"
         }`}
+        style={{ "--candy-edge": tone.edge } as CSSProperties}
       >
         <span
-          className={`flex shrink-0 items-center justify-center rounded-2xl shadow-[inset_0_-0.2rem_0_rgba(0,0,0,0.12)] ${
+          className={`flex shrink-0 -rotate-6 items-center justify-center rounded-2xl shadow-[inset_0_-0.22rem_0_rgba(0,0,0,0.16)] transition-transform group-active:rotate-0 group-active:scale-110 ${
             dense ? "size-11" : "size-12 wide:size-14"
           }`}
-          style={{ backgroundColor: `var(${colorVar(color)})`, color: ink }}
+          style={{ backgroundColor: tone.bg, color: tone.ink }}
           aria-hidden
         >
-          <NameIcon name={chore.name} kind="chore" className={dense ? "size-6" : "size-7 wide:size-8"} />
+          <NameIcon name={chore.name} kind="chore" className={dense ? "size-6" : "size-7 wide:size-8"} strokeWidth={2.25} />
         </span>
         <span
           className={`min-w-0 flex-1 text-balance font-display font-medium leading-snug text-fg ${dense ? "text-body" : "text-lead"}`}
@@ -129,13 +130,13 @@ function TodoTile({
           className={`flex shrink-0 items-center justify-center rounded-full transition-[transform,background-color] group-active:scale-90 ${
             dense ? "size-10" : "size-11 wide:size-12"
           }`}
-          style={{ boxShadow: `inset 0 0 0 3px ${deep(color)}` }}
+          style={{ boxShadow: `inset 0 0 0 3px ${tone.edge}`, backgroundColor: `${tone.bg}26` }}
           aria-hidden
         >
           <Check
-            className="size-6 opacity-0 transition-opacity group-hover:opacity-35 group-active:opacity-60"
+            className="size-6 opacity-0 transition-opacity group-hover:opacity-40 group-active:opacity-80"
             strokeWidth={3}
-            style={{ color: deep(color) }}
+            style={{ color: tone.edge }}
           />
         </span>
       </button>
@@ -148,13 +149,19 @@ function TodoTile({
   );
 }
 
-/** A finished chore: a slim translucent pill, its check filled, with Undo for a moment. */
+/**
+ * A finished chore: a slim translucent pill, its check filled in the chore's
+ * own color. Just done here (Undo showing): the check bursts and a cheer
+ * floats up.
+ */
 function DoneChip({
   row,
+  tone,
   ink,
   onUndo,
 }: {
   row: ChoreRowState;
+  tone: FunTone;
   ink: string;
   onUndo: () => void;
 }) {
@@ -164,12 +171,20 @@ function DoneChip({
       className="flex min-h-12 min-w-0 items-center gap-2.5 rounded-full py-1.5 pl-1.5 pr-2"
       style={{ backgroundColor: ink === "#ffffff" ? "rgba(255,255,255,0.18)" : "rgba(20,26,51,0.12)" }}
     >
-      <span
-        className="flex size-9 shrink-0 animate-pop items-center justify-center rounded-full"
-        style={{ backgroundColor: ink }}
-        aria-hidden
-      >
-        <Check className="size-5" strokeWidth={3.25} style={{ color: ink === "#ffffff" ? ON_LIGHT : "#ffffff" }} />
+      <span className="relative shrink-0">
+        <span
+          className="flex size-9 animate-pop items-center justify-center rounded-full shadow-[0_0_0_2px_rgba(255,255,255,0.7)]"
+          style={{ backgroundColor: tone.bg }}
+          aria-hidden
+        >
+          <Check className="size-5" strokeWidth={3.25} style={{ color: tone.ink }} />
+        </span>
+        {showUndo && (
+          <>
+            <Burst />
+            <CheerPop text={cheerFor(chore.id)} />
+          </>
+        )}
       </span>
       <NameIcon name={chore.name} kind="chore" className="size-5 shrink-0 opacity-70" />
       <span className="min-w-0 flex-1 truncate text-body font-medium line-through decoration-2 opacity-80">
@@ -194,16 +209,17 @@ function DoneChip({
 
 // Confetti for the all-done card: a few fixed pieces, so it is the same on every
 // render and costs nothing while the screen is off (data-screen pauses it).
-const CONFETTI: Array<{ left: string; delay: string; size: string; tone: string; round?: boolean }> = [
-  { left: "8%", delay: "0s", size: "0.7rem", tone: "#ffd54a" },
-  { left: "19%", delay: "1.1s", size: "0.55rem", tone: "#ffffff", round: true },
-  { left: "31%", delay: "0.4s", size: "0.8rem", tone: "#ff7aa8" },
-  { left: "44%", delay: "1.7s", size: "0.6rem", tone: "#7fe3ff", round: true },
-  { left: "57%", delay: "0.8s", size: "0.75rem", tone: "#ffffff" },
-  { left: "68%", delay: "2.2s", size: "0.6rem", tone: "#ffd54a", round: true },
-  { left: "79%", delay: "0.2s", size: "0.8rem", tone: "#9dffb0" },
-  { left: "90%", delay: "1.4s", size: "0.55rem", tone: "#ff7aa8", round: true },
-];
+const CONFETTI_TONES = ["#ffc531", "#ffffff", "#ff5d8f", "#2fb5ff", "#8fd43f", "#ff8a1f", "#8b5cf6", "#22c993"];
+const CONFETTI: Array<{ left: string; delay: string; size: string; tone: string; round?: boolean }> = Array.from(
+  { length: 18 },
+  (_, i) => ({
+    left: `${4 + ((i * 37) % 92)}%`,
+    delay: `${((i * 0.53) % 3.2).toFixed(2)}s`,
+    size: `${0.55 + ((i * 7) % 4) * 0.12}rem`,
+    tone: CONFETTI_TONES[i % CONFETTI_TONES.length],
+    round: i % 2 === 1,
+  }),
+);
 
 /** Everything done: a cheer in place of the tiles. */
 function AllDone({ name, color, ink }: { name: string; color: string; ink: string }) {
@@ -218,14 +234,15 @@ function AllDone({ name, color, ink }: { name: string; color: string; ink: strin
         />
       ))}
       <span
-        className="flex size-24 animate-pop items-center justify-center rounded-full shadow-[0_1rem_2rem_-1rem_rgba(6,10,40,0.6)] wide:size-28"
+        className="relative flex size-24 animate-pop items-center justify-center rounded-full shadow-[0_1rem_2rem_-1rem_rgba(6,10,40,0.6)] wide:size-28"
         style={{ backgroundColor: ink, color: `var(${colorVar(color)})` }}
         aria-hidden
       >
-        <PartyPopper className="size-12 wide:size-14" strokeWidth={1.75} />
+        <PartyPopper className="fun-wiggle size-12 wide:size-14" strokeWidth={1.75} />
+        <Burst scale={2.2} />
       </span>
       <p className="font-display text-huge font-medium leading-tight">All done, {name}!</p>
-      <p className="text-lead opacity-85">Every chore is checked off for today.</p>
+      <p className="text-lead opacity-85">Every chore is checked off. Time to play!</p>
     </div>
   );
 }
@@ -249,18 +266,28 @@ export function KidChoreBoard({
   const todo = chores.filter((c) => !c.done);
   const done = chores.filter((c) => c.done);
   const allDone = chores.length > 0 && todo.length === 0;
+  // Each kid's list gets an even rainbow, starting at a different color.
+  const toneOf = toneMap(
+    chores.map((c) => c.chore.name),
+    kid.name.charCodeAt(0) || 0,
+  );
   // Real lists run to ten or more chores a kid (2026-12-13): past six, tiles
   // shrink so two kids' days fit the wall side by side.
   const dense = todo.length > (roomy ? 12 : 6);
 
+  // Cheering along, never scoring: what's left, said brightly.
   const status =
     chores.length === 0
-      ? "A free day"
+      ? "A free day!"
       : allDone
         ? "All done!"
         : todo.length === 1
-          ? "One more to go"
-          : `${todo.length} to go`;
+          ? "Last one! You've got this."
+          : done.length === 0
+            ? `${todo.length} to go. Let's do this!`
+            : done.length * 2 >= chores.length
+              ? `Over halfway! ${todo.length} to go.`
+              : `${todo.length} to go. Keep it up!`;
 
   const card: CSSProperties = {
     backgroundColor: `var(${colorVar(kid.color)})`,
@@ -275,6 +302,7 @@ export function KidChoreBoard({
       className={`tile flex min-h-0 min-w-0 flex-col ${className}`}
       style={card}
     >
+      <FunBubbles />
       <header className="flex shrink-0 items-center gap-4 px-5 pb-3 pt-5 wide:px-6 wide:pt-6">
         <ProgressBadge name={kid.name} color={kid.color} done={done.length} total={chores.length} ink={ink} />
         <div className="min-w-0 flex-1">
@@ -299,12 +327,12 @@ export function KidChoreBoard({
               gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${roomy ? "17rem" : "15rem"}), 1fr))`,
             }}
           >
-            {todo.map((row) => (
+            {todo.map((row, index) => (
               <TodoTile
                 key={row.chore.id}
                 row={row}
-                color={kid.color}
-                ink={ink}
+                tone={toneOf(row.chore.name)}
+                index={index}
                 dense={dense}
                 onComplete={() => onComplete(row.chore)}
               />
@@ -323,7 +351,7 @@ export function KidChoreBoard({
               style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, 15rem), 1fr))` }}
             >
               {done.map((row) => (
-                <DoneChip key={row.chore.id} row={row} ink={ink} onUndo={() => onUndo(row.chore)} />
+                <DoneChip key={row.chore.id} row={row} tone={toneOf(row.chore.name)} ink={ink} onUndo={() => onUndo(row.chore)} />
               ))}
             </ul>
           </div>

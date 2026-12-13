@@ -122,6 +122,13 @@ Run from PowerShell, or from WSL as
   slim `KidChoreList`. Cleaning is an ocean tile with room pills. Pictures are
   guessed from names (`tasks/choreIcons.ts`; Tada! sends no icon), rendered
   through `NameIcon` (`createElement`, or the static-components lint fails).
+  "Vibrant and fun" pass the same day (Mitchell's follow-up): `tasks/fun.tsx`
+  holds the candy colors (`toneMap` hands them out in turn over a sorted list,
+  so a list gets an even rainbow and a chore keeps its color; a plain hash gave
+  one kid four orange tiles), the `Burst` and `CheerPop` on a fresh check
+  (`showUndo`), and `FunBubbles` behind a card; the CSS is the `burst-bit`,
+  `cheer-pop`, `fun-bubble`, `fun-wiggle`, `candy-press` block in
+  `globals.css`. Decoration only.
   Spec D4/§4.3 still bind it: no stars or streaks, no count on the session.
 - The lens ("who's looking") and the household are `useHousehold()`
   (`src/components/app/Household.tsx`); `src/lib/household.ts` maps each member
