@@ -26,6 +26,8 @@
 // told when it got ready, and a check by id alone took every playing screen
 // for missing and started it again (the music stopped about once a minute).
 
+import { onScreenVolume, screenGain, screenVolumeKnown } from "@/lib/volume/client";
+
 const SDK_URL = "https://sdk.scdn.co/spotify-player.js";
 const SDK_TIMEOUT_MS = 15_000;
 /** How loud the page plays when Spotify hasn't said otherwise (0 to 1). */
@@ -135,8 +137,33 @@ let restAt: number | null = null;
 
 /** The screen's own volume is the room's knob: this player keeps to its usual level. */
 export function restScreenSpeaker(): void {
-  restAt = START_VOLUME;
+  restAt = START_VOLUME * screenGain("music");
 }
+
+/**
+ * The music's own level changed (src/lib/volume): with the room's volume known, the
+ * player rests at its usual level turned down to the music's level, and moves there
+ * now unless Penelope has it ducked (it comes back up to the new level).
+ */
+function followMusicLevel(): void {
+  if (!screenVolumeKnown()) return;
+  restAt = START_VOLUME * screenGain("music");
+  const p = player;
+  if (!p || state.status !== "ready") return;
+  duckChain = duckChain.then(async () => {
+    if (ducked) {
+      ducked = { from: restAt ?? ducked.from, to: (restAt ?? ducked.from) * DUCK_TO };
+      return;
+    }
+    try {
+      const current = await p.getVolume();
+      if (restAt !== null && Math.abs(current - restAt) > 0.01) await glide(p, current, restAt);
+    } catch {
+      // The player went away; the next one starts at the right level.
+    }
+  });
+}
+onScreenVolume(followMusicLevel);
 
 /** The volume before Ember ducked it, or null when it isn't ducked. */
 let ducked: { from: number; to: number } | null = null;
@@ -285,7 +312,7 @@ async function connect(name: string): Promise<void> {
   const p = new Sdk.Player({
     name,
     getOAuthToken: (give) => void fetchToken().then(give),
-    volume: START_VOLUME,
+    volume: restAt ?? START_VOLUME,
   });
   p.addListener("ready", (e) => {
     if (mineStill()) set({ status: "ready", name, detail: null, deviceId: e.device_id ?? null });

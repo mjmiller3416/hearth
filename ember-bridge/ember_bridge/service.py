@@ -31,6 +31,7 @@ from .turn import Hearing, Parts, TurnRunner
 from .usage import UsageLog
 from .voices import VoiceBook
 from .wake import WAKE_WORD
+from .volume import VolumeKeeper
 from .wall import WallVolume
 from .faces import FaceCheck
 
@@ -117,6 +118,8 @@ class Bridge:
         self.wall = WallVolume(config.wall_file, log)
         #: The wall's camera check (ember_bridge/faces.py); not set up without `wall_file` and its model.
         self.faces = FaceCheck(self.hub, self.wall, Path(config.face_model), log)
+        #: Hearth's volume settings on the tablet (ember_bridge/volume.py); off without `wall_file`.
+        self.volume = VolumeKeeper(self.hub, self.wall, log, state_dir() / "volume.json")
         #: The living room TV (ember_bridge/tv.py); its tools say how to pair it until `tv_file` is set.
         self.tv = Television(config.tv_file, log)
         self.registry = ToolRegistry(self.hub, self.govee, log, RequestBox(config.requests_dir, log), self.wall, self.tv)
@@ -172,6 +175,8 @@ class Bridge:
         ]
         if self.faces.available:
             self._helpers.append(asyncio.create_task(self.faces.run(self._stopping), name="ember-faces"))
+        if self.volume.available:
+            self._helpers.append(asyncio.create_task(self.volume.run(self._stopping), name="ember-volume"))
         self.log.info(
             "bridge.start", hub=self.config.hub_url, model=self.config.model, voice=self.config.voice,
             stt=self.config.stt_model, lights=self.govee.configured, voices=self.voices.available,

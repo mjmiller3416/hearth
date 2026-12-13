@@ -12,6 +12,7 @@ import { EMBER_CHANGED_EVENT, type EmberTimer, type TimersPayload } from "@/lib/
 import { useMounted } from "@/lib/prefs";
 import { wakeScreen } from "@/lib/screenSchedule";
 import { dateFormat } from "@/lib/intl";
+import { setScreenVolume } from "@/lib/volume/client";
 
 // Timers and alarms on screen: a chip in the bar while one runs, and a
 // full-screen "time's up" with a chime when one rings. They are set by voice
@@ -63,6 +64,7 @@ function useTimersSource(): TimersValue {
   const changedSeen = useRef<Record<string, number> | null>(null);
   const onData = useCallback((payload: TimersPayload) => {
     setSkew(Date.parse(payload.now) - Date.now());
+    setScreenVolume(payload.volume);
     const stamps = payload.changed ?? {};
     const before = changedSeen.current;
     // Remembered before the event goes out: the event makes this poll read again too.

@@ -932,6 +932,31 @@ def test_a_question_the_wall_asked_is_answered_into_the_puck(hub: FakeHub, voice
     assert hub.relay_events == [("wall", "wake"), ("wall", "wake")]
 
 
+def test_a_deploy_does_not_send_the_answer_to_the_puck(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: Any) -> None:
+    """Hearth restarting (a few 502s) when the name is heard: the wake is tried again and
+    the wall still says the answer, instead of the puck's own speaker."""
+    import ember_bridge.satellite as satellite_module
+
+    monkeypatch.setattr(satellite_module, "RELAY_HUB_RETRY_EVERY", 0.2)
+    puck = FakePuck()
+    hub.relay_screens = 1
+    hub.relay_down = 3
+    brain = FakeBrain(lambda words: reply("The puck should not answer this."))
+
+    async def scenario() -> Any:
+        async with serving(on_the_wall(config), puck, brain, ScriptedStt("nothing")) as rig:
+            await puck.wake()
+            run = rig.satellite.current
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END, timeout=8)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "answered on screen"
+    assert hub.relay_events == [("wall", "wake")] and len(hub.relayed) == 1 and brain.asked == []
+
+
 def test_without_a_wall_open_the_puck_answers_by_itself(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     puck = FakePuck()
     hub.relay_screens = 0

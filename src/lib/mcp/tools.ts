@@ -118,6 +118,11 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "POST /api/lights/mode": "The lights' modes and the bar's whole-house switch. ChatGPT has no house controls.",
   "GET /api/lights/schedules": "The lights' schedules, on the Lights page. ChatGPT has no house controls.",
   "PUT /api/lights/schedules": "Saving the lights' schedules from the Lights page. ChatGPT has no house controls.",
+  "GET /api/volume": "The room's volume settings, in Settings. ChatGPT has no house controls.",
+  "PUT /api/volume": "Saving the room's volume settings. ChatGPT has no house controls.",
+  "POST /api/volume": "Setting the room's volume from Settings. ChatGPT has no house controls.",
+  "GET /api/ember/bridge/volume": "The bridge waiting for volume work; its own token, never a tool.",
+  "POST /api/ember/bridge/volume": "The bridge reporting the wall's volume; its own token, never a tool.",
   "POST /api/allowance/pin":
     "The parent PIN guards the wall's screens; the connector is already limited to a parent by its connect password.",
 };

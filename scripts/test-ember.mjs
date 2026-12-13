@@ -617,6 +617,47 @@ async function run() {
     check("after stop the bridge is told the check is over, and that a screen stopped it", over.wanted === false && over.ended === "stopped", JSON.stringify(over));
   }
 
+  console.log("The room's volume (Settings → Volume)");
+  {
+    const put = (body) => asDevice("/api/volume", { ...json(body), method: "PUT" });
+    const first = await (await asDevice("/api/volume")).json();
+    check("defaults: no schedule, nothing fixed, nothing reported",
+      first.settings?.schedule?.enabled === false && Object.values(first.settings.fixed).every((v) => v === null) && first.levels.master === null, JSON.stringify(first));
+    check("the slider needs the bridge connected", (await asDevice("/api/volume", json({ master: 40 }))).status === 503);
+    check("only the bridge may wait for volume work", (await asDevice("/api/ember/bridge/volume?wait=1")).status === 401 &&
+      (await asBridge("/api/ember/bridge/volume?wait=1", {}, "wrong-token")).status === 401);
+    const known = await (await asBridge("/api/ember/bridge/volume?known=0&wait=1")).json();
+    check("the bridge is answered at once with what it doesn't know", typeof known.version === "number" && known.scheduled === null && known.request === null, JSON.stringify(known));
+
+    const waiting = asBridge(`/api/ember/bridge/volume?known=${known.version}&wait=20`).then((r) => r.json());
+    await sleep(500);
+    const t0 = Date.now();
+    const saved = await put({ fixed: { chime: 70 }, schedule: { enabled: true, day: 55, night: 20, dayAt: "00:00", nightAt: "23:59" } });
+    const woke = await waiting;
+    check("saving the settings wakes the waiting bridge", saved.status === 200 && Date.now() - t0 < 3000 && woke.settings?.fixed?.chime === 70, JSON.stringify(woke));
+    check("with the schedule on it is told the part of the day and its level",
+      /^\d{4}-\d{2}-\d{2} (day|night) \d+$/.test(woke.scheduled?.key ?? "") && [55, 20].includes(woke.scheduled.level), JSON.stringify(woke.scheduled));
+    check("a time that isn't one is refused", (await put({ schedule: { dayAt: "25:00" } })).status === 400);
+    check("a level over 100 is refused", (await put({ fixed: { music: 150 } })).status === 400);
+    check("day and night can't start together", (await put({ schedule: { dayAt: "23:59" } })).status === 400);
+
+    const asked = await asDevice("/api/volume", json({ master: 35 }));
+    check("the slider is accepted once the bridge is connected", asked.status === 200, String(asked.status));
+    const todo = await (await asBridge(`/api/ember/bridge/volume?known=${woke.version}&period=${encodeURIComponent(woke.scheduled.key)}&wait=5`)).json();
+    check("the bridge is handed the level asked for", todo.request?.master === 35 && typeof todo.request.id === "string", JSON.stringify(todo));
+    const reported = await asBridge("/api/ember/bridge/volume", json({ master: 35, hardware: 70, done: todo.request.id }));
+    check("the bridge reports the levels", reported.status === 200);
+    const after = await (await asDevice("/api/volume")).json();
+    check("Settings shows them", after.levels.master === 35 && after.levels.hardware === 70 && after.connected === true, JSON.stringify(after.levels));
+    const cleared = await (await asBridge("/api/ember/bridge/volume?known=0&wait=1")).json();
+    check("a request done is not handed over again", cleared.request === null);
+    const poll = await (await asDevice("/api/ember/timers")).json();
+    check("every screen gets each sound's level with its timers poll",
+      poll.volume?.fixed?.chime === 70 && poll.volume.master === 35 && poll.volume.hardware === 70, JSON.stringify(poll.volume));
+    check("a bad report is refused", (await asBridge("/api/ember/bridge/volume", json({ master: "loud" }))).status === 400);
+    await put({ fixed: { chime: null }, schedule: { enabled: false, dayAt: "07:00", nightAt: "21:00" } });
+  }
+
   console.log("A turn nobody takes");
   {
     // The bridge was just seen, so the turn is accepted; then it goes quiet.

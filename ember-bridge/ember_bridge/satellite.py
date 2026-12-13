@@ -98,6 +98,12 @@ MAX_EVENT_TEXT = 500
 HOUSEHOLD_WAIT_SECONDS = 2.0
 #: How long a run waits for the hub to say whether a screen speaks for the puck.
 RELAY_WAKE_WAIT_SECONDS = 3.0
+#: Hearth unreachable (a deploy restarts it: a few seconds of 502s, then the wall's page
+#: reconnects its relay stream): the wake and the handing over are tried again for this long
+#: before the puck answers by itself. Before this a deploy sent the answer to the puck's own
+#: speaker (2026-12-13, three deploys in an afternoon).
+RELAY_HUB_RETRY_SECONDS = 15.0
+RELAY_HUB_RETRY_EVERY = 1.0
 #: One wait, in seconds, for the screen to finish saying a relayed answer (asked again until it has).
 RELAY_PLAYED_WAIT_SECONDS = 60
 #: Silence the puck plays at the end of a relayed answer that asked a question, so it
@@ -549,6 +555,8 @@ class PuckRun:
         #: The hub told the screen that speaks for this puck that it heard the name: how many
         #: screens heard it (0: none open, so the puck answers by itself).
         self._screen_wake: asyncio.Task[int] | None = None
+        #: The wake found Hearth unreachable and is trying again (a deploy).
+        self._hub_restarting = False
         #: The hub turn a screen is saying (relayed runs only).
         self.relay_id: str | None = None
         #: How the recording came about, for the hub's turn ("named", "open" or ""): only a
@@ -972,7 +980,7 @@ class PuckRun:
                 if self.name_confirmed is False:
                     sound = False
                     self.log.info("satellite.name_not_in_words", run=self.id, score=round(self.name_score, 2))
-            screens = await self.parts.hub.relay_event(device, "wake", sound=sound, one_volume=one_volume)
+            screens = await self._wake_through_restart(device, sound, one_volume)
         except (HubUnavailable, HubRefused) as exc:
             self.log.warning("satellite.relay_unavailable", device=device, why=str(exc)[:120])
             return 0
@@ -980,12 +988,35 @@ class PuckRun:
             self.log.info("satellite.no_screen", device=device, hint="the puck answers by itself")
         return screens
 
+    async def _wake_through_restart(self, device: str, sound: bool, one_volume: bool) -> int:
+        """The wake, tried again while Hearth is restarting. Once it has been unreachable, "no
+        screen" is tried again too: the wall's page takes a moment to reconnect after a deploy."""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + RELAY_HUB_RETRY_SECONDS
+        was_down = False
+        while True:
+            try:
+                screens = await self.parts.hub.relay_event(device, "wake", sound=sound, one_volume=one_volume)
+            except HubUnavailable as exc:
+                if loop.time() + RELAY_HUB_RETRY_EVERY > until:
+                    raise
+                if not was_down:
+                    self.log.info("satellite.relay_waiting", device=device, why=str(exc)[:120])
+                was_down = self._hub_restarting = True
+                await asyncio.sleep(RELAY_HUB_RETRY_EVERY)
+                continue
+            if screens or not was_down or loop.time() + RELAY_HUB_RETRY_EVERY > until:
+                return screens
+            await asyncio.sleep(RELAY_HUB_RETRY_EVERY)
+
     async def _screens_awake(self) -> int:
         """How many screens heard the wake (0 when none, when it failed, or when it is slow)."""
         if self._screen_wake is None:
             return 0
+        # While Hearth is restarting the wake is being tried again: it is given that long.
+        wait = RELAY_HUB_RETRY_SECONDS + 1.0 if self._hub_restarting else RELAY_WAKE_WAIT_SECONDS
         try:
-            return await asyncio.wait_for(asyncio.shield(self._screen_wake), RELAY_WAKE_WAIT_SECONDS)
+            return await asyncio.wait_for(asyncio.shield(self._screen_wake), wait)
         except (asyncio.TimeoutError, asyncio.CancelledError):
             return 0
 
@@ -1012,6 +1043,20 @@ class PuckRun:
         except (HubUnavailable, HubRefused) as exc:
             self.log.warning("satellite.relay_stop_failed", why=str(exc)[:120])
 
+    async def _hand_through_restart(self, recording: bytes, known: str | None) -> dict[str, Any] | None:
+        """Hand the recording over, tried again while Hearth is restarting."""
+        settings = self.satellite.settings
+        loop = asyncio.get_running_loop()
+        until = loop.time() + RELAY_HUB_RETRY_SECONDS
+        while True:
+            try:
+                return await self.parts.hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None, self.heard)
+            except HubUnavailable as exc:
+                if loop.time() + RELAY_HUB_RETRY_EVERY > until:
+                    raise
+                self.log.info("satellite.relay_waiting", device=settings.speak_on, why=str(exc)[:120])
+                await asyncio.sleep(RELAY_HUB_RETRY_EVERY)
+
     async def _relay(self, recording: bytes) -> str | None:
         """Hand the question to the screen and wait until it has said the answer.
 
@@ -1027,8 +1072,7 @@ class PuckRun:
         # The hub keeps a conversation only under its own ids; the puck hands back the last one it was given.
         known = self.conversation if self.conversation.startswith("c_") else None
         handing = asyncio.create_task(
-            hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None, self.heard),
-            name="ember-satellite-relay-turn",
+            self._hand_through_restart(recording, known), name="ember-satellite-relay-turn",
         )  # fmt: skip
         try:
             made = await asyncio.shield(handing)

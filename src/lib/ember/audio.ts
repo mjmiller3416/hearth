@@ -7,6 +7,7 @@
 // does the real work of understanding.
 
 import { currentDeviceClass } from "@/lib/prefs";
+import { onScreenVolume, screenGain } from "@/lib/volume/client";
 
 /** What the bridge's speech-to-text wants. */
 const TARGET_RATE = 16_000;
@@ -335,11 +336,27 @@ export class SpeechPlayer {
   private playing = new Set<AudioBufferSourceNode>();
   private carry: number | null = null; // an odd trailing byte waiting for its pair
   private idleWaiters: (() => void)[] = [];
+  /** Penelope's voice goes through this, at her level (src/lib/volume). */
+  private out: GainNode | null = null;
+
+  /** The context, made on first need, with the voice's level kept in step with Settings. */
+  private context(): AudioContext {
+    if (!this.ctx) {
+      const ctx = new AudioContext();
+      const out = ctx.createGain();
+      out.gain.value = screenGain("voice");
+      out.connect(ctx.destination);
+      onScreenVolume(() => out.gain.setTargetAtTime(screenGain("voice"), ctx.currentTime, 0.05));
+      this.ctx = ctx;
+      this.out = out;
+    }
+    return this.ctx;
+  }
 
   /** Make sound possible. Browsers only allow this from a tap. */
   async unlock(): Promise<void> {
-    if (!this.ctx) this.ctx = new AudioContext();
-    if (this.ctx.state === "suspended") await this.ctx.resume().catch(() => {});
+    const ctx = this.context();
+    if (ctx.state === "suspended") await ctx.resume().catch(() => {});
   }
 
   /** False when the browser is still holding sound back (no tap yet). */
@@ -357,6 +374,7 @@ export class SpeechPlayer {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime + 0.02;
+    const peak = Math.max(0.0002, 0.22 * screenGain("chime"));
     [659.25, 987.77].forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -364,7 +382,7 @@ export class SpeechPlayer {
       osc.frequency.value = freq;
       const t = now + i * 0.085;
       gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.22, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(peak, t + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
       osc.connect(gain).connect(ctx.destination);
       osc.start(t);
@@ -374,8 +392,7 @@ export class SpeechPlayer {
 
   /** Queue one piece of speech (base64 PCM at `rate`). */
   enqueue(b64: string, rate: number): void {
-    if (!this.ctx) this.ctx = new AudioContext();
-    const ctx = this.ctx;
+    const ctx = this.context();
     const raw = atob(b64);
     let bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -400,7 +417,7 @@ export class SpeechPlayer {
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(ctx.destination);
+    source.connect(this.out ?? ctx.destination);
     // A little headroom on the first piece, then each starts where the last ends.
     const startAt = Math.max(this.nextAt, ctx.currentTime + 0.06);
     source.start(startAt);
@@ -450,6 +467,7 @@ export class SpeechPlayer {
 /** A soft three-note chime for a timer, repeated by the caller. Needs an unlocked context. */
 export function chime(ctx: AudioContext): void {
   const now = ctx.currentTime;
+  const peak = Math.max(0.0002, 0.28 * screenGain("chime"));
   [880, 1108.73, 1318.51].forEach((freq, i) => {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -457,7 +475,7 @@ export function chime(ctx: AudioContext): void {
     osc.frequency.value = freq;
     const t = now + i * 0.16;
     gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.28, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(peak, t + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t);

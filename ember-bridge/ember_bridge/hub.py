@@ -205,6 +205,36 @@ class HubClient:
         ended = body.get("ended")
         return ended[:40] if isinstance(ended, str) and ended else "over"
 
+    # ------------------------------------------------------------------ the room's volume (volume.py)
+
+    async def volume_wanted(self, known: int, period: str, wait: int = 25) -> dict[str, Any]:
+        """Long-poll: Hearth's volume settings, the schedule's part of the day and a level asked
+        for in Settings, as soon as any differs from `known` / `period`, else after `wait` s.
+
+        Raises HubRefused(404) on a hub without the volume settings (an older deploy).
+        """
+        response = await self._request(
+            "GET", "/api/ember/bridge/volume", params={"known": str(known), "period": period, "wait": str(int(wait))}, timeout=wait + 15.0
+        )
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise HubUnavailable("the hub's answer wasn't JSON") from exc
+        if not isinstance(body, dict):
+            raise HubUnavailable("the hub's answer wasn't an object")
+        return body
+
+    async def post_volume(self, master: int, hardware: int, done: str | None = None) -> None:
+        """Tell Hearth the levels after a change (`done`: the Settings request it carried out)."""
+        body: dict[str, Any] = {"master": master, "hardware": hardware}
+        if done:
+            body["done"] = done
+        response = await self._request("POST", "/api/ember/bridge/volume", json=body, timeout=10.0)
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+
     # ------------------------------------------------------------------ a puck speaking on a screen
     # docs/ember-satellite.md, "Speaking on a screen": the puck hears, a Hearth screen (the
     # wall) shows the turn and says the answer through its own speaker.

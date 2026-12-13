@@ -296,7 +296,10 @@ Run from PowerShell, or from WSL as
   `watchRelay` in `client.ts`, wall-class devices only) and reports
   `POST /api/ember/turns/[id]/played`. The puck holds "thinking" until then and
   listens again after a 0.3 s silent reply if the answer asked something. With
-  no wall open the puck answers by itself. See `docs/ember-satellite.md` 9.1.
+  no wall open the puck answers by itself. See `docs/ember-satellite.md` 9.1. Hearth restarting (a deploy, a few 502s) no longer sends the
+  answer to the puck: the wake and the hand-over are tried again for
+  `RELAY_HUB_RETRY_SECONDS` (15), "no screen" included while the wall's page
+  reconnects.
 - **The home server hears for the puck** (`"hearing": "server"` on a
   satellite, 2026-12-12; Mitchell: "I want the interaction to feel like
   Alexa". The puck's own wake word missed a third of the time in ordinary
@@ -503,6 +506,29 @@ Run from PowerShell, or from WSL as
   machine, the home network and the tailnet). The bridge checks the CLI's own
   tool list every turn and kills a process that has anything else. Change those
   flags only with that test (`tests/test_e2e_real.py`) passing.
+
+## The room's volume (Settings → Volume, 2026-12-13)
+
+- The family's ask: a master level, a day/night schedule for it, and an
+  optional fixed level for timers and chimes, Penelope's voice and music; the
+  puck's dial still turns the master. `src/lib/volume/` (`types.ts` has the
+  model and `gainFor`), `/api/volume` (GET/PUT settings, POST `{master}` from
+  the slider), `/api/ember/bridge/volume` (the bridge long-polls GET; POSTs
+  `{master, hardware, done?}`), all `UNCOVERED_ROUTES`. Stored in
+  `volume.json`.
+- Every sound comes out of the tablet, and only the bridge can turn it, so the
+  bridge does it (`ember_bridge/volume.py` + `wall.py`): the tablet sits at
+  the louder of the master and the loudest fixed level (`WallVolume.floor`),
+  and `get`/`set`/`nudge` move the MASTER (no fixed level: master = tablet, as
+  before). Each screen gets `{fixed, master, hardware}` with its timers poll
+  (`setScreenVolume` → `src/lib/volume/client.ts`) and turns each sound down
+  in the page: a GainNode on Penelope's voice (`SpeechPlayer`), the chime
+  peaks, and the Spotify player's resting level (`followMusicLevel`).
+  Gains use Android's media volume curve (`levelDb`).
+- The schedule sets the master once per period: Hearth sends a key
+  (`date period level`), the bridge writes the last one it applied to its
+  state folder (`volume.json`), so a restart doesn't undo a turn of the dial.
+  A change to the current period's level applies at once.
 
 ## Lights (Govee, spec D17)
 

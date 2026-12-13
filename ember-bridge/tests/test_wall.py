@@ -137,3 +137,46 @@ def test_music_carried_to_another_speaker_keeps_its_own_volume(tmp_path: Path) -
     levels = asyncio.run(scenario())
     assert levels[0] > 46 and levels[1] > levels[0] and levels[2] == levels[1]
     assert [call for call in hub.calls if call[1] == {"action": "louder"}] == [("control_music", {"action": "louder"})]
+
+
+def test_a_floor_holds_the_tablet_up_while_the_master_moves(tmp_path: Path) -> None:
+    """A fixed level louder than the master (Settings → Volume): the tablet stays at the floor,
+    the master is still what the dial and "louder" move, and the ring is told the master."""
+    tablet = FakeTablet(33)
+    wall = wall_for(tablet, tmp_path)
+    heard: list[int] = []
+    wall.listeners.append(heard.append)
+
+    async def scenario() -> list[Any]:
+        out: list[Any] = [await wall.set_floor(60), tablet.level]  # master 33, tablet up to 60
+        out += [await wall.nudge(-1), tablet.level]  # master 26, tablet stays at 60
+        out += [await wall.set(80), tablet.level]  # master over the floor: the tablet follows it
+        out += [await wall.set(20), tablet.level, await wall.get(fresh=True)]
+        out += [await wall.set_floor(0), tablet.level]  # no floor: the tablet is the master again
+        return out
+
+    assert asyncio.run(scenario()) == [33, 60, 26, 60, 80, 80, 20, 60, 20, 20, 20]
+    assert heard[-4:] == [26, 80, 20, 20]
+
+
+def test_a_change_at_the_tablet_itself_becomes_the_master(tmp_path: Path) -> None:
+    tablet = FakeTablet(33)
+    wall = wall_for(tablet, tmp_path)
+
+    async def scenario() -> list[Any]:
+        await wall.set_floor(60)
+        tablet.step = 12  # someone pressed the speaker's own buttons: 80
+        return [await wall.get(fresh=True), tablet.level]
+
+    assert asyncio.run(scenario()) == [80, 80]
+
+
+def test_a_seeded_master_survives_a_restart_under_a_floor(tmp_path: Path) -> None:
+    tablet = FakeTablet(60)  # held at a floor of 60 before the bridge restarted
+    wall = wall_for(tablet, tmp_path)
+    wall.seed(26)
+
+    async def scenario() -> list[Any]:
+        return [await wall.set_floor(60), await wall.get(fresh=True), tablet.level]
+
+    assert asyncio.run(scenario()) == [26, 26, 60]

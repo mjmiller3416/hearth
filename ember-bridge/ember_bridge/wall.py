@@ -36,7 +36,15 @@ FRESH_SECONDS = 20.0
 
 
 class WallVolume:
-    """Reads and sets the tablet's media volume, as a percentage."""
+    """Reads and sets the room's MASTER volume, as a percentage, on the tablet.
+
+    The master is the level the family sets (the puck's dial, "louder", Settings, the day/night
+    schedule). The tablet itself is set to the louder of the master and `floor`, the loudest
+    fixed level in Hearth's volume settings (Settings → Volume): a sound with a fixed level
+    louder than the master is then possible, and every screen turns each sound down to its own
+    level in the page (src/lib/volume in Hearth). With no fixed level (`floor` 0, the default)
+    the master IS the tablet's volume, as before.
+    """
 
     def __init__(self, wall_file: str, log: EmberLogger, client: httpx.AsyncClient | None = None, steps: int = DEFAULT_STEPS) -> None:
         self.path = Path(wall_file).expanduser() if wall_file else None
@@ -44,8 +52,15 @@ class WallVolume:
         self.steps = max(1, steps)
         self._client = client
         self._lock = asyncio.Lock()
+        #: The tablet's own level as last read, and when.
         self._known: tuple[int, float] | None = None
-        #: Called with the new level (0 to 100) after every change made here.
+        #: The master level, once known; with no floor it is the tablet's level.
+        self._master: int | None = None
+        #: The tablet level last set here (a different reading means someone else changed it).
+        self._hardware_set: int | None = None
+        #: The tablet never goes below this (the loudest fixed level; 0 = none).
+        self.floor = 0
+        #: Called with the new MASTER level (0 to 100) after every change made here.
         self.listeners: list[Callable[[int], None]] = []
 
     @property
@@ -132,15 +147,36 @@ class WallVolume:
                 return level
         return None
 
+    @property
+    def hardware(self) -> int | None:
+        """The tablet's own level as last read (None before the first read)."""
+        return self._known[0] if self._known else None
+
+    def _master_from(self, hardware: int) -> int:
+        """The master, given the tablet's level just read."""
+        if self.floor <= 0 or self._master is None:
+            self._master = hardware
+        elif self._hardware_set is not None and hardware != self._hardware_set:
+            # Changed at the tablet or the speaker: that is the level the room wants now.
+            self._master = hardware
+        return self._master
+
+    def seed(self, master: int) -> None:
+        """The master as Hearth last knew it, at start (the tablet alone can't tell it when a floor holds it up)."""
+        if self._master is None:
+            self._master = max(0, min(100, int(master)))
+
     async def get(self, fresh: bool = False) -> int | None:
-        """The level now (0 to 100), or None when the tablet can't be asked."""
+        """The master level now (0 to 100), or None when the tablet can't be asked."""
         known = self._known
         if not fresh and known is not None and time.monotonic() - known[1] < FRESH_SECONDS:
-            return known[0]
+            return self._master_from(known[0])
         async with self._lock:
-            return await self._read()
+            hardware = await self._read()
+            return None if hardware is None else self._master_from(hardware)
 
-    async def _set(self, percent: float) -> int | None:
+    async def _set_hardware(self, percent: float) -> int | None:
+        """Set the tablet's own level; the level it has afterwards, or None."""
         wanted = self._round(percent)
         # Half a step over, so Fully's rounding down lands on the step that was meant.
         send = 0 if wanted <= 0 else min(100, wanted + max(1, 50 // self.steps))
@@ -149,12 +185,37 @@ class WallVolume:
             return None
         level = await self._read()
         if level is not None:
-            for listener in list(self.listeners):
-                try:
-                    listener(level)
-                except Exception:  # a listener's trouble is not the caller's
-                    pass
+            self._hardware_set = level
         return level
+
+    async def _set(self, percent: float) -> int | None:
+        master = self._round(percent)
+        hardware = await self._set_hardware(max(master, self.floor))
+        if hardware is None:
+            return None
+        self._master = hardware if self.floor <= 0 else master
+        for listener in list(self.listeners):
+            try:
+                listener(self._master)
+            except Exception:  # a listener's trouble is not the caller's
+                pass
+        return self._master
+
+    async def set_floor(self, floor: int) -> int | None:
+        """A new floor (Hearth's fixed levels changed): the tablet moves to the louder of the
+        master and it. Returns the master, or None when the tablet can't be asked."""
+        async with self._lock:
+            hardware = self.hardware if self._known else await self._read()
+            if hardware is None:
+                return None
+            new = max(0, min(100, int(floor)))
+            # The master is read with a floor in force (old or new), so a seeded or held master stands.
+            self.floor = max(self.floor, new)
+            master = self._master_from(hardware)
+            self.floor = new
+            if self._round(max(master, self.floor)) != hardware:
+                return await self._set(master)
+            return master
 
     async def set(self, percent: float) -> int | None:
         """Set the level. Returns the level the tablet has afterwards, or None when it failed."""
@@ -164,8 +225,9 @@ class WallVolume:
     async def nudge(self, direction: int) -> int | None:
         """One step louder (`direction` > 0) or quieter. Returns the new level, or None."""
         async with self._lock:
-            now = await self._read()
-            if now is None:
+            hardware = await self._read()
+            if hardware is None:
                 return None
+            now = self._master_from(hardware)
             step = 100 / self.steps * NUDGE_STEPS
             return await self._set(max(0.0, min(100.0, now + (step if direction > 0 else -step))))

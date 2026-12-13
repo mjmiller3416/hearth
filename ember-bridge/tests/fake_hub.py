@@ -101,6 +101,8 @@ class FakeHub:
         self.relay_screens = 0
         #: `(device, event)` for every wake/idle the bridge sent, in order.
         self.relay_events: list[tuple[str, str]] = []
+        #: The next this many relay calls answer 502 (Hearth restarting for a deploy).
+        self.relay_down = 0
         #: For each "wake" in `relay_events`, whether the screen was asked to play its sound.
         self.relay_sounds: list[bool] = []
         self.relay_one_volume: list[bool] = []
@@ -474,12 +476,20 @@ class _Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             if not self._gate():
                 return
+            if self.fake.relay_down > 0:
+                self.fake.relay_down -= 1
+                self._send(502, {"error": "restarting"})
+                return
             query = {key: values[0] for key, values in parse_qs(url.query).items()}
             status, answer = self.fake.relay(query, raw)
             self._send(status, answer)
             return
         body = self._json()
         if not self._gate():
+            return
+        if url.path == "/api/ember/bridge/relay" and self.fake.relay_down > 0:
+            self.fake.relay_down -= 1
+            self._send(502, {"error": "restarting"})
             return
         if url.path == "/api/ember/bridge/relay":
             device = parse_qs(url.query).get("device", [""])[0]

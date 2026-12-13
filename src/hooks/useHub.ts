@@ -37,6 +37,7 @@ import type {
   LightsPayload,
   LightView,
 } from "@/lib/govee/types";
+import type { VolumePayload, VolumeSchedule, VolumeSettings } from "@/lib/volume/types";
 
 // One hook per household source. Each owns its polling (on the stale-data
 // contract in useUpstream) and its optimistic writes, so Today's cards and the
@@ -827,4 +828,38 @@ export function useLightSchedules(enabled: boolean) {
     [refetch],
   );
   return { state, schedules: state.data?.schedules ?? [], save, error };
+}
+
+/**
+ * The room's volume (Settings → Volume): the settings, the levels the bridge
+ * last reported, and the two writes. Refetches after every write and whenever
+ * the timers poll says the volume changed (the dial, a voice command).
+ */
+export function useVolume(enabled = true) {
+  const fetcher = useCallback(() => getJson<VolumePayload>("/api/volume"), []);
+  const state = useUpstream<VolumePayload>(fetcher, { enabled, intervalMs: 30_000, cacheKey: "/api/volume" });
+  const { refetch } = state;
+  const [error, setError] = useState<string | null>(null);
+  const send = useCallback(
+    async (method: "PUT" | "POST", body: unknown): Promise<boolean> => {
+      setError(null);
+      try {
+        const res = await fetch("/api/volume", { method, headers: JSON_HEADERS, body: JSON.stringify(body) });
+        const answer = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (!res.ok) {
+          setError(answer?.error ?? "Couldn't change the volume just now.");
+          return false;
+        }
+      } catch {
+        setError("Couldn't reach Hearth just now.");
+        return false;
+      }
+      await refetch();
+      return true;
+    },
+    [refetch],
+  );
+  const save = useCallback((patch: { schedule?: Partial<VolumeSchedule>; fixed?: Partial<VolumeSettings["fixed"]> }) => send("PUT", patch), [send]);
+  const setMaster = useCallback((master: number) => send("POST", { master }), [send]);
+  return { state, volume: state.data ?? null, save, setMaster, error };
 }

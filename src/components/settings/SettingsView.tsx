@@ -1,6 +1,6 @@
 "use client";
 
-import { CloudSun, Images, Mic, MonitorSmartphone, Music2, Palette, PlugZap, ScanFace, Smartphone } from "lucide-react";
+import { CloudSun, Images, Mic, MonitorSmartphone, Music2, Palette, PlugZap, ScanFace, Smartphone, Volume2 } from "lucide-react";
 import { Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
 import { PhotoSettings } from "@/components/photos/PhotoSettings";
@@ -8,6 +8,7 @@ import { CameraCheck } from "./CameraCheck";
 import { EmberSettings } from "./EmberSettings";
 import { WAKE_WORD } from "@/lib/ember/types";
 import { MusicSettings } from "./MusicSettings";
+import { VolumeSettings } from "./VolumeSettings";
 import { WeatherSettings } from "@/components/weather/WeatherSettings";
 import { ColorSettings, type ColorEntry } from "./ColorSettings";
 import { Connections, ScreenSettings } from "./ScreenSettings";
@@ -46,6 +47,10 @@ export function SettingsView({ entries }: { entries: ColorEntry[] }) {
 
         <Tile tone="paper" title="Camera check" icon={ScanFace}>
           <CameraCheck />
+        </Tile>
+
+        <Tile tone="paper" title="Volume" icon={Volume2}>
+          <VolumeSettings />
         </Tile>
 
         <Tile tone="paper" title="Music" icon={Music2}>

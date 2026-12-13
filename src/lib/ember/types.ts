@@ -82,6 +82,8 @@ export interface TimersPayload {
    * areas whose stamp moved since its last read.
    */
   changed?: Record<string, number>;
+  /** Each sound's level on the screens (src/lib/volume). */
+  volume?: import("@/lib/volume/types").ScreenVolume;
 }
 
 /** The window event screens listen for when Ember changed something. */
