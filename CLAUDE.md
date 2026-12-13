@@ -701,6 +701,11 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   keyboard in `ShoppingPanel`) is portaled to `<body>`.
 - The font variables are on `<html>`, not `<body>`: `--font-display` and
   `--font-body` are defined at `:root` and must resolve there.
+- Format dates through `dateFormat()` (`src/lib/intl.ts`, cached per locale
+  and options), not `new Intl.DateTimeFormat` or `toLocale*String(…, opts)` in
+  anything that runs per event or per day: building a formatter costs ~0.23 ms
+  on the wall's CPU, and the calendar's per-event ones added up to ~900 ms of
+  blocked main thread each time Home or Calendar rendered (2026-12-13).
 - Measuring the real wall: its WebView's DevTools over adb (see "The wall
   tablet"), then CDP `Runtime.evaluate` with a requestAnimationFrame counter
   for frame rate and a `longtask` PerformanceObserver.

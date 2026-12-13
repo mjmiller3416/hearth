@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { ChevronRight, Clock3, PlugZap, RefreshCw, type LucideIcon } from "lucide-react";
 import { useTimeZone } from "@/components/common/TimeZone";
 import type { UpstreamState } from "@/hooks/useUpstream";
+import { dateFormat } from "@/lib/intl";
 
 // The tile every piece of household information sits in, plus the three states
 // every integration shares. A tile has a tone (its color); the text inside it
@@ -97,11 +98,7 @@ export function AsOf({
 }) {
   const timeZone = useTimeZone();
   if (!isStale || lastUpdated == null) return null;
-  const time = new Date(lastUpdated).toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone,
-  });
+  const time = dateFormat({ hour: "numeric", minute: "2-digit", timeZone }).format(new Date(lastUpdated));
   return (
     <span
       className="inline-flex items-center gap-1.5 rounded-full bg-fill px-2.5 py-1 text-tiny text-fg-soft"

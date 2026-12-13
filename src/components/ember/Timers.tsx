@@ -11,6 +11,7 @@ import { chime } from "@/lib/ember/audio";
 import { EMBER_CHANGED_EVENT, type EmberTimer, type TimersPayload } from "@/lib/ember/types";
 import { useMounted } from "@/lib/prefs";
 import { wakeScreen } from "@/lib/screenSchedule";
+import { dateFormat } from "@/lib/intl";
 
 // Timers and alarms on screen: a chip in the bar while one runs, and a
 // full-screen "time's up" with a chime when one rings. They are set by voice
@@ -122,7 +123,7 @@ export function TimerChips({ className = "" }: { className?: string }) {
   const next = running[0];
   const Icon = next.kind === "alarm" ? AlarmClock : Timer;
   const alarmTime = (t: EmberTimer) =>
-    new Date(t.endsAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone });
+    dateFormat({ hour: "numeric", minute: "2-digit", timeZone }).format(new Date(t.endsAt));
 
   return (
     <>

@@ -62,6 +62,7 @@ import { planDay, tonightsMeal } from "@/lib/spoon/format";
 import type { PlannedMeal } from "@/lib/spoon/types";
 import { isoDate, mondayOf, toMinutes } from "@/lib/tandem/week";
 import { Pager } from "@/components/ui/Pager";
+import { dateFormat } from "@/lib/intl";
 
 // Home: the screen the wall rests on, and where every phone opens.
 //
@@ -527,7 +528,7 @@ function Orb({ hour }: { hour: number }) {
 /** The time, as large as the screen allows. The date sits under it. */
 function BigClock({ instant, timeZone }: { instant: Date | null; timeZone?: string }) {
   const parts = instant
-    ? new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone }).formatToParts(instant)
+    ? dateFormat({ hour: "numeric", minute: "2-digit", timeZone }).formatToParts(instant)
     : [];
   const period = parts.find((p) => p.type === "dayPeriod")?.value ?? "";
   const time = parts

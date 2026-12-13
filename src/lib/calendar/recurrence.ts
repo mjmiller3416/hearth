@@ -1,4 +1,5 @@
 import type { RepeatRule } from "./types";
+import { dateFormat } from "@/lib/intl";
 
 // RRULE and timezone helpers for the write path (Phase 1.5). Server-side only.
 //
@@ -27,16 +28,19 @@ const pad = (n: number) => String(n).padStart(2, "0");
 // The UTC offset (ms) in effect at `instant` for `tz`: format the instant in the
 // zone, read it back as if those wall components were UTC, and difference.
 function tzOffsetMs(instant: Date, tz: string): number {
-  const dtf = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const dtf = dateFormat(
+    {
+      timeZone: tz,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    },
+    "en-US",
+  );
   const parts: Record<string, string> = {};
   for (const p of dtf.formatToParts(instant)) {
     if (p.type !== "literal") parts[p.type] = p.value;

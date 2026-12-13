@@ -1,5 +1,5 @@
 // Pure date helpers for the calendar grid. Client-safe (no imports beyond the
-// event type). Every function works in the device's LOCAL time zone — a wall
+// event type and the cached formatters in `@/lib/intl`). Every function works in the device's LOCAL time zone — a wall
 // display shows the household's local days, and "today" means today where the
 // wall hangs.
 //
@@ -10,6 +10,7 @@
 // by hand into a local midnight, never through the Date string parser.
 
 import type { CalendarEvent } from "./types";
+import { dateFormat } from "@/lib/intl";
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -58,16 +59,19 @@ export function zonedFields(date: Date, tz?: string): WallFields {
     };
   }
   try {
-    const dtf = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+    const dtf = dateFormat(
+      {
+        timeZone: tz,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      },
+      "en-US",
+    );
     const p: Record<string, string> = {};
     for (const part of dtf.formatToParts(date)) {
       if (part.type !== "literal") p[part.type] = part.value;
@@ -247,11 +251,7 @@ export function eventTimeLabel(ev: CalendarEvent, tz?: string): string {
 /** Full clock label for the day panel / week view, e.g. "9:00 AM". */
 export function eventClockLabel(ev: CalendarEvent, tz?: string): string {
   if (ev.allDay) return "All day";
-  return parseBoundary(ev.start).toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: tz,
-  });
+  return dateFormat({ hour: "numeric", minute: "2-digit", timeZone: tz }).format(parseBoundary(ev.start));
 }
 
 /**
@@ -264,16 +264,13 @@ export function eventClockRange(ev: CalendarEvent, tz?: string): string {
   const start = parseBoundary(ev.start);
   const end = parseBoundary(ev.end);
   const opts: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit", timeZone: tz };
-  const startLabel = start.toLocaleTimeString(undefined, opts);
-  const endLabel = end.toLocaleTimeString(undefined, opts);
+  const startLabel = dateFormat(opts).format(start);
+  const endLabel = dateFormat(opts).format(end);
   const sf = zonedFields(start, tz);
   const ef = zonedFields(end, tz);
   const sameDay = sf.y === ef.y && sf.m === ef.m && sf.d === ef.d;
   if (sameDay) return `${startLabel} – ${endLabel}`;
-  const endDay = new Date(ef.y, ef.m - 1, ef.d).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
+  const endDay = dateFormat({ month: "short", day: "numeric" }).format(new Date(ef.y, ef.m - 1, ef.d));
   return `${startLabel} – ${endLabel} (${endDay})`;
 }
 
@@ -296,19 +293,15 @@ export function eventDateLabel(ev: CalendarEvent, tz?: string): string {
     lastDay = new Date(ef.y, ef.m - 1, ef.d);
   }
   if (isSameDay(startBase, lastDay)) {
-    return startBase.toLocaleDateString(undefined, {
-      weekday: "long",
-      month: "long",
-      day: "numeric",
-    });
+    return dateFormat({ weekday: "long", month: "long", day: "numeric" }).format(startBase);
   }
   const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
-  return `${startBase.toLocaleDateString(undefined, opts)} – ${lastDay.toLocaleDateString(undefined, opts)}`;
+  return `${dateFormat(opts).format(startBase)} – ${dateFormat(opts).format(lastDay)}`;
 }
 
 /** "August 2026" — the confident heading for a month view (spec §7). */
 export function monthTitle(anchor: Date): string {
-  return anchor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  return dateFormat({ month: "long", year: "numeric" }).format(anchor);
 }
 
 /** "Aug 10 – 16" style label for a week view heading. */
@@ -316,7 +309,7 @@ export function weekTitle(anchor: Date): string {
   const days = weekDays(anchor);
   const first = days[0];
   const last = days[6];
-  const month = (d: Date) => d.toLocaleDateString(undefined, { month: "short" });
+  const month = (d: Date) => dateFormat({ month: "short" }).format(d);
   if (first.getMonth() === last.getMonth()) {
     return `${month(first)} ${first.getDate()} – ${last.getDate()}`;
   }
@@ -325,11 +318,7 @@ export function weekTitle(anchor: Date): string {
 
 /** Long date heading for the day panel, e.g. "Wednesday, August 13". */
 export function dayPanelTitle(d: Date): string {
-  return d.toLocaleDateString(undefined, {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
+  return dateFormat({ weekday: "long", month: "long", day: "numeric" }).format(d);
 }
 
 export const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
