@@ -8,9 +8,10 @@ import { WAKE_WORD } from "@/lib/ember/types";
 import { setPref, usePref } from "@/lib/prefs";
 import { VoiceSettings } from "./VoiceSettings";
 
-// Settings → Ember: whether the voice assistant is connected, and whether THIS
-// screen listens for its name. Listening is a per-screen choice, off until
+// Settings → Penelope: whether the voice assistant is connected, and whether
+// THIS screen listens for its name. Listening is a per-screen choice, off until
 // someone turns it on here, because it means an open microphone in the room.
+// Teaching voices is its own card (`EmberVoices`, below).
 
 export function EmberSettings() {
   const { status, canListen, wakeArmed, micBlocked } = useEmber();
@@ -84,7 +85,28 @@ export function EmberSettings() {
         </p>
       )}
 
-      {canListen && <VoiceSettings />}
     </div>
   );
+}
+
+/**
+ * Settings → Penelope → Voices, a card of its own beside the one above (it
+ * runs long: a row per person). It needs Penelope set up and a screen that can
+ * use a microphone, since teaching means reading aloud to this screen.
+ */
+export function EmberVoices() {
+  const { status, canListen } = useEmber();
+  if (!status) return <p className="text-body text-fg-soft">Checking…</p>;
+  if (!status.configured) {
+    return <p className="text-body text-fg-soft">Once {WAKE_WORD} is set up, each person can teach her their voice here.</p>;
+  }
+  if (!canListen) {
+    return (
+      <p className="text-body text-fg-soft">
+        Voices are taught by reading aloud to a screen with a microphone. This one can&rsquo;t use one, so teach them on the
+        wall.
+      </p>
+    );
+  }
+  return <VoiceSettings />;
 }

@@ -40,7 +40,7 @@ export function Pager({
   gapRem?: number;
   /** What the page controls are for, for a screen reader. */
   label?: string;
-  /** Never split a direct child between pages (Settings' cards). Rows (`li`, `.page-keep`) never split anyway. */
+  /** Never split a direct child between pages (Settings' cards) unless it is taller than a page. Rows (`li`, `.page-keep`) never split anyway. */
   keepWhole?: boolean;
 }) {
   const outer = useRef<HTMLDivElement>(null);
@@ -78,10 +78,22 @@ export function Pager({
       // Room for the page controls (2.75rem) under the content.
       return Math.max(1, Math.floor(o.clientHeight - 2.75 * rem));
     });
+    // A child kept whole that is taller than a page can't be kept whole: it
+    // would run off the bottom and be cut off (and cover the page dots). Let
+    // that one carry on onto the next page instead (`data-tall`, globals.css).
+    // Its height is the sum of its pieces, so it reads the same split or not.
+    if (keepWhole && i.classList.contains("pager-on")) {
+      const room = i.clientHeight;
+      for (const child of Array.from(i.children)) {
+        const total = Array.from(child.getClientRects()).reduce((sum, r) => sum + r.height, 0);
+        child.toggleAttribute("data-tall", total > room + 1);
+      }
+      // Reading scrollWidth below lays the split out first, so the count is right.
+    }
     const n = Math.max(1, Math.round((i.scrollWidth + gap) / (o.clientWidth + gap)));
     setPages(n);
     setPage((p) => Math.min(p, n - 1));
-  }, [gapRem, columns]);
+  }, [gapRem, columns, keepWhole]);
 
   // Measure after every render's layout, and whenever the content changes or the window resizes.
   useLayoutEffect(() => {

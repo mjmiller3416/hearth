@@ -128,7 +128,7 @@ export function WeatherTile({
           <p className="font-display text-lead leading-tight text-fg">No town chosen yet</p>
           <p className="mt-1 text-small text-fg-soft">Pick one and the forecast shows here.</p>
           <Link
-            href="/settings"
+            href="/settings?s=home"
             className="mt-3 inline-flex min-h-10 items-center rounded-full bg-accent px-4 text-small font-semibold text-on-accent"
           >
             Choose in Settings

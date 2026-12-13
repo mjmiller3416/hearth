@@ -91,10 +91,9 @@ export function VoiceSettings() {
   else if (!data.available) note = "Voice recognition isn’t installed on the home server yet.";
 
   return (
-    <div className="flex flex-col gap-3 border-t border-line pt-5">
+    <div className="flex flex-col gap-3">
       <div>
-        <h3 className="text-body font-semibold text-fg">Voices</h3>
-        <p className="mt-1 text-small text-fg-soft">
+        <p className="text-small text-fg-soft">
           Teach {WAKE_WORD} each person&rsquo;s voice and she&rsquo;ll know who is talking, so kids get answers made for
           kids. It takes about three minutes. The recordings stay on the home server, never in Hearth or anywhere else.
         </p>

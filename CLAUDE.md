@@ -87,6 +87,12 @@ Run from PowerShell, or from WSL as
   `src/components/<area>/`. A server page can't hand a lucide icon (or any
   function) to a client component: put the icon-bearing markup in a client
   component (see `SettingsView`).
+- Settings is five groups (`SECTIONS` in `SettingsView.tsx`: Screens, Family &
+  home, Penelope, Sound & music, Connected apps; 2026-12-13, eleven cards in one
+  paged book felt fragmented). A list on the left on wide, a row of buttons on a
+  phone; the group is `?s=<key>` (set with `history.replaceState`), and
+  `?music=` (back from Spotify) opens Sound & music. A new settings card goes in
+  the group it belongs to, not a new group.
 - `src/app/api/**/route.ts`: every handler calls `requireDevice()` as its first
   statement (except the connector's, below). There is deliberately no middleware
   (README → Security). Handlers are thin: the rules live in
@@ -744,7 +750,9 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   Pager's whole area, never the content box (it slides off screen from page 2,
   so swipes on the background missed, 2026-12-13). Rows (`li`,
   `.page-keep`) and headings stay whole; `keepWhole` keeps every direct child
-  whole (Settings' cards). The content box must be block layout (multicol
+  whole (Settings' cards) unless it is taller than a page: Pager marks that one
+  `data-tall` and it splits, with `overflow: visible` (a clipping box can't be
+  split, so a tall tile used to run off the bottom, cut off). The content box must be block layout (multicol
   ignores `display:flex`): use `space-y-*`, not `gap-*`. `SheetBody` pages
   by itself. Don't add `overflow-y-auto` on wide. A phone page-scrolls.
 - The wall has no frosted glass: `<html data-device="wall">` (set before

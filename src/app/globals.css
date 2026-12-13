@@ -850,6 +850,16 @@
 .pager-on.pager-keep > * {
   break-inside: avoid;
 }
+/* ...except a child taller than a page (Pager marks it): it carries on onto
+   the next page, each piece with its own rounded corners and padding. A box
+   that clips (a tile's overflow: hidden) can't be split at all, so a split
+   one stops clipping. */
+.pager-on.pager-keep > [data-tall] {
+  break-inside: auto;
+  overflow: visible;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
 /* A heading is never the last line of a page. */
 .pager-on :is(h2, h3, h4, h5) {
   break-after: avoid;
