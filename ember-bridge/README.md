@@ -193,7 +193,7 @@ piece.
 Since 2026-12-13, with `stt_device: "cuda"`, speech to text takes about 0.12 seconds instead
 of 0.65 to 1.8, a puck's run works the words out while its recording travels to the hub and
 back, and the plain commands in `ember_bridge/quick.py` (pause, skip, louder, the time, a
-room's lights) are done without Claude at all.
+room's lights, the Christmas lights) are done without Claude at all.
 
 Three things keep it quick: a Claude process is started the moment a turn arrives, while
 the recording is still being transcribed, and is then kept for the conversation; the voice
@@ -255,12 +255,21 @@ a color (by name or red, green, blue) or a color temperature, for one light, sev
 all of them. Govee's API has no rooms or groups, so a room word such as "kitchen" picks
 every light with that word in its name: name the lights in the Govee app accordingly.
 
+Lights on a Govee smart plug count as a light when the plug's name says so ("Christmas
+Lights", "Desk Lamp"); they switch on and off and nothing else, and a plug named anything
+else is never touched. A light whose name doesn't say its room gets one from `LIGHT_ROOMS`
+in `govee.py` (the Christmas lights are in the living room; the Lights page has the same
+table in `src/lib/govee/types.ts`, so change both). A light's exact name picks that light
+alone, so "turn off the living room light" leaves the tree lit and "the living room
+lights" switches both. "The Christmas tree" finds the Christmas lights.
+
 The bridge keeps the list of lights for 10 minutes and stays under Govee's limits by
 waiting when it has to. The facts it relies on (the address, the header, the limits) are
 at the top of `ember_bridge/govee.py` with the pages they came from. The requests are
 tested against a fake. Against Govee itself (key set 2026-12-08), listing the lights and
-reading their state work (11 lights); turning one on or off, brightness, color and color
-temperature have not been tried yet.
+reading their state work (11 lights, and since 2026-12-13 the Christmas lights' plug, which
+took an on/off command: it was sent the state it was already in); brightness, color and
+color temperature have not been tried from the bridge yet.
 
 ## Who is speaking
 

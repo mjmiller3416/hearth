@@ -102,7 +102,8 @@ _VOICE_BACK = re.compile(
 
 _NOTHING = re.compile(r"(?:never ?mind|nevermind|cancel|forget it|nothing|no thanks|no thank you|not you)")
 
-_LIGHT = r"(?:lights?|lamps?)"
+#: "Tree": the Christmas lights, as people call them.
+_LIGHT = r"(?P<light>lights?|lamps?|tree)"
 _ON_OFF = r"(?P<on>on|off)"
 _LIGHTS: tuple[re.Pattern[str], ...] = (
     re.compile(rf"(?:turn|switch|shut|put|cut) {_ON_OFF} (?P<all>all (?:of )?)?(?:the )?(?P<room>[a-z' ]+? )?{_LIGHT}"),
@@ -120,8 +121,9 @@ class Quick:
     """One thing to do at once.
 
     `kind`: "music" (`action`: pause, resume, next, previous), "volume" (`action`: louder,
-    quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: room words or
-    ("all",)), "time", "date", or "nothing" (the person took it back).
+    quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: the words said for
+    them, such as ("kitchen lights",), or ("all",)), "time", "date", or "nothing" (the person
+    took it back).
     """
 
     kind: str
@@ -187,7 +189,10 @@ def match(words: str) -> Quick | None:
         everywhere = bool(found.group("all")) or room in _EVERYWHERE
         if not everywhere and not room:
             return None  # "the lights": which ones is a judgement, so Claude's
-        return Quick("lights", on=found.group("on") == "on", lights=("all",) if everywhere else (room,))
+        # The light word stays in: "living room light" is one light's exact name, "living
+        # room lights" is every light in the room (`pick_lights` tells them apart).
+        named = f"{room} {found.group('light')}"
+        return Quick("lights", on=found.group("on") == "on", lights=("all",) if everywhere else (named,))
     return None
 
 

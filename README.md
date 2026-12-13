@@ -226,7 +226,7 @@ components, and never reaches the browser bundle.
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Music | The household's own Spotify developer app (see Music). Unset: music is off, Ember has no music tools and Settings says it isn't set up. |
 | `HEARTH_MUSIC_EXPLICIT` | Music | `1` lets a song Spotify marks explicit be picked by name. Unset: those are skipped. |
 | `GOVEE_API_KEY` | Lights | The household's Govee developer key, for the Lights page. The Ember bridge holds the same key; a new key from Govee switches the old one off, so it goes to both. Unset: the Lights page says the lights aren't connected. |
-| `HEARTH_LIGHTS_MOCK` | Lights | Local dev only: eight pretend lights that keep changes in memory. Ignored in production. |
+| `HEARTH_LIGHTS_MOCK` | Lights | Local dev only: nine pretend lights (one on a plug) that keep changes in memory. Ignored in production. |
 
 ## Calendar (Phase 1)
 
@@ -486,6 +486,13 @@ a room is the lights' names without their numbers, so "Master Bedroom 1" to
 rooms. Each tile switches and dims its whole room and sets a white or a color;
 a room with several lights lists them, and tapping one opens it on its own.
 All on / All off are at the top. A light Govee can't reach shows as offline.
+
+Lights on a Govee smart plug count too, when the plug's name says they are
+lights ("Christmas Lights", "Desk Lamp"); any other plug is left alone. They
+only switch on and off, so in their room's tile they are a row with a switch.
+A light whose name doesn't say its room gets its room from `LIGHT_ROOMS` in
+`src/lib/govee/types.ts` (the Christmas lights are in the living room); the
+bridge's `govee.py` has the same table, so change both.
 
 - **Turn it on:** set `GOVEE_API_KEY` on Railway (the same key as the bridge's
   `govee_api_key`).

@@ -31,9 +31,11 @@ from ember_bridge.quick import Quick
         ("what's the time", Quick("time")),
         ("What day is it?", Quick("date")),
         ("never mind", Quick("nothing")),
-        ("Turn the living room light off.", Quick("lights", lights=("living room",), on=False)),
-        ("turn off the kitchen lights", Quick("lights", lights=("kitchen",), on=False)),
-        ("kitchen lights on", Quick("lights", lights=("kitchen",), on=True)),
+        ("Turn the living room light off.", Quick("lights", lights=("living room light",), on=False)),
+        ("turn off the kitchen lights", Quick("lights", lights=("kitchen lights",), on=False)),
+        ("kitchen lights on", Quick("lights", lights=("kitchen lights",), on=True)),
+        ("Turn on the Christmas lights.", Quick("lights", lights=("christmas lights",), on=True)),
+        ("turn the christmas tree off", Quick("lights", lights=("christmas tree",), on=False)),
         ("turn off all the lights", Quick("lights", lights=("all",), on=False)),
         ("Change your voice.", Quick("voice", "next")),
         ("can you try a different voice please", Quick("voice", "next")),
@@ -53,6 +55,7 @@ def test_a_plain_command_is_known(words: str, wanted: Quick) -> None:
         "what time is the game",
         "turn off the lights",  # which lights is a judgement
         "lights off",
+        "turn on the tree",
         "turn it off",  # the music, or the lamp she just turned on?
         "turn on the tv",
         "turn the lights to red",

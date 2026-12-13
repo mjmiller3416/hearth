@@ -7,9 +7,9 @@ export interface LightView {
   id: string;
   /** The name given in the Govee Home app, e.g. "Master Bedroom 2". */
   name: string;
-  /** The room it belongs to: its name without a trailing number ("Master Bedroom"). */
+  /** The room it belongs to (`roomOf`): "Master Bedroom", or one from LIGHT_ROOMS. */
   room: string;
-  /** Govee's model code, e.g. "H6008". */
+  /** Govee's model code, e.g. "H6008" (a bulb) or "H5083" (a plug with lights on it). */
   model: string;
   /** False when Govee says the light can't be reached (switched off at the wall, no Wi-Fi). */
   online: boolean;
@@ -20,8 +20,13 @@ export interface LightView {
   rgb: [number, number, number] | null;
   /** The white it shows, in Kelvin, when it is in white mode. */
   kelvin: number | null;
-  /** What it can do, and the Kelvin range it accepts (null: no whites). */
+  /** What it can do, and the Kelvin range it accepts (null: no whites). Lights on a plug can do none. */
   can: { brightness: boolean; color: boolean; kelvin: [number, number] | null };
+}
+
+/** True for lights on a plug: they switch on and off and nothing else. */
+export function onlySwitches(light: LightView): boolean {
+  return !light.can.brightness && !light.can.color && !light.can.kelvin;
 }
 
 export interface LightsPayload {
@@ -48,10 +53,32 @@ export interface LightsChangeResult extends LightsPayload {
   failed: { id: string; name: string; error: string }[];
 }
 
-/** The room a light belongs to: "Master Bedroom 2" → "Master Bedroom". */
+/** True when a plug's name says lights are on it ("Christmas Lights", "Desk Lamp"). */
+export function namesALight(name: string): boolean {
+  return /\b(?:lights?|lamps?)\b/i.test(name);
+}
+
+/**
+ * The room of a light whose name doesn't say it, by its name in lower case.
+ * Ember picks lights by the same rooms ("turn off the living room lights"):
+ * keep this in step with LIGHT_ROOMS in ember-bridge/ember_bridge/govee.py.
+ */
+export const LIGHT_ROOMS: Record<string, string> = {
+  "christmas lights": "Living room",
+};
+
+/**
+ * The room a light belongs to: LIGHT_ROOMS when its name is there, else its
+ * name without a number or the word "light" at the end
+ * ("Master Bedroom 2" → "Master Bedroom", "Living room light" → "Living room").
+ */
 export function roomOf(name: string): string {
-  const room = name.replace(/[\s#-]*\d+$/, "").trim();
-  return room || name.trim();
+  const tidy = name.trim().replace(/\s+/g, " ");
+  const known = LIGHT_ROOMS[tidy.toLowerCase()];
+  if (known) return known;
+  const room = tidy.replace(/[\s#-]*\d+$/, "").trim() || tidy;
+  // "Lamp" alone stays "Lamp": with the word gone there would be no room left.
+  return room.replace(/\s+(?:lights?|lamps?)$/i, "").trim() || room;
 }
 
 /** An approximate screen color for a white of `kelvin` (for the swatch and the glow). */
@@ -70,5 +97,7 @@ export function shownColor(light: LightView): [number, number, number] | null {
   if (!light.on) return null;
   if (light.kelvin) return kelvinToRgb(light.kelvin);
   if (light.rgb && light.rgb.some((v) => v > 0)) return light.rgb;
+  // Lights on a plug report no color: a warm glow says they are lit.
+  if (onlySwitches(light)) return kelvinToRgb(2700);
   return null;
 }

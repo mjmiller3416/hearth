@@ -1,4 +1,5 @@
 import { goveeBaseUrl, goveeKey } from "./config";
+import { namesALight } from "./types";
 
 // Govee's developer API (the same one the Ember bridge uses). SERVER-ONLY.
 //
@@ -14,6 +15,11 @@ import { goveeBaseUrl, goveeKey } from "./config";
 // Header `Govee-API-Key`. Limits: the device list 30 a minute per account;
 // control 2 a second per light; state 30 a minute per light. Past them, 429.
 // The key never leaves the server.
+//
+// A smart plug (`devices.types.socket`, only `powerSwitch`; the household's
+// H5083, checked 2026-12-13) counts as a light when its name says it is one
+// ("Christmas Lights"). Any other plug is left out, so "All off" never
+// switches off whatever else is plugged in around the house.
 
 const TIMEOUT_MS = 10_000;
 
@@ -21,6 +27,7 @@ const DEVICES_PATH = "/router/api/v1/user/devices";
 const STATE_PATH = "/router/api/v1/device/state";
 const CONTROL_PATH = "/router/api/v1/device/control";
 const LIGHT_TYPE = "devices.types.light";
+const SOCKET_TYPE = "devices.types.socket";
 
 export const CAP = {
   onOff: "devices.capabilities.on_off",
@@ -104,8 +111,13 @@ async function send(path: string, init: { method: "GET" | "POST"; body?: unknown
 /** The account's lights. Other kinds of Govee device are left out. */
 export async function listDevices(): Promise<GoveeDevice[]> {
   const body = await send(DEVICES_PATH, { method: "GET" });
+  return devicesFrom(body.data);
+}
+
+/** The lights in Govee's device list (its `data` array): the lights, and the plugs named as lights. */
+export function devicesFrom(data: unknown): GoveeDevice[] {
   const out: GoveeDevice[] = [];
-  for (const item of Array.isArray(body.data) ? body.data : []) {
+  for (const item of Array.isArray(data) ? data : []) {
     if (!item || typeof item !== "object") continue;
     const d = item as Record<string, unknown>;
     if (typeof d.sku !== "string" || typeof d.device !== "string") continue;
@@ -116,11 +128,13 @@ export async function listDevices(): Promise<GoveeDevice[]> {
       capabilities[c.instance] =
         c.parameters && typeof c.parameters === "object" ? (c.parameters as Record<string, unknown>) : {};
     }
-    // A device with no type counts as a light when it has a light's controls.
-    const isLight =
-      d.type === LIGHT_TYPE || (d.type == null && ("brightness" in capabilities || "colorRgb" in capabilities));
-    if (!isLight || !("powerSwitch" in capabilities)) continue;
     const name = typeof d.deviceName === "string" && d.deviceName.trim() ? d.deviceName.trim() : d.sku;
+    const isLight =
+      d.type === LIGHT_TYPE ||
+      // A device with no type counts as a light when it has a light's controls.
+      (d.type == null && ("brightness" in capabilities || "colorRgb" in capabilities)) ||
+      (d.type === SOCKET_TYPE && namesALight(name));
+    if (!isLight || !("powerSwitch" in capabilities)) continue;
     out.push({ sku: d.sku, device: d.device, name, capabilities });
   }
   return out;

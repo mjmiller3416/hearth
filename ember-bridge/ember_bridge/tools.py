@@ -29,8 +29,8 @@ from .wall import WallVolume
 MAX_TOOL_CALLS_PER_TURN = 12
 
 _LIGHTS_PARAM = {
-    "description": 'Which lights: a list of names from lights_list, or ["all"]. A room word such as '
-    '"kitchen" picks every light with that word in its name.',
+    "description": 'Which lights: a list of names from lights_list, or ["all"]. A light\'s exact name picks '
+    'that one light. A room such as "kitchen" picks every light in it (the word is in its name or its room).',
     "type": "array",
     "items": {"type": "string"},
     "minItems": 1,
@@ -47,8 +47,9 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
     {
         "name": "lights_list",
         "title": "List the lights",
-        "description": "The home's Govee lights: each one's name, whether it is on, its brightness and color, "
-        "and what it can do. Govee gives no rooms, only names. Call this first when unsure what a light is called.",
+        "description": "The home's Govee lights: each one's name, its room, whether it is on, its brightness and "
+        "color, and what it can do (nothing listed under `can`: lights on a plug, which only switch on and off). "
+        "Call this first when unsure what a light is called.",
         "inputSchema": _schema({}, []),
         "annotations": {"readOnlyHint": True},
     },

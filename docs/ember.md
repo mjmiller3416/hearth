@@ -198,7 +198,10 @@ an MCP tool: voice data never goes to ChatGPT.
    weather, timers.
 2. **Lights** (in the bridge, Govee's developer API): list, on/off, brightness,
    color, color temperature. Needs `govee_api_key` in the bridge's config;
-   without it the tools answer that the lights aren't set up.
+   without it the tools answer that the lights aren't set up. Lights on a
+   smart plug named as lights (the Christmas lights) are listed too, on and
+   off only. A light's exact name picks it alone; a room picks every light
+   in it.
 3. **The web**: Claude Code's own `WebSearch` and `WebFetch`.
 4. **The request box** (in the bridge, only when `requests_dir` is set):
    `send_request` writes a problem or an idea someone told her into a folder on

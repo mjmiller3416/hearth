@@ -340,7 +340,10 @@ Run from PowerShell, or from WSL as
     how a change to the hearing is tried on what the family really said.
   - **Commands done at once** (`quick.py`, used by `turn.py` before Claude):
     pause/resume/next/previous, louder/quieter/"volume five", the time, the
-    day, "never mind", a named room's lights on/off, "change your voice".
+    day, "never mind", a named room's or light's on/off (the light word is
+    passed on with the room: "living room light" is one light's exact name,
+    "living room lights" the whole room; "tree" is a light word, for the
+    Christmas lights), "change your voice".
     Whole-utterance patterns only; anything more ("play some Oasis", "the
     lights" with no room) is Claude's. When the detector heard the name but
     the transcript doesn't show it, up to three stray words in front are
@@ -471,14 +474,32 @@ Run from PowerShell, or from WSL as
   bridge's `govee.py`), `actions.ts` (cache: device list 10 min, states 20 s on
   `globalThis`; after a change it stores what it set instead of reading back;
   a brightness/white/color for an off light sends power on first),
-  `mock.ts` (`HEARTH_LIGHTS_MOCK=1`, keeps changes in memory), `types.ts`
-  (`roomOf`: a room is the name minus its trailing number). One route,
+  `mock.ts` (`HEARTH_LIGHTS_MOCK=1`, keeps changes in memory; written in
+  Govee's own device shape and run through the real filter, `devicesFrom`),
+  `types.ts` (`roomOf`: `LIGHT_ROOMS` first, else the name minus its trailing
+  number and a trailing "light"). One route,
   `/api/lights` (GET list, POST one change for `[ids] | "all"`), in
   `UNCOVERED_ROUTES`: the connector gets no house controls. Hook `useLights` in
   `useHub.ts` polls every 30 s only while the page is visible.
 - Key: `GOVEE_API_KEY` on Railway AND `govee_api_key` in the bridge's config,
   the same key. A new key from Govee switches the old one off: update both.
-- Govee facts (checked against the household account 2026-12-08): 11 lights
+- **Lights on a plug** (Mitchell 2026-12-13: "Add the Christmas lights in the
+  living room to the light controls"). A Govee smart plug
+  (`devices.types.socket`, only `powerSwitch`) is a light when its name says so
+  (`namesALight`: light/lights/lamp/lamps); any other plug is left out, so "all
+  off" never cuts whatever else is plugged in. A light whose name doesn't say
+  its room gets one from `LIGHT_ROOMS` (`"christmas lights": "Living room"`),
+  which exists twice and must stay in step: `src/lib/govee/types.ts` and
+  `ember-bridge/ember_bridge/govee.py`. On the page such a light is a switch in
+  its room's list (`onlySwitches`), with no sheet; the room's brightness and
+  colors go only to the lights that have them. By voice (`pick_lights`): a
+  light's exact name picks it alone, anything else picks every light whose name
+  OR room has the words, so "the living room light" leaves the tree lit and
+  "the living room lights" switches both. "Tree" is dropped like "lights", so
+  "the Christmas tree" finds them.
+- Govee facts (checked against the household account 2026-12-08, the plug
+  2026-12-13): 12 devices, 11 lights and one H5083 plug, "Christmas Lights",
+  whose state is `online` and `powerSwitch` only
   (H16B0, H600B, H6008); Kelvin ranges differ by model (1000-10000, 2700-6500,
   2000-9000), so whites are clamped per light; a light in white mode reports
   `colorRgb` 0. Limits: device list 30/min per account, state 30/min per light,

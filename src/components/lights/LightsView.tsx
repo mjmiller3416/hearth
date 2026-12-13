@@ -7,15 +7,18 @@ import { Page } from "@/components/ui/Page";
 import { Button, Toggle } from "@/components/ui/Button";
 import { EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
-import { kelvinToRgb, shownColor, type LightsChange, type LightView } from "@/lib/govee/types";
+import { kelvinToRgb, onlySwitches, shownColor, type LightsChange, type LightView } from "@/lib/govee/types";
 
 // The Lights page: the household's Govee lights, one tile per room.
 //
 // A room is the lights' names without their numbers ("Master Bedroom 1" to 3
-// are one room), so naming lights in the Govee Home app is how rooms are made.
+// are one room), so naming lights in the Govee Home app is how rooms are made;
+// a light whose name doesn't say its room gets one from LIGHT_ROOMS.
 // Each tile switches and dims its whole room and sets a white or a color for
 // it; a room with several lights lists them, and tapping one opens that light
-// on its own. Lights Govee can't reach are shown as offline and left alone.
+// on its own. Lights on a plug (the Christmas lights) only switch on and off,
+// so theirs is a switch right in the list. Lights Govee can't reach are shown
+// as offline and left alone.
 
 type Patch = Omit<LightsChange, "lights">;
 type Change = (targets: LightView[], patch: Patch) => Promise<void>;
@@ -178,6 +181,28 @@ function RoomTile({
           <ul className="flex flex-col gap-1.5">
             {lights.map((l) => {
               const color = shownColor(l);
+              const dot = (
+                <span
+                  aria-hidden
+                  className="size-4 shrink-0 rounded-full border-2 border-white/70"
+                  style={
+                    color
+                      ? { backgroundColor: css(color), boxShadow: `0 0 0.75rem ${css(color)}` }
+                      : { backgroundColor: "transparent" }
+                  }
+                />
+              );
+              const name = <span className="min-w-0 flex-1 truncate text-body font-semibold text-fg">{l.name}</span>;
+              // Lights on a plug have nothing to open: their one control is here.
+              if (onlySwitches(l) && l.online) {
+                return (
+                  <li key={l.id} className="flex min-h-12 w-full items-center gap-3 rounded-2xl bg-fill px-3.5">
+                    {dot}
+                    {name}
+                    <Toggle on={l.on} label={`${l.name} on`} onChange={(on) => void change([l], { power: on })} />
+                  </li>
+                );
+              }
               return (
                 <li key={l.id}>
                   <button
@@ -185,16 +210,8 @@ function RoomTile({
                     onClick={() => onOpen(l.id)}
                     className={`flex min-h-12 w-full items-center gap-3 rounded-2xl bg-fill px-3.5 text-left active:scale-[0.98] ${l.online ? "" : "opacity-60"}`}
                   >
-                    <span
-                      aria-hidden
-                      className="size-4 shrink-0 rounded-full border-2 border-white/70"
-                      style={
-                        color
-                          ? { backgroundColor: css(color), boxShadow: `0 0 0.75rem ${css(color)}` }
-                          : { backgroundColor: "transparent" }
-                      }
-                    />
-                    <span className="min-w-0 flex-1 truncate text-body font-semibold text-fg">{l.name}</span>
+                    {dot}
+                    {name}
                     <span className="shrink-0 text-small text-fg-soft">{describe(l)}</span>
                     <ChevronRight className="size-5 shrink-0 text-fg-faint" aria-hidden />
                   </button>
@@ -210,14 +227,16 @@ function RoomTile({
 
 /** Brightness, whites and colors for one or more lights (all online). */
 function Controls({ lights, change }: { lights: LightView[]; change: Change }) {
-  const on = lights.filter((l) => l.on);
   const dimmable = lights.filter((l) => l.can.brightness);
-  const level = on.length
-    ? Math.round(on.reduce((sum, l) => sum + (l.brightness ?? 100), 0) / on.length)
+  // The level is the dimmable lights' own: lights on a plug have none.
+  const lit = dimmable.filter((l) => l.on);
+  const level = lit.length
+    ? Math.round(lit.reduce((sum, l) => sum + (l.brightness ?? 100), 0) / lit.length)
     : 0;
   const whites = lights.filter((l) => l.can.kelvin);
   const colored = lights.filter((l) => l.can.color);
-  // The swatch that matches what every light here is showing, if they agree.
+  // The swatch that matches what every light here that has colors is showing, if they agree.
+  const on = lights.filter((l) => l.on && !onlySwitches(l));
   const allKelvin = on.length > 0 && on.every((l) => l.kelvin !== null) ? on.map((l) => l.kelvin as number) : null;
   const allRgb = on.length > 0 && on.every((l) => l.rgb !== null) ? on.map((l) => (l.rgb as number[]).join(",")) : null;
   const sameRgb = allRgb && allRgb.every((v) => v === allRgb[0]) ? allRgb[0] : null;

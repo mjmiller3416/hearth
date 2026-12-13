@@ -1,50 +1,64 @@
-import type { GoveeDevice, GoveeState } from "./client";
+import { devicesFrom, type GoveeDevice, type GoveeState } from "./client";
 
 // Pretend lights for development (HEARTH_LIGHTS_MOCK=1). Unlike the other
 // mocks these keep their changes, in process memory, so the page can be tried
 // end to end: switch a light off and it stays off until the server restarts.
-// Names follow the household's real Govee lights (2026-12-08), one offline.
+// Names follow the household's real Govee devices (2026-12-13), one offline.
+// They are written the way Govee's device list gives them and go through the
+// same filter as the real list (`devicesFrom`): the Christmas lights are on a
+// plug and count as a light, the fish tank's plug doesn't.
 
-const RANGE = (min: number, max: number) => ({ range: { min, max } });
+const RANGE = (min: number, max: number) => ({ range: { min, max, precision: 1 } });
+const cap = (instance: string, parameters: object = {}) => ({ instance, parameters });
 
-function device(device: string, name: string, sku: string, kelvin: [number, number]): GoveeDevice {
+function light(device: string, deviceName: string, sku: string, kelvin: [number, number]) {
   return {
     sku,
     device,
-    name,
-    capabilities: {
-      powerSwitch: {},
-      brightness: RANGE(1, 100),
-      colorRgb: RANGE(0, 16777215),
-      colorTemperatureK: RANGE(kelvin[0], kelvin[1]),
-    },
+    deviceName,
+    type: "devices.types.light",
+    capabilities: [
+      cap("powerSwitch"),
+      cap("brightness", RANGE(1, 100)),
+      cap("colorRgb", RANGE(0, 16777215)),
+      cap("colorTemperatureK", RANGE(kelvin[0], kelvin[1])),
+    ],
   };
 }
 
-const DEVICES: GoveeDevice[] = [
-  device("AA:00:00:00:00:00:00:01", "Living room light", "H16B0", [1000, 10000]),
-  device("AA:00:00:00:00:00:00:02", "Dining Room 1", "H600B", [2700, 6500]),
-  device("AA:00:00:00:00:00:00:03", "Dining Room 2", "H600B", [2700, 6500]),
-  device("AA:00:00:00:00:00:00:04", "Hallway", "H6008", [2000, 9000]),
-  device("AA:00:00:00:00:00:00:05", "Master Bedroom 1", "H6008", [2000, 9000]),
-  device("AA:00:00:00:00:00:00:06", "Master Bedroom 2", "H6008", [2000, 9000]),
-  device("AA:00:00:00:00:00:00:07", "Master Bedroom 3", "H6008", [2000, 9000]),
-  device("AA:00:00:00:00:00:00:08", "Bathroom", "H6008", [2000, 9000]),
-];
+function plug(device: string, deviceName: string) {
+  return { sku: "H5083", device, deviceName, type: "devices.types.socket", capabilities: [cap("powerSwitch")] };
+}
+
+const DEVICES: GoveeDevice[] = devicesFrom([
+  light("AA:00:00:00:00:00:00:01", "Living room light", "H16B0", [1000, 10000]),
+  light("AA:00:00:00:00:00:00:02", "Dining Room 1", "H600B", [2700, 6500]),
+  light("AA:00:00:00:00:00:00:03", "Dining Room 2", "H600B", [2700, 6500]),
+  light("AA:00:00:00:00:00:00:04", "Hallway", "H6008", [2000, 9000]),
+  light("AA:00:00:00:00:00:00:05", "Master Bedroom 1", "H6008", [2000, 9000]),
+  light("AA:00:00:00:00:00:00:06", "Master Bedroom 2", "H6008", [2000, 9000]),
+  light("AA:00:00:00:00:00:00:07", "Master Bedroom 3", "H6008", [2000, 9000]),
+  light("AA:00:00:00:00:00:00:08", "Bathroom", "H6008", [2000, 9000]),
+  plug("AA:00:00:00:00:00:00:09", "Christmas Lights"),
+  plug("AA:00:00:00:00:00:00:10", "Fish Tank"),
+]);
 
 const store = globalThis as unknown as { __hearthMockLights?: Map<string, GoveeState> };
 
 function states(): Map<string, GoveeState> {
   if (!store.__hearthMockLights) {
     store.__hearthMockLights = new Map(
-      DEVICES.map((d, i) => [
+      DEVICES.map((d, i): [string, GoveeState] => [
         d.device,
-        {
-          online: d.name !== "Hallway",
-          on: i % 3 !== 2,
-          brightness: 40 + ((i * 17) % 60),
-          ...(i === 0 ? { rgb: [255, 120, 0] as [number, number, number] } : { kelvin: 2700 + i * 300 }),
-        },
+        // A plug reports whether it is on, and nothing else.
+        !("brightness" in d.capabilities)
+          ? { online: true, on: true }
+          : {
+              online: d.name !== "Hallway",
+              on: i % 3 !== 2,
+              brightness: 40 + ((i * 17) % 60),
+              ...(i === 0 ? { rgb: [255, 120, 0] as [number, number, number] } : { kelvin: 2700 + i * 300 }),
+            },
       ]),
     );
   }

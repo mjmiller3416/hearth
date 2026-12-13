@@ -26,6 +26,7 @@ from ember_bridge.govee import (
     parse_kelvin,
     pick_lights,
     rgb_to_int,
+    room_of,
     state_request,
 )
 from ember_bridge.log import EmberLogger
@@ -201,6 +202,72 @@ def test_only_lights_are_listed() -> None:
     assert lights[0].limits("colorTemperatureK", 2000, 9000) == (2700, 6500)
 
 
+def plug(name: str, device: str) -> dict[str, Any]:
+    """A smart plug as Govee lists the household's H5083: a socket with a power switch and nothing else."""
+    return {"sku": "H5083", "device": device, "deviceName": name, "type": "devices.types.socket", "capabilities": [capability("on_off", "powerSwitch")]}
+
+
+#: The living room as it is: the light named for the room, and the Christmas lights on a plug.
+HOME = [
+    light("Living room light", "CC:01", sku="H16B0"),
+    light("Dining Room 1", "CC:02"),
+    light("Dining Room 2", "CC:03"),
+    plug("Christmas Lights", "CC:04"),
+    plug("Fish Tank", "CC:05"),
+]
+
+
+def test_a_plug_named_as_a_light_is_a_light_and_any_other_plug_is_left_alone() -> None:
+    lights = lights_from(HOME)
+    assert [l.name for l in lights] == ["Living room light", "Dining Room 1", "Dining Room 2", "Christmas Lights"]
+    tree = lights[-1]
+    assert tree.can("powerSwitch") and not tree.can("brightness") and not tree.can("colorRgb")
+    # "All the lights" never reaches whatever else is on a plug.
+    assert "Fish Tank" not in [l.name for l in pick_lights(lights, ["all"])]
+
+
+def test_rooms_come_from_names_and_the_christmas_lights_are_in_the_living_room() -> None:
+    assert room_of("Master Bedroom 2") == "Master Bedroom"
+    assert room_of("Living room light") == "Living room"
+    assert room_of("Hallway") == "Hallway"
+    assert room_of("Lamp") == "Lamp"  # nothing left without the word: the name is the room
+    assert room_of("Christmas Lights") == "Living room"
+    assert [l.room for l in lights_from(HOME)] == ["Living room", "Dining Room", "Dining Room", "Living room"]
+
+
+def test_a_lights_own_name_picks_it_alone_and_a_room_picks_everything_in_it() -> None:
+    lights = lights_from(HOME)
+    names = lambda wanted: [l.name for l in pick_lights(lights, wanted)]  # noqa: E731
+    assert names(["christmas lights"]) == ["Christmas Lights"]
+    assert names(["the Christmas tree"]) == ["Christmas Lights"]
+    assert names(["christmas"]) == ["Christmas Lights"]
+    # The light's exact name: that light, and the tree stays lit.
+    assert names(["living room light"]) == ["Living room light"]
+    assert names(["the living room light"]) == ["Living room light"]
+    # The room: everything in it.
+    assert names(["living room lights"]) == ["Living room light", "Christmas Lights"]
+    assert names(["living room"]) == ["Living room light", "Christmas Lights"]
+    assert names(["dining room lights"]) == ["Dining Room 1", "Dining Room 2"]
+    with pytest.raises(GoveeError, match="no light called fish tank"):
+        pick_lights(lights, ["fish tank"])
+
+
+def test_the_christmas_lights_switch_and_say_they_cannot_dim() -> None:
+    fake = FakeGovee(HOME)
+    client = client_for(fake)
+    done = asyncio.run(client.set_power(["christmas lights"], True))
+    assert done == {"changed": ["Christmas Lights"], "failed": []}
+    assert fake.controls() == [
+        {"sku": "H5083", "device": "CC:04", "capability": {"type": "devices.capabilities.on_off", "instance": "powerSwitch", "value": 1}}
+    ]
+    # Dimming the room dims the light that can, and says which one can't.
+    dimmed = asyncio.run(client.set_brightness(["living room"], 40))
+    assert dimmed["changed"] == ["Living room light"]
+    assert [f["name"] for f in dimmed["failed"]] == ["Christmas Lights"]
+    listed = {entry["name"]: entry for entry in asyncio.run(client.describe())}
+    assert listed["Christmas Lights"]["room"] == "Living room" and listed["Christmas Lights"]["can"] == []
+
+
 def test_picking_lights_by_name_word_or_all() -> None:
     lights = lights_from(DEVICES)
     assert [l.name for l in pick_lights(lights, ["all"])] == ["Kitchen Strip", "Kitchen Lamp", "Lincoln's Room"]
@@ -272,7 +339,7 @@ def test_listing_reads_each_lights_state() -> None:
     fake.power["AA:01"] = 1
     described = asyncio.run(client_for(fake).describe())
     assert described[0] == {
-        "name": "Kitchen Strip", "model": "H6008", "online": True, "on": True, "brightness": 40,
+        "name": "Kitchen Strip", "room": "Kitchen Strip", "model": "H6008", "online": True, "on": True, "brightness": 40,
         "rgb": [255, 136, 0], "can": ["brightness", "color", "color temperature"],
     }  # fmt: skip
     assert described[1]["on"] is False and described[1]["can"] == ["brightness"]

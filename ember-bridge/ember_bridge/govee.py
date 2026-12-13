@@ -19,7 +19,11 @@ Checked against Govee's own reference on 2026-12-08 (developer.govee.com):
   2 a second per device (burst 6); state 30 a minute per device. Past them: HTTP 429.
 
 The API gives no rooms or groups, only each light's name from the Govee Home app. So "the
-kitchen lights" works by name: every light whose name contains the word.
+kitchen lights" works by name: every light whose name contains the word. A light whose name
+doesn't say its room gets one from `LIGHT_ROOMS`.
+
+A smart plug (`devices.types.socket`: only `powerSwitch`) counts as a light when its name says
+it is one ("Christmas Lights"). Checked against the household's H5083 plug on 2026-12-13.
 
 Getting a key: Govee Home app, Profile, Settings, Apply for API Key. Making a new key
 switches the old one off (Govee's policy since 2026-05-15).
@@ -45,6 +49,8 @@ STATE_PATH = "/router/api/v1/device/state"
 CONTROL_PATH = "/router/api/v1/device/control"
 
 LIGHT_TYPE = "devices.types.light"
+#: A smart plug. It is a light when its name says so (`names_a_light`): it switches on and off only.
+SOCKET_TYPE = "devices.types.socket"
 CAP_ON_OFF = "devices.capabilities.on_off"
 CAP_RANGE = "devices.capabilities.range"
 CAP_COLOR = "devices.capabilities.color_setting"
@@ -101,6 +107,17 @@ TEMPERATURES: dict[str, int] = {
     "daylight": 6500,
     "bright white": 6500,
 }
+
+
+#: Words that say what a thing is, not which one or where ("kitchen lights" -> "kitchen").
+_LIGHT_WORDS = frozenset({"light", "lights", "lamp", "lamps"})
+#: Left out when a request's words are matched against names and rooms. "Tree": the Christmas
+#: lights are on one, and "the Christmas tree" is what people call them.
+_NOT_A_NAME = _LIGHT_WORDS | {"the", "tree"}
+
+#: The room of a light whose name doesn't say it, by its name in lower case. The Lights page
+#: groups by the same rooms: keep this in step with LIGHT_ROOMS in src/lib/govee/types.ts.
+LIGHT_ROOMS: dict[str, str] = {"christmas lights": "Living room"}
 
 
 class GoveeError(Exception):
@@ -194,6 +211,28 @@ def parse_kelvin(kelvin: Any = None, preset: Any = None) -> int:
     raise GoveeError("Say how warm or cool: a name like warm or daylight, or a number in Kelvin.")
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def names_a_light(name: str) -> bool:
+    """True when a plug's name says lights are on it ("Christmas Lights", "Desk Lamp")."""
+    return any(word in _LIGHT_WORDS for word in _words(name))
+
+
+def room_of(name: str) -> str:
+    """The room a light is in: `LIGHT_ROOMS` when its name is there, else its name without a
+    number or the word "light" at the end ("Master Bedroom 2" -> "Master Bedroom",
+    "Living room light" -> "Living room"). The same rule as `roomOf` on the Lights page."""
+    name = re.sub(r"\s+", " ", name.strip())
+    known = LIGHT_ROOMS.get(name.lower())
+    if known:
+        return known
+    room = re.sub(r"[\s#-]*\d+$", "", name).strip() or name
+    plain = re.sub(r"\s+(?:lights?|lamps?)$", "", room, flags=re.IGNORECASE).strip()
+    return plain or room
+
+
 @dataclass
 class Light:
     """One Govee light as the device list describes it."""
@@ -203,6 +242,11 @@ class Light:
     device: str
     #: capability instance -> its `parameters` (ranges and options).
     capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    @property
+    def room(self) -> str:
+        """The room it is in (`room_of`)."""
+        return room_of(self.name)
 
     def can(self, instance: str) -> bool:
         """True when the light has this control (powerSwitch, brightness, colorRgb, colorTemperatureK)."""
@@ -217,7 +261,8 @@ class Light:
 
 
 def lights_from(devices: Any) -> list[Light]:
-    """The lights in a device list (Govee's `data` array). Other kinds of device are left out."""
+    """The lights in a device list (Govee's `data` array): the lights, and the plugs named as
+    lights. Other kinds of device are left out."""
     lights: list[Light] = []
     for item in devices if isinstance(devices, list) else []:
         if not isinstance(item, dict) or not item.get("sku") or not item.get("device"):
@@ -228,14 +273,21 @@ def lights_from(devices: Any) -> list[Light]:
                 parameters = cap.get("parameters")
                 capabilities[cap["instance"]] = parameters if isinstance(parameters, dict) else {}
         kind = item.get("type")
-        # A device with no type is taken for a light when it has a light's controls.
-        is_light = kind == LIGHT_TYPE or (kind is None and ("brightness" in capabilities or "colorRgb" in capabilities))
+        name = item.get("deviceName")
+        name = name.strip() if isinstance(name, str) and name.strip() else str(item["sku"])
+        is_light = (
+            kind == LIGHT_TYPE
+            # A device with no type is taken for a light when it has a light's controls.
+            or (kind is None and ("brightness" in capabilities or "colorRgb" in capabilities))
+            # A plug is a light when its name says so; any other plug is left alone, so "all
+            # the lights off" never switches off whatever else is plugged in around the house.
+            or (kind == SOCKET_TYPE and names_a_light(name))
+        )
         if not is_light or "powerSwitch" not in capabilities:
             continue
-        name = item.get("deviceName")
         lights.append(
             Light(
-                name=name.strip() if isinstance(name, str) and name.strip() else str(item["sku"]),
+                name=name,
                 sku=str(item["sku"]),
                 device=str(item["device"]),
                 capabilities=capabilities,
@@ -244,12 +296,10 @@ def lights_from(devices: Any) -> list[Light]:
     return lights
 
 
-def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
-
-
 def pick_lights(lights: list[Light], wanted: Any) -> list[Light]:
-    """The lights a request names: "all", or names (exact first, then every light containing the words)."""
+    """The lights a request names: "all", or names. A light's exact name picks that one light
+    ("living room light"); otherwise every light whose name or room has the words ("the living
+    room lights": the light named for the room and the Christmas lights that are in it)."""
     if isinstance(wanted, str):
         wanted = [wanted]
     if not isinstance(wanted, list) or not wanted or not all(isinstance(w, str) and w.strip() for w in wanted):
@@ -260,11 +310,15 @@ def pick_lights(lights: list[Light], wanted: Any) -> list[Light]:
         return list(lights)
     chosen: list[Light] = []
     for want in wanted:
-        target = " ".join(_words(want))
-        exact = [light for light in lights if " ".join(_words(light.name)) == target]
-        # "kitchen lights" -> every light whose name has the word "kitchen".
-        asked = [w for w in _words(want) if w not in ("light", "lights", "lamp", "lamps", "the")] or _words(want)
-        partial = [light for light in lights if all(word in _words(light.name) for word in asked)]
+        target = [w for w in _words(want) if w != "the"]
+        exact = [light for light in lights if [w for w in _words(light.name) if w != "the"] == target]
+        # "kitchen lights" -> every light whose name, or whose room, has the word "kitchen".
+        asked = [w for w in _words(want) if w not in _NOT_A_NAME] or _words(want)
+        partial = [
+            light
+            for light in lights
+            if all(word in _words(light.name) for word in asked) or all(word in _words(light.room) for word in asked)
+        ]
         found = exact or partial
         if not found:
             names = ", ".join(light.name for light in lights)
@@ -440,10 +494,11 @@ class GoveeClient:
     # ------------------------------------------------------------------ what the tools do
 
     async def describe(self) -> list[dict[str, Any]]:
-        """Every light with its name, whether it is on, and what it can do."""
+        """Every light with its name, its room, whether it is on, and what it can do (nothing
+        listed: it only switches on and off)."""
 
         async def one(light: Light) -> dict[str, Any]:
-            entry: dict[str, Any] = {"name": light.name, "model": light.sku}
+            entry: dict[str, Any] = {"name": light.name, "room": light.room, "model": light.sku}
             try:
                 entry.update(await self.state(light))
             except GoveeError as exc:

@@ -598,7 +598,25 @@ async function run() {
     const lightsRes = await req("/api/lights", { headers: cookie });
     const lightsBody = await lightsRes.json();
     const all = lightsBody.lights ?? [];
-    check("wall: GET /api/lights lists the mock lights", lightsRes.status === 200 && lightsBody.configured === true && all.length === 8);
+    check("wall: GET /api/lights lists the mock lights", lightsRes.status === 200 && lightsBody.configured === true && all.length === 9);
+    const tree = all.find((l) => l.name === "Christmas Lights");
+    check("wall: a plug named as a light is a light that only switches",
+      tree && tree.model === "H5083" && tree.on === true && tree.brightness === null &&
+      tree.can.brightness === false && tree.can.color === false && tree.can.kelvin === null);
+    check("wall: a plug that isn't named as a light is left out", !all.some((l) => l.name === "Fish Tank"));
+    check("wall: the Christmas lights are in the living room, with the light named for it",
+      tree?.room === "Living room" && all.filter((l) => l.room === "Living room").map((l) => l.name).join() === "Living room light,Christmas Lights");
+    const treeOff = await (await jsonPost("/api/lights", "POST", { lights: [tree.id], power: false })).json();
+    check("wall: the Christmas lights switch off on their own",
+      treeOff.failed.length === 0 && treeOff.lights.find((l) => l.id === tree.id).on === false &&
+      treeOff.lights.find((l) => l.name === "Living room light").on === true);
+    const treeDim = await jsonPost("/api/lights", "POST", { lights: [tree.id], brightness: 50 });
+    check("wall: lights on a plug can't be dimmed → 400", treeDim.status === 400 && /can't do that/.test((await treeDim.json()).error));
+    const roomDim = await (await jsonPost("/api/lights", "POST", { lights: all.filter((l) => l.room === "Living room").map((l) => l.id), brightness: 60 })).json();
+    check("wall: dimming their room dims the light that can and names the one that can't",
+      roomDim.lights.find((l) => l.name === "Living room light").brightness === 60 &&
+      roomDim.failed.length === 1 && roomDim.failed[0].name === "Christmas Lights" &&
+      roomDim.lights.find((l) => l.id === tree.id).on === false);
     const bedroom = all.filter((l) => l.room === "Master Bedroom");
     check("wall: lights are grouped into rooms by name", bedroom.length === 3);
     const hall = all.find((l) => l.name === "Hallway");
