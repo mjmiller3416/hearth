@@ -740,7 +740,9 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   NOTHING SCROLLS (the family's ask, 2026-12-13): a panel or sheet whose
   content doesn't fit wraps it in `Pager` (`src/components/ui/Pager.tsx`),
   which fixes the height and lays the content out in CSS columns, turned with
-  a sideways swipe or the dots like a book's pages. Rows (`li`,
+  a sideways swipe or the dots like a book's pages. The swipe is caught on the
+  Pager's whole area, never the content box (it slides off screen from page 2,
+  so swipes on the background missed, 2026-12-13). Rows (`li`,
   `.page-keep`) and headings stay whole; `keepWhole` keeps every direct child
   whole (Settings' cards). The content box must be block layout (multicol
   ignores `display:flex`): use `space-y-*`, not `gap-*`. `SheetBody` pages

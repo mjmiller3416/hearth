@@ -113,7 +113,40 @@ export function Pager({
   const turn = (to: number) => setPage(Math.max(0, Math.min(pages - 1, to)));
 
   return (
-    <div ref={outer} className="relative flex min-h-0 flex-1 flex-col wide:h-full wide:overflow-hidden wide:touch-pan-y">
+    // The swipe is caught on the whole area, not just the content box: the
+    // content box is one page wide and slides left as the pages turn, so from
+    // page 2 on its own box is off screen and only the cards stick out of it.
+    // A swipe that started on the background between or under them used to go
+    // nowhere (Mitchell, via Penelope, 2026-12-13).
+    <div
+      ref={outer}
+      className="relative flex min-h-0 flex-1 flex-col wide:h-full wide:overflow-hidden wide:touch-pan-y"
+      onPointerDown={(e) => {
+        // A swipe whose click never reached here must not eat the next tap.
+        swallowClick.current = false;
+        if (!paged || pages < 2) return;
+        swipe.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      }}
+      onPointerUp={(e) => {
+        const start = swipe.current;
+        swipe.current = null;
+        if (!start || start.id !== e.pointerId) return;
+        const dx = e.clientX - start.x;
+        const dy = e.clientY - start.y;
+        if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+        swallowClick.current = true;
+        turn(page + (dx < 0 ? 1 : -1));
+      }}
+      onPointerCancel={() => {
+        swipe.current = null;
+      }}
+      onClickCapture={(e) => {
+        if (!swallowClick.current) return;
+        swallowClick.current = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
       <div
         ref={inner}
         className={`pager-content ${paged ? "pager-on" : ""} ${keepWhole ? "pager-keep" : ""} ${className}`}
@@ -127,29 +160,6 @@ export function Pager({
               }
             : undefined
         }
-        onPointerDown={(e) => {
-          if (!paged || pages < 2) return;
-          swipe.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
-        }}
-        onPointerUp={(e) => {
-          const start = swipe.current;
-          swipe.current = null;
-          if (!start || start.id !== e.pointerId) return;
-          const dx = e.clientX - start.x;
-          const dy = e.clientY - start.y;
-          if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-          swallowClick.current = true;
-          turn(page + (dx < 0 ? 1 : -1));
-        }}
-        onPointerCancel={() => {
-          swipe.current = null;
-        }}
-        onClickCapture={(e) => {
-          if (!swallowClick.current) return;
-          swallowClick.current = false;
-          e.preventDefault();
-          e.stopPropagation();
-        }}
       >
         {children}
       </div>
