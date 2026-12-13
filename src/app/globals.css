@@ -653,6 +653,11 @@
 .fun-bubble {
   animation: hearth-bob 9s ease-in-out infinite alternate;
 }
+/* On the wall the bubbles stay put: sixteen drifting ones held Chores at ~43 fps
+   on the tablet (60 still), measured over adb 2026-12-13. */
+:root[data-device="wall"] .fun-bubble {
+  animation: none;
+}
 @keyframes hearth-bob {
   from {
     transform: translate3d(0, 0, 0) scale(1);
