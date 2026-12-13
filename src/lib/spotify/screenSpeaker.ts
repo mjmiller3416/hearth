@@ -125,6 +125,19 @@ let restarts = 0;
 /** This browser can't do protected playback at all: starting again won't help. */
 let hopeless = false;
 let sdk: Promise<void> | null = null;
+/**
+ * Set once the bridge says this screen's own volume is the room's one knob (the puck's dial,
+ * "Penelope, louder"): the player then comes back from every ducking to `START_VOLUME`, not
+ * to wherever it was. An evening of "turn it down" had left it at 20 of 100, with no way
+ * left to bring it back by voice.
+ */
+let restAt: number | null = null;
+
+/** The screen's own volume is the room's knob: this player keeps to its usual level. */
+export function restScreenSpeaker(): void {
+  restAt = START_VOLUME;
+}
+
 /** The volume before Ember ducked it, or null when it isn't ducked. */
 let ducked: { from: number; to: number } | null = null;
 /** Whether Ember wants the music down; the volume follows it one change at a time. */
@@ -465,10 +478,11 @@ async function settleDuck(): Promise<void> {
   }
   try {
     if (duckWanted && !ducked) {
-      const from = await p.getVolume();
+      const current = await p.getVolume();
+      const from = restAt ?? current;
       const to = from * DUCK_TO;
       ducked = { from, to };
-      await glide(p, from, to, DUCK_DOWN_MS);
+      await glide(p, current, to, DUCK_DOWN_MS);
     } else if (!duckWanted && ducked) {
       const { from, to } = ducked;
       ducked = null;

@@ -90,3 +90,50 @@ def test_a_wrong_password_is_a_failure_not_a_level(tmp_path: Path) -> None:
     settings.write_text(json.dumps({"tablet_ip": "192.0.2.20", "remote_admin_password": "wrong"}))
     wall = WallVolume(str(settings), EmberLogger("ember-test", "error"), client=httpx.AsyncClient(transport=httpx.MockTransport(tablet.handle)))
     assert asyncio.run(wall.get()) is None and asyncio.run(wall.set(80)) is None and tablet.level == 46
+
+
+class MusicHub:
+    """Hearth, as far as the music tools go: it names the speaker the music went to."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.speaker = "Hearth Wall"
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        return [{"name": "play_music", "description": "x"}, {"name": "control_music", "description": "x"}]
+
+    async def call_tool(self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None) -> dict[str, Any]:
+        self.calls.append((name, arguments))
+        return {"ok": True, "status": 200, "result": {"done": arguments.get("action", "play"), "speaker": self.speaker}}
+
+
+def test_music_carried_to_another_speaker_keeps_its_own_volume(tmp_path: Path) -> None:
+    """ "Louder" moves the wall's volume while the music is the wall's (or nobody knows whose);
+    music sent to another speaker is turned up there, by Hearth, as before."""
+    from ember_bridge.govee import GoveeClient
+    from ember_bridge.tools import ToolRegistry, TurnContext
+
+    log = EmberLogger("ember-test", "error")
+    tablet, hub = FakeTablet(46), MusicHub()
+
+    async def scenario() -> list[int]:
+        wall = wall_for(tablet, tmp_path)
+        registry = ToolRegistry(hub, GoveeClient("", log), log, None, wall)  # type: ignore[arg-type]
+        await registry.refresh()
+        levels = []
+        louder = {"action": "louder"}
+        await registry.run(TurnContext(turn_id="t_1"), "control_music", louder)  # nothing known: the wall's
+        levels.append(tablet.level)
+        await registry.run(TurnContext(turn_id="t_2"), "play_music", {"query": "Oasis", "kind": "artist"})
+        await registry.run(TurnContext(turn_id="t_3"), "control_music", louder)  # on the wall: the wall's
+        levels.append(tablet.level)
+        hub.speaker = "Dining Room Echo Dot"
+        await registry.run(TurnContext(turn_id="t_4"), "control_music", {"action": "move", "speaker": "dining room"})
+        await registry.run(TurnContext(turn_id="t_5"), "control_music", louder)  # elsewhere: Hearth's
+        levels.append(tablet.level)
+        await wall.aclose()
+        return levels
+
+    levels = asyncio.run(scenario())
+    assert levels[0] > 46 and levels[1] > levels[0] and levels[2] == levels[1]
+    assert [call for call in hub.calls if call[1] == {"action": "louder"}] == [("control_music", {"action": "louder"})]

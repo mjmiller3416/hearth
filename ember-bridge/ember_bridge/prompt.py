@@ -112,6 +112,19 @@ def turn_note(turn: dict[str, Any]) -> str:
             "and whenever you are not sure (half a sentence, something that makes no sense as a reply to you), "
             f"answer with only the word {PASS_WORD} and nothing else."
         )
+    elif turn.get("heard") == "unsure":
+        # The name detector started the recording, but her name is not in the words: a TV
+        # sets it off now and then (five times in 25 minutes on 2026-12-13), and so does a
+        # name that speech to text wrote as something else.
+        lines.append(
+            "The home's microphone thought it heard your name just before these words, but speech to text did not "
+            "write it. Either it wrote your name wrongly (the first word or two may be it: another name, or words "
+            "that sound a little like Penelope), or the sound came from the TV or from people talking to each "
+            "other. Leave the first word or two aside and look at the rest. When the rest is a complete question "
+            "or request of the kind people ask a voice assistant, it was for you: answer it. When it is a piece of "
+            "conversation, a line from a show, or half a sentence, or you are not sure, answer with only the word "
+            f"{PASS_WORD} and nothing else."
+        )
     else:
         # Said to her (by name, by a tap, or in answer to her question). After an evening of
         # overheard words a conversation is full of PASS, and she once answered it to a

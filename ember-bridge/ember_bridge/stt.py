@@ -123,6 +123,12 @@ class Transcriber:
         self._busy = threading.Lock()  # one transcription at a time: they would only share the cores
         self._recent: dict[bytes, tuple[float, "asyncio.Future[str]"]] = {}
 
+    @property
+    def fast(self) -> bool:
+        """True while the graphics card's model is answering: a clip takes about a tenth of a
+        second, quick enough to check a detected name against its words before listening."""
+        return self._gpu is not None
+
     def _load_gpu(self) -> None:
         """Load the GPU model, or note when to try again. Called under `_load_lock`."""
         if self.device != "cuda" or self._gpu is not None or time.monotonic() < self._gpu_retry_at:

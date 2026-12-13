@@ -327,6 +327,12 @@ class TurnRunner:
         # they are not shown, and the start of the reply is held back, until it is known not
         # to be the pass word. People talking to each other never appear on the wall.
         overheard = turn.get("heard") == "open" and bool(words)
+        if stray and words:
+            # Her name was detected but is not in the words: it may have been the TV. Claude
+            # is told so, and may pass; nothing is shown or said unless she answers.
+            overheard = True
+            turn = {**turn, "heard": "unsure"}
+            record["unsure"] = True
         shown = not overheard
 
         def show_heard() -> None:

@@ -149,6 +149,17 @@ ROOM_LOUD_SHARE = 0.4
 DUCK_SETTLE_SECONDS = 0.8
 #: How long before the name the room's own level is measured.
 ROOM_LOOK_SECONDS = 1.5
+#: A name the detector scored at least this high is taken at its word. Under it, the last
+#: `NAME_CHECK_SECONDS` are transcribed first and the run begins only if her name is in the
+#: words. A TV set the detector off five times in 25 minutes on 2026-12-13, three of them at
+#: 3.5 or under; of 44 real wakes that evening 3 were under 3.5 and 19 under 4. The check
+#: must stay narrow: the family's own "Penelope" is written as her name 66 times in 68 in a
+#: quiet room, but only about half the time with music or talk 5 to 10 dB under the voice,
+#: so at 4.0 it would have refused about one real wake in five whenever the TV is on.
+#: Only when speech to text is on the graphics card (a tenth of a second); on the CPU the
+#: check would take longer than the name.
+SURE_NAME_SCORE = 3.6
+NAME_CHECK_SECONDS = 2.0
 #: After the dial stops turning, the puck's own volume number is set to the wall's.
 DIAL_SETTLE_SECONDS = 1.5
 #: The wall's volume is read again this often, so the puck's dial starts from where it is.
@@ -934,7 +945,12 @@ class PuckRun:
         try:
             # A run begun by her name gets the "heard you" sound from the screen's speaker
             # (Mitchell, 2026-12-13: every sound from the WONDERBOOM, the puck's own never).
-            screens = await self.parts.hub.relay_event(device, "wake", sound=self.wake_word == "name")
+            # With the wall's volume as the room's one knob, the wall is told so: its music
+            # player then keeps to its usual level (it was left at 20 of 100 by an evening
+            # of "turn it down" that, until then, had turned the music's own volume).
+            registry = getattr(self.parts, "registry", None)
+            one_volume = bool(registry is not None and registry.wall.configured)
+            screens = await self.parts.hub.relay_event(device, "wake", sound=self.wake_word == "name", one_volume=one_volume)
         except (HubUnavailable, HubRefused) as exc:
             self.log.warning("satellite.relay_unavailable", device=device, why=str(exc)[:120])
             return 0
@@ -1358,6 +1374,8 @@ class Satellite:
         self._stream_keeper: asyncio.Task[None] | None = None
         #: The firmware has the "heard you" sound action.
         self._can_chime = False
+        #: A weak detection of the name being checked against the words (`_check_name`).
+        self._name_check: asyncio.Task[None] | None = None
         #: The last conversation and until when (monotonic) the next question joins it.
         self._conversation: tuple[str, float] | None = None
         #: How loud the last person to speak was (RMS) and until when (monotonic) that counts.
@@ -1528,6 +1546,9 @@ class Satellite:
             if self._volume_keeper is not None:
                 self._volume_keeper.cancel()
                 self._volume_keeper = None
+            if self._name_check is not None:
+                self._name_check.cancel()
+                self._name_check = None
             wall = self.parts.registry.wall
             if self._wall_changed in wall.listeners:
                 wall.listeners.remove(self._wall_changed)
@@ -1748,12 +1769,47 @@ class Satellite:
         if self.hushed or not self.stream_mode:
             return
         run = self.current
+        if run is not None and not run._closed and run._listening:
+            return  # already listening: the name is part of what is being said
+        if score < SURE_NAME_SCORE and self.watch is not None and getattr(self.parts.stt, "fast", False):
+            # Not sure enough to take the detector's word: the words decide.
+            if self._name_check is None or self._name_check.done():
+                heard = self.watch.recent(NAME_CHECK_SECONDS)
+                self._name_check = asyncio.create_task(self._check_name(score, heard), name="ember-satellite-name-check")
+            return
+        self._take_name(score)
+
+    async def _check_name(self, score: float, heard: bytes) -> None:
+        """Begin a run for a weakly detected name only when her name is in what was said."""
+        recording = pcm_to_wav(heard)
+        try:
+            words = await self.parts.stt.transcribe(recording)
+        except SttError:
+            words = None  # the check can't be made: the detector's word stands
+        if words is not None and not has_name(words):
+            self.log.info("satellite.name_unconfirmed", score=round(score, 2), chars=len(words))
+            self.log.debug("satellite.name_unconfirmed_words", text=words)
+            usage = self.parts.usage
+            if usage is not None and usage.on:
+                usage.record(
+                    "run", "s_" + secrets.token_hex(8),
+                    {"satellite": self.settings.name, "cause": "name", "outcome": "not her name", "name_score": round(score, 2), "name_words": words},
+                    recording,
+                )  # fmt: skip
+            return
+        self._take_name(score, words or "")
+
+    def _take_name(self, score: float, words: str = "") -> None:
+        """The name was said: begin listening (and interrupt her if she is talking)."""
+        if self.hushed or not self.stream_mode:
+            return
+        run = self.current
         if run is not None and not run._closed:
             if run._listening:
-                return  # already listening: the name is part of what is being said
+                return
             # She is thinking or talking: the name interrupts her, as "Alexa" does Alexa.
             run.stop("the name was said")
-        self.log.info("satellite.name_heard", score=round(score, 2))
+        self.log.info("satellite.name_heard", score=round(score, 2), confirmed=bool(words))
         self._begin("name", score=score)
 
     def _begin(self, cause: str, conversation: str = "", asked: bool = False, score: float = 0.0) -> None:

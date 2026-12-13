@@ -100,6 +100,8 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+#: The wall's own music player, as Hearth names it (`SCREEN_SPEAKER_NAMES.wall`).
+WALL_SPEAKER = "Hearth Wall"
 #: `control_music` actions that are about loudness: with the wall's volume set up they
 #: change the tablet's own volume (everything the speaker plays), not the music's alone.
 _VOLUME_ACTIONS = frozenset({"louder", "quieter", "volume"})
@@ -171,6 +173,9 @@ class ToolRegistry:
         self.log = log
         #: The wall tablet's volume. Not set up (the default): loudness is the music's own.
         self.wall = wall or WallVolume("", log)
+        #: The speaker the music was last sent to, as Hearth named it (None: not known, so
+        #: the wall's). Music carried to another speaker keeps its own volume control.
+        self.music_speaker: str | None = None
         #: The request box. Not set up (the default): its tool isn't offered.
         self.requests = requests or RequestBox("", log)
         self._hub_tools: list[dict[str, Any]] = []
@@ -223,7 +228,12 @@ class ToolRegistry:
             result = await self._light(name, arguments)
         elif name in REQUEST_TOOL_NAMES:
             result = self.requests.add(arguments, turn.turn, turn.device)
-        elif name == "control_music" and arguments.get("action") in _VOLUME_ACTIONS and self.wall.configured:
+        elif (
+            name == "control_music"
+            and arguments.get("action") in _VOLUME_ACTIONS
+            and self.wall.configured
+            and self.music_speaker in (None, WALL_SPEAKER)
+        ):
             result = await self._volume(arguments)
         if result is None:
             result = await self._hearth(turn, name, arguments)
@@ -262,7 +272,10 @@ class ToolRegistry:
         except HubRefused as exc:
             return ToolResult(f"Hearth refused the request ({exc.status}), so this was NOT done.", True)
         if answer.get("ok") is True:
-            return ToolResult(_as_text(answer.get("result")))
+            done = answer.get("result")
+            if name in ("play_music", "control_music") and isinstance(done, dict) and isinstance(done.get("speaker"), str):
+                self.music_speaker = done["speaker"]
+            return ToolResult(_as_text(done))
         error = answer.get("error")
         status = answer.get("status")
         return ToolResult(

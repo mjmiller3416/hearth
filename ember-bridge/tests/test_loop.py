@@ -543,3 +543,29 @@ def test_the_voice_is_changed_by_asking_and_the_choice_is_kept(hub: FakeHub, voi
         hub.wait_done(only)
         assert plain.bridge.voice.voice == "Nora"
     assert hub.said(only) == "I only have the one voice."
+
+
+def test_a_name_heard_where_none_was_said_is_claudes_to_judge(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """The detector started the recording but her name isn't in the words (a TV does that):
+    Claude is told so and may pass, and then nothing is shown, said or listened on for."""
+    brain = FakeBrain(lambda words: reply("PASS") if "right back" in words else reply("Rome."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()) as bridge:
+        tv = hub.add_turn(audio_b64=recording("we'll be right back after these messages"), heard="named")
+        events = hub.wait_done(tv)
+        asked = hub.add_turn(audio_b64=recording("Melody, what's the capital of Italy"), heard="named")
+        hub.wait_done(asked)
+        passed = set(bridge.bridge.passed)
+
+    assert events == [{"type": "done", "spoken": False, "expects_reply": False}] and tv in passed
+    assert [turn["heard"] for turn in brain.turns] == ["unsure", "unsure"], "Claude is told the name wasn't in the words"
+    assert hub.events(asked)[0] == {"type": "heard", "text": "Melody, what's the capital of Italy"}
+    assert hub.said(asked) == "Rome." and [s["text"] for s in voice.speaks] == ["Rome."]
+
+
+def test_the_note_for_a_name_that_is_not_in_the_words() -> None:
+    from ember_bridge.prompt import turn_note
+
+    unsure = turn_note({"heard": "unsure", "device": "wall"})
+    assert "thought it heard your name" in unsure and "PASS" in unsure and "Never answer PASS" not in unsure
+    assert "Never answer PASS here" in turn_note({"heard": "named", "device": "wall"})
+    assert "Never answer PASS here" in turn_note({"device": "wall"})

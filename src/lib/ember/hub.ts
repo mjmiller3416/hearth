@@ -90,8 +90,12 @@ export interface Turn {
  * stopped it at the puck (`stop`).
  */
 export type RelayMessage =
-  /** `sound`: play the "heard you" sound (a wake by name, not the listening after an answer). */
-  | { type: "wake"; sound?: boolean }
+  /**
+   * `sound`: play the "heard you" sound (a wake by name, not the listening after an answer).
+   * `oneVolume`: the screen's own volume is the room's one knob, so its music player keeps
+   * to its usual level.
+   */
+  | { type: "wake"; sound?: boolean; oneVolume?: boolean }
   | { type: "turn"; id: string; conversation: string }
   | { type: "idle" }
   | { type: "stop"; id: string };

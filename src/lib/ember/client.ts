@@ -1,6 +1,6 @@
 import { Microphone, MicError, SpeechPlayer } from "./audio";
 import { wakeScreen } from "@/lib/screenSchedule";
-import { EMBER_CHANGED_EVENT, EMBER_QUIET_END_EVENT, type EmberEvent, type EmberStatus } from "./types";
+import { EMBER_CHANGED_EVENT, EMBER_ONE_VOLUME_EVENT, EMBER_QUIET_END_EVENT, type EmberEvent, type EmberStatus } from "./types";
 
 // Ember on a screen: one conversation at a time, from the tap (or the name)
 // to the last spoken word. CLIENT-ONLY.
@@ -323,7 +323,7 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean; relay
 
 /** The relay stream's messages (`RelayMessage` in lib/ember/hub.ts). */
 type RelayMessage =
-  | { type: "wake"; sound?: boolean }
+  | { type: "wake"; sound?: boolean; oneVolume?: boolean }
   | { type: "turn"; id: string; conversation: string }
   | { type: "idle" }
   | { type: "stop"; id: string };
@@ -356,6 +356,8 @@ function onRelay(message: RelayMessage): void {
       wakeScreen();
       clearTimeout(lingerTimer);
       relayListening = true;
+      // Before the music is turned down for her: it comes back up to its usual level.
+      if (message.oneVolume) window.dispatchEvent(new Event(EMBER_ONE_VOLUME_EVENT));
       // The "heard you" sound comes from this screen (the room's speaker), not the puck.
       if (message.sound) void player?.unlock().then(() => player?.heardYou()).catch(() => {});
       set({ phase: "listening", open: true, heard: "", reply: "", label: null, error: null, speakerName: null });

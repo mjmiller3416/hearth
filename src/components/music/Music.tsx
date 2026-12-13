@@ -7,13 +7,14 @@ import { useEmber } from "@/components/ember/Ember";
 import { Button, IconButton } from "@/components/ui/Button";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { useUpstream } from "@/hooks/useUpstream";
-import { EMBER_CHANGED_EVENT, EMBER_QUIET_END_EVENT } from "@/lib/ember/types";
+import { EMBER_CHANGED_EVENT, EMBER_ONE_VOLUME_EVENT, EMBER_QUIET_END_EVENT } from "@/lib/ember/types";
 import { useDeviceClass, useMounted, usePref } from "@/lib/prefs";
 import {
   activateScreenSpeaker,
   checkScreenSpeaker,
   duckScreenSpeaker,
   getScreenSpeaker,
+  restScreenSpeaker,
   SCREEN_SPEAKER_OFF,
   startScreenSpeaker,
   stopScreenSpeaker,
@@ -155,7 +156,12 @@ function ScreenSpeakerMount({ connected }: { connected: boolean }) {
     // A turn that ended without a word (music started, paused, skipped): full volume at once.
     const onQuietEnd = () => duckScreenSpeaker(false, true);
     window.addEventListener(EMBER_QUIET_END_EVENT, onQuietEnd);
-    return () => window.removeEventListener(EMBER_QUIET_END_EVENT, onQuietEnd);
+    // The screen's own volume is the room's knob: the player keeps to its usual level.
+    window.addEventListener(EMBER_ONE_VOLUME_EVENT, restScreenSpeaker);
+    return () => {
+      window.removeEventListener(EMBER_QUIET_END_EVENT, onQuietEnd);
+      window.removeEventListener(EMBER_ONE_VOLUME_EVENT, restScreenSpeaker);
+    };
   }, []);
 
   if (!mounted || speaker.status !== "needs-tap") return null;

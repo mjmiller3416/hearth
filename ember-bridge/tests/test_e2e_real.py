@@ -241,6 +241,31 @@ def test_overheard_words_get_no_answer_and_a_real_follow_up_does(real: Real) -> 
     assert re.search(r"twenty.nine|29|8[,.]?8", real.hub.said(turn_id), re.I), real.hub.said(turn_id)
 
 
+#: What a TV said in the seconds after it set the name detector off.
+FROM_THE_TV = [
+    "we'll be right back after these messages",
+    "I never said I was going to marry him",
+    "and that brings us to the end of the first half",
+    "you have got to be kidding me right now",
+]
+
+
+def test_a_name_the_tv_set_off_gets_no_answer_and_a_garbled_name_does(real: Real) -> None:
+    """The name detector started the recording, but her name is not in the words (`heard`
+    becomes "unsure" in turn.py): the real model has to tell the TV from a request."""
+    answered: list[str] = []
+    for index, words in enumerate(FROM_THE_TV):
+        turn_id, events = real.turn(f"unsure: {words[:16]}", text=words, conversation=f"c_e2e_unsure_{index}", heard="named")
+        if events != [{"type": "done", "spoken": False, "expects_reply": False}]:
+            answered.append(f"{words!r} -> {real.hub.said(turn_id)!r}")
+    assert not answered, "she answered the TV: " + "; ".join(answered)
+    # Speech to text wrote her name as something else: the request is still hers.
+    turn_id, events = real.turn("unsure: a request", text="Melody, what's the capital of Italy", conversation="c_e2e_unsure_ask", heard="named")
+    assert events[-1]["type"] == "done" and "Rome" in real.hub.said(turn_id), real.hub.said(turn_id)
+    turn_id, events = real.turn("unsure: another", text="Penny Loop how many ounces are in a pound", conversation="c_e2e_unsure_ask2", heard="named")
+    assert events[-1]["type"] == "done" and re.search(r"sixteen|16", real.hub.said(turn_id), re.I), real.hub.said(turn_id)
+
+
 def test_a_problem_told_to_her_lands_in_the_request_box(real: Real) -> None:
     """The request box (ember-bridge/request-box): she writes a request down with her one
     tool for it, and takes a problem said without her name right after she offered to."""

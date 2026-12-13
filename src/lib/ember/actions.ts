@@ -366,7 +366,12 @@ export async function relayFromPuck(req: Request): Promise<ActionResult> {
   if (event !== "wake" && event !== "idle") return fail("`event` must be wake or idle.", 400);
   // `sound`: the screen plays the "heard you" sound, so it comes from the room's speaker
   // and not from the puck's own.
-  const message: RelayMessage = event === "wake" && body?.sound === true ? { type: "wake", sound: true } : { type: event };
+  // `one_volume`: the bridge moves this screen's own volume for "louder" and for the puck's
+  // dial, so the screen's music player keeps to its usual level (lib/spotify/screenSpeaker).
+  const message: RelayMessage =
+    event === "wake"
+      ? { type: "wake", ...(body?.sound === true ? { sound: true } : {}), ...(body?.one_volume === true ? { oneVolume: true } : {}) }
+      : { type: event };
   return ok({ screens: tellRelay(device, message) });
 }
 

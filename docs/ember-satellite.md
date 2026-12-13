@@ -174,7 +174,7 @@ All of this is in the stock YAML and runs on the device.
 | Center button, one press | Stops, in this order: a ringing timer, a running voice run, an announcement, music. If nothing is running and the puck is not muted, it starts a voice run without the wake word. |
 | Center button, double, triple, long press | Sent to API clients as an event entity. The bridge does not read entities, so these do nothing yet. |
 | Center button, held | Factory reset: a warning sound at 10 seconds, confirmed at 22 seconds, reset on release. |
-| Dial | The puck's own volume number, which API clients are told (its media player entity). With `wall_file` set and a screen speaking for the puck, the bridge turns each change into the wall tablet's volume and sets the number back to the tablet's level (`_watch_dial` in `satellite.py`), so the dial is the volume of everything. Otherwise: the puck's own speaker. |
+| Dial | The puck's own volume number, which API clients are told (its media player entity). With `wall_file` set and a screen speaking for the puck, the bridge turns each change into the wall tablet's volume and sets the number back to the tablet's level (`_watch_dial` in `satellite.py`), so the dial is the volume of everything. The wall's music player has a level of its own as well: every `wake` the bridge relays then carries `one_volume: true`, and the wall brings that player back to its usual level after each ducking, so the tablet's volume is the only knob. Otherwise: the puck's own speaker. |
 | Mute switch | Cuts the microphones on the device and plays a sound. The server is not told. |
 
 Timers: the server can send timer events (`send_voice_assistant_timer_event`). A finished
@@ -560,7 +560,9 @@ is the voice. With `speak_on: "wall"` on a puck:
    shows "listening" and turns its music down at once. The answer is how many walls heard it.
    A run begun by her name (not the listening after an answer) sends `sound: true`: the wall
    plays the two-note "heard you" sound through its own speaker, and the puck's chime is not
-   used (2026-12-13: every sound comes from the room's speaker).
+   used (2026-12-13: every sound comes from the room's speaker). A bridge that moves the
+   wall tablet's own volume (`wall_file`) adds `one_volume: true`: the wall's music player
+   then returns to its usual level after each ducking (`restScreenSpeaker`).
 2. When the person stops, the bridge sends `STT_VAD_END` and, if a wall heard the wake, posts
    the recording to the same route (`audio/wav`, with `conversation` when the puck handed back
    a hub conversation id, and `speaker` from the puck's owner). The hub makes it an ordinary
@@ -679,6 +681,24 @@ the ones her name started that came to nothing) are also kept on the home server
 `usage_days` days, readable by the bridge's user only, so the hearing can be improved against
 what was really said (the bridge README, "The record of use"). What the room says when her
 name wasn't heard is still never written down.
+
+**A TV in the room** (2026-12-13) sets the detector off now and then, and its scores overlap
+the family's own (TV: 3.06 to 4.28; real wakes that evening: 3.34 to 5.13). Two guards:
+
+- A detection scored under 3.6 (`SURE_NAME_SCORE`) is not taken at its word. The last two
+  seconds are transcribed (only when speech to text is on the graphics card, where that takes
+  a tenth of a second) and the run begins only if her name is in the words. A refused one is
+  logged as `satellite.name_unconfirmed` and kept in the record of use as "not her name",
+  with its audio, so a wrongly refused name can be found.
+- A recording the name started whose transcript doesn't hold her name is handed to Claude as
+  `heard: "unsure"` (the bridge changes it from `"named"`; the hub never sees the value):
+  she answers when the words are plainly a request and otherwise answers `PASS`, and then
+  nothing is shown or said and the puck doesn't listen on.
+
+The words check is deliberately narrow. Measured on the family's own "Penelope" recordings:
+written as her name 66 times in 68 in a quiet room, but 52 in 70 with music 10 dB under the
+voice, 39 in 70 at 5 dB under, and 35 in 70 with other talk 10 dB under. Applied to every
+detection it would refuse about half the real wakes whenever something else is playing.
 
 **In the log:** `satellites.hearing` (the detector and the end-of-turn model loaded),
 `satellite.stream_start`, `satellite.name_heard` (with the score), `satellite.pause` (the

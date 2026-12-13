@@ -324,6 +324,9 @@ async function run() {
     check("a plain wake asks for no sound", wall.got.every((m) => m.type !== "wake" || m.sound === undefined));
     await relay({ event: "wake", sound: true });
     check("a wake by name asks the wall for the heard-you sound", await until(() => wall.got.some((m) => m.type === "wake" && m.sound === true)));
+    check("and says nothing about the volume unless the bridge does", wall.got.every((m) => m.type !== "wake" || m.oneVolume === undefined));
+    await relay({ event: "wake", one_volume: true });
+    check("a bridge that moves the wall's volume says so", await until(() => wall.got.some((m) => m.type === "wake" && m.oneVolume === true && m.sound === undefined)));
     await relay({ event: "idle" });
     check("and that nobody spoke", await until(() => wall.got.some((m) => m.type === "idle")));
 

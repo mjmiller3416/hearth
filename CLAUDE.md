@@ -383,11 +383,29 @@ Run from PowerShell, or from WSL as
     the number back to the tablet's level, so the ring shows the real level.
     The password is in the address: `wall.py` never logs an address or an
     exception's text. Without `wall_file` (or the tablet unreachable) volume
-    is Spotify's own, as before.
+    is Spotify's own, as before; so it is while the music was last sent to a
+    speaker other than "Hearth Wall" (`ToolRegistry.music_speaker`). The wall's
+    Spotify player has its own level too, which nothing by voice reaches any
+    more (it sat at 20 of 100 after the first evening): the bridge's `wake`
+    relay carries `one_volume: true`, and the wall then comes back from every
+    ducking to `START_VOLUME` (`restScreenSpeaker` in `screenSpeaker.ts`).
   - **The "heard you" sound comes from the wall** (`relay` `wake` with
     `sound: true` → `SpeechPlayer.heardYou`, two short notes): the puck's own
     speaker is not used while a screen speaks for it. Short and soft on
     purpose: the puck's microphone hears it at the start of the command.
+  - **A TV sets the name detector off** (five times in 25 minutes that
+    night, scores 3.06 to 4.28 against a cutoff of 3.0; real wakes that
+    evening ran 3.34 to 5.13, median 4.1, so no cutoff separates them). Two
+    guards, neither a cure: a detection under `SURE_NAME_SCORE` (3.6) is
+    checked against its words first (`_check_name`: the last 2 s transcribed
+    on the graphics card, the run begins only if her name is in them; kept in
+    the record as "not her name" with its audio), and a recording the name
+    started whose words don't hold her name goes to Claude as `heard:
+    "unsure"`, where she may `PASS` and then nothing is shown or said. Don't
+    widen the words check: with music or talk 5 to 10 dB under the voice the
+    family's real "Penelope" is written as her name only about half the time
+    (66 in 68 in a quiet room). The cure is retraining `penelope-ear.npz`
+    with the TV recordings the record now collects as negatives.
   - **The voice can be changed by asking** (`voice_choices`, names on the
     voice worker separated by commas): "Penelope, change your voice" steps to
     the next and says which one it is; the choice is kept in the bridge's

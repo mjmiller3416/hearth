@@ -93,3 +93,8 @@ export const EMBER_CHANGED_EVENT = "hearth:changed";
  * turn brings it back at once instead of after its usual pause.
  */
 export const EMBER_QUIET_END_EVENT = "hearth:ember-quiet-end";
+/**
+ * Sent on `window` when the bridge says this screen's own volume is the room's one knob
+ * (the puck's dial and "louder" move it): the music player keeps to its usual level.
+ */
+export const EMBER_ONE_VOLUME_EVENT = "hearth:ember-one-volume";

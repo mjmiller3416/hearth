@@ -26,6 +26,7 @@ from ember_bridge.hub import HubClient
 from ember_bridge.log import EmberLogger
 from ember_bridge.satellite import (
     PREROLL_SECONDS,
+    SURE_NAME_SCORE,
     PHASE_IDLE,
     PHASE_LISTENING,
     PHASE_THINKING,
@@ -136,6 +137,7 @@ def test_the_server_hears_the_name_and_the_wall_answers(hub: FakeHub, voice: Fak
     # The "heard you" sound is the wall's to play (every sound comes from its speaker); the
     # puck's own little speaker stays silent.
     assert puck.called("ember_chime") == 0 and hub.relay_sounds == [True]
+    assert hub.relay_one_volume == [False], "no wall volume set up: the wall's music keeps its own"
     # Nothing that closes the microphone went to the puck.
     assert not MIC_CLOSERS & set(puck.names())
     assert hub.relay_events == [("wall", "wake")]
@@ -810,3 +812,62 @@ def test_runs_that_came_to_nothing_are_kept_with_their_recording(hub: FakeHub, v
     assert (day / lost["audio"]).read_bytes()[:4] == b"RIFF", "what was heard when nothing came of it"
     # A run that became a turn leaves the recording to the turn's own line.
     assert answered["outcome"] == "answered on screen" and answered["turn"] == hub.relayed[0][0] and "audio" not in answered
+
+
+class QuickStt(ScriptedStt):
+    """Speech to text on the graphics card: quick enough to check a weak name against its words."""
+
+    fast = True
+
+
+class WeakEar(FakeEar):
+    """A detector that is only fairly sure of every name it hears."""
+
+    def _score(self, windows: list[bytes]) -> list[float]:
+        return [SURE_NAME_SCORE - 0.5 if score > 0 else score for score in super()._score(windows)]
+
+
+def test_a_weak_name_needs_her_name_in_the_words(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    usage = UsageLog(str(tmp_path / "usage"), 30, EmberLogger("ember-test", "error"))
+    # A TV: something the detector half took for her name, then her name said by one of the family.
+    stt = QuickStt("we'll be right back after this", "Penelope.")
+
+    async def scenario() -> tuple[Any, Any]:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), stt, usage=usage, ear=WeakEar()) as rig:
+            await puck.say(quiet(2.5) + name() + quiet(0.3), pace=0.002)
+            await until(lambda: len(stt.heard) == 1, what="the weak name was never checked")
+            await asyncio.sleep(0.05)
+            ignored = rig.satellite.current
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return ignored, run
+
+    ignored, run = asyncio.run(scenario())
+    assert ignored is None, "no run, no ring, no wall for the TV"
+    assert run.outcome == "answered on screen" and hub.relay_sounds == [True]
+    (day,) = list((tmp_path / "usage").iterdir())
+    first = json.loads((day / "log.jsonl").read_text().splitlines()[0])
+    assert first["outcome"] == "not her name" and first["name_words"] == "we'll be right back after this"
+    assert (day / first["audio"]).read_bytes()[:4] == b"RIFF", "kept, so a wrongly refused name can be found"
+
+
+def test_the_wall_is_told_its_volume_is_the_rooms_one_knob(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    tablet = FakeTablet(46)
+
+    async def scenario() -> None:
+        wall = wall_for(tablet, tmp_path)
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt("Penelope, what's for dinner"), wall=wall) as rig:
+            await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+        await wall.aclose()
+
+    asyncio.run(scenario())
+    assert hub.relay_one_volume == [True], "the wall's music player keeps to its usual level"
