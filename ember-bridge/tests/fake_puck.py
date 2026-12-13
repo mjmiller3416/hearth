@@ -204,6 +204,10 @@ class FakePuck:
         self.mic_open = False
         #: True while a reply is playing (the voice assistant is busy: `ember_listen` does nothing).
         self.playing = False
+        #: The puck's own volume number (what its dial turns), and every value the bridge set it to.
+        self.volume = 1.0
+        self.volume_sets: list[float] = []
+        self._on_volume: Callable[[float], None] | None = None
 
     # ------------------------------------------------------------------ the connection
 
@@ -264,6 +268,25 @@ class FakePuck:
         elif action == "ember_hush" and self.mic_open:
             self.mic_open = False
             self._spawn(self._handlers["on_stop"](True))
+
+    async def watch_volume(self, on_volume: Callable[[float], None]) -> bool:
+        self._on_volume = on_volume
+        on_volume(self.volume)  # the firmware reports every state once at the start
+        return True
+
+    async def set_volume(self, level: float) -> None:
+        self.volume = round(level, 2)
+        self.volume_sets.append(self.volume)
+        self._news.set()
+        if self._on_volume is not None:
+            self._on_volume(self.volume)
+
+    def turn_dial(self, clicks: int) -> None:
+        """Turn the dial: each click is 0.05 of the puck's own volume, as in the firmware."""
+        for _ in range(abs(clicks)):
+            self.volume = round(max(0.0, min(1.0, self.volume + (0.05 if clicks > 0 else -0.05))), 2)
+            if self._on_volume is not None:
+                self._on_volume(self.volume)
 
     async def disconnect(self) -> None:
         self.disconnects += 1

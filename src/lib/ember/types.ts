@@ -86,3 +86,10 @@ export interface TimersPayload {
 
 /** The window event screens listen for when Ember changed something. */
 export const EMBER_CHANGED_EVENT = "hearth:changed";
+
+/**
+ * A window event: a turn ended with nothing said (music was started, paused or
+ * changed, and the music is the answer). Whatever turned the music down for the
+ * turn brings it back at once instead of after its usual pause.
+ */
+export const EMBER_QUIET_END_EVENT = "hearth:ember-quiet-end";

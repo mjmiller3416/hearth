@@ -1,0 +1,99 @@
+"""Commands done at once, without asking Claude (ember_bridge/quick.py)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from ember_bridge import quick
+from ember_bridge.quick import Quick
+
+
+@pytest.mark.parametrize(
+    "words, wanted",
+    [
+        ("Pause.", Quick("music", "pause")),
+        ("Stop", Quick("music", "pause")),
+        ("please pause the music", Quick("music", "pause")),
+        ("Resume the music.", Quick("music", "resume")),
+        ("play", Quick("music", "resume")),
+        ("Next song", Quick("music", "next")),
+        ("skip this one please", Quick("music", "next")),
+        ("go back", Quick("music", "previous")),
+        ("Turn it up.", Quick("volume", "louder")),
+        ("Hey, can you turn it down please?", Quick("volume", "quieter")),
+        ("too loud", Quick("volume", "quieter")),
+        ("Volume five", Quick("volume", "set", value=50)),
+        ("set the volume to 40 percent", Quick("volume", "set", value=40)),
+        ("turn it up to seven", Quick("volume", "set", value=70)),
+        ("What time is it?", Quick("time")),
+        ("what's the time", Quick("time")),
+        ("What day is it?", Quick("date")),
+        ("never mind", Quick("nothing")),
+        ("Turn the living room light off.", Quick("lights", lights=("living room",), on=False)),
+        ("turn off the kitchen lights", Quick("lights", lights=("kitchen",), on=False)),
+        ("kitchen lights on", Quick("lights", lights=("kitchen",), on=True)),
+        ("turn off all the lights", Quick("lights", lights=("all",), on=False)),
+        ("Change your voice.", Quick("voice", "next")),
+        ("can you try a different voice please", Quick("voice", "next")),
+        ("I don't like that voice", Quick("voice", "next")),
+        ("go back to the last voice", Quick("voice", "previous")),
+    ],
+)
+def test_a_plain_command_is_known(words: str, wanted: Quick) -> None:
+    assert quick.match(words) == wanted
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "play some Oasis",  # which song, album or artist is a judgement
+        "pause the dishwasher timer",
+        "what time is the game",
+        "turn off the lights",  # which lights is a judgement
+        "lights off",
+        "turn it off",  # the music, or the lamp she just turned on?
+        "turn on the tv",
+        "turn the lights to red",
+        "turn on the kitchen light and set a timer",
+        "set a timer for ten minutes",
+        "this one",
+        "don't stop",
+        "volume two hundred",
+        "change the voice on the tv",
+        "whose voice is that",
+        "",
+    ],
+)
+def test_anything_more_is_left_to_claude(words: str) -> None:
+    assert quick.match(words) is None
+
+
+def test_a_command_behind_a_few_stray_words_is_found_only_when_it_is_silent() -> None:
+    # What speech to text wrote for "Penelope, stop" and "Penelope, next song" over a song.
+    assert quick.match_tail("America, America. Stop.") == Quick("music", "pause")
+    assert quick.match_tail("Melody's next song") == Quick("music", "next")
+    assert quick.match_tail("now again pause") == Quick("music", "pause")
+    assert quick.match_tail("the volume down") == Quick("volume", "quieter")
+    # Nothing is SAID on the strength of a guess, and four stray words are too many.
+    assert quick.match_tail("Parnelope what time is it") is None
+    assert quick.match_tail("one two three four stop") is None
+    assert quick.match_tail("what time is it") == Quick("time")
+
+
+def test_the_time_and_the_day_are_said_the_way_a_person_says_them() -> None:
+    assert quick.say_time(datetime(2026, 12, 13, 21, 55)) == "It's nine fifty-five."
+    assert quick.say_time(datetime(2026, 12, 13, 0, 5)) == "It's twelve oh five."
+    assert quick.say_time(datetime(2026, 12, 13, 13, 0)) == "It's one o'clock."
+    assert quick.say_time(datetime(2026, 12, 13, 7, 30)) == "It's seven thirty."
+    assert quick.say_time(datetime(2026, 12, 13, 11, 17)) == "It's eleven seventeen."
+    assert quick.say_date(datetime(2026, 12, 13)) == "It's Sunday, December thirteenth."
+    assert quick.say_date(datetime(2027, 1, 22)) == "It's Friday, January twenty-second."
+
+
+def test_the_household_clock_is_used_when_the_turn_has_one() -> None:
+    now = quick.household_now({"now": "2026-12-13T08:04:00-05:00", "timezone": "America/New_York"})
+    assert (now.hour, now.minute) == (8, 4)
+    assert quick.household_now(None).tzinfo is not None
+    assert quick.household_now({"now": "nonsense"}).tzinfo is not None

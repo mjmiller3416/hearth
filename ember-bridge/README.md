@@ -114,6 +114,36 @@ keys. Every key is optional except `bridge_token`. Restart the service after a c
 | `speaker_model` | `~/.local/share/hearth-ember/models/wespeaker_en_voxceleb_resnet34_LM.onnx` | The fingerprint model (`python -m ember_bridge voice-model`). |
 | `speaker_threshold` | `0.55` | How alike (cosine) a voice must be to someone's fingerprint to be named. |
 | `speaker_margin` | `0.15` | How far ahead of the next person the best match must be. |
+| `stt_device` | `cpu` | `cuda`: speech to text runs on the graphics card (the model in `stt_gpu_model`), about ten times quicker and better over music. `stt_model` stays loaded on the CPU and answers whenever the card can't. Needs the NVIDIA libraries in the venv (see Install). |
+| `stt_gpu_model` | `large-v3-turbo` | The speech model used on the graphics card. About 1.6 GB of its memory. |
+| `usage_dir` | unset | Keep a record of real use here: one line per turn and per puck run, with the recording. See The record of use. Unset: nothing is kept. |
+| `usage_days` | `30` | How many days of that record are kept. |
+| `wall_file` | unset | The wall tablet's settings file (`tablet_ip`, `remote_admin_password`, as `~/.config/hearth-wall/config.json` has them). Set: "louder", "quieter", "volume five" and a puck's dial change the tablet's own volume, so there is one volume for everything its speaker plays. Unset: they change the music's volume only. |
+| `voice_choices` | unset | Voices the family can step through by saying "change your voice": names on the voice worker, separated by commas. The one chosen is kept in the state folder and wins over `voice`. |
+
+## The record of use
+
+With `usage_dir` set, everything said to her is kept on this machine so the hearing can be
+improved against what the family really said, not against made-up tests:
+
+- `<usage_dir>/<YYYY-MM-DD>/log.jsonl`: one line per turn (how it was heard, the transcript,
+  the words after her name, who it sounded like with every member's score, the reply, the
+  tools called, the timings, and whether it was done at once without Claude) and one per
+  puck run (what started it, the name detector's score, how it ended).
+- The recording beside it as a WAV: each turn's, and each run's that came to nothing
+  ("nothing said", a run-on, a stop), which is the only way to tell those apart later.
+- Folders and files are readable by this user only. Days older than `usage_days` are deleted.
+  Nothing leaves the machine. Voice lessons (Settings → Voices) are not kept here.
+
+```sh
+python -m ember_bridge usage                 # the latest day, a line each
+python -m ember_bridge usage --day 2026-12-13 --last 20
+python -m ember_bridge usage replay          # transcribe every kept recording again and
+                                             # print the ones that come out differently now
+```
+
+`usage replay` is the test for a change to speech to text (a model, a hint, a setting): run
+it before and after.
 
 ## Tests
 
@@ -159,6 +189,11 @@ Claude's first words take the longest (about half a second once a process is run
 then speech to text (about 0.65 seconds), then the voice's first sound (about 0.45 seconds
 after a sentence is complete). In the house, add the trip to Railway and back for each
 piece.
+
+Since 2026-12-13, with `stt_device: "cuda"`, speech to text takes about 0.12 seconds instead
+of 0.65 to 1.8, a puck's run works the words out while its recording travels to the hub and
+back, and the plain commands in `ember_bridge/quick.py` (pause, skip, louder, the time, a
+room's lights) are done without Claude at all.
 
 Three things keep it quick: a Claude process is started the moment a turn arrives, while
 the recording is still being transcribed, and is then kept for the conversation; the voice
@@ -311,9 +346,12 @@ listening a few seconds after each answer. `docs/ember-satellite.md` 9.2 has the
 design; `wake-word/README.md` has the detector's recipe and numbers.
 
 It costs one or two CPU threads while there is sound in the room and nothing while it is
-silent. The room's sound goes to this machine only, about six seconds of it is held in
-memory, and none is written down. If the detector can't load, or the puck runs firmware
-without the `ember_*` actions, the puck keeps its own wake word.
+silent. The room's sound goes to this machine only and about six seconds of it is held in
+memory. What the room says when nobody has said her name is never written down. With
+`usage_dir` set, each recording that her name (or the button, or the listening after an
+answer) started IS kept on this machine for `usage_days` days: see The record of use. If the
+detector can't load, or the puck runs firmware without the `ember_*` actions, the puck keeps
+its own wake word.
 
 In the log, `satellite.connected` and `satellite.offline` say how each puck is,
 `satellite.wake_words` what it listens for, `satellite.run_end` how each question went, and

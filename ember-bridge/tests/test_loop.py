@@ -8,7 +8,9 @@ and a fake voice worker over real HTTP.
 from __future__ import annotations
 
 import base64
+import json
 import time
+from dataclasses import replace
 from typing import Any
 
 from ember_bridge.brain import BrainEvent
@@ -275,7 +277,7 @@ def test_the_voice_is_not_warmed_for_a_wake_recording_when_that_is_switched_off(
 def test_a_question_the_server_heard_by_name_has_the_name_taken_off(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     brain = FakeBrain(lambda words: reply("It is four o'clock."))
     with BridgeThread(config, brain=brain, stt=FakeStt()):
-        plain = hub.add_turn(audio_b64=recording("Penelope, what time is it?"), heard="named")
+        plain = hub.add_turn(audio_b64=recording("Penelope, what is for dinner?"), heard="named")
         hub.wait_done(plain)
         # The recording opens a moment before the name: the end of what came before can be in it.
         tail = hub.add_turn(audio_b64=recording("dinner. Penelopy, turn the lights off"), heard="named")
@@ -287,8 +289,8 @@ def test_a_question_the_server_heard_by_name_has_the_name_taken_off(hub: FakeHub
         bare = hub.add_turn(audio_b64=recording("Penelope."), heard="named")
         events = hub.wait_done(bare)
 
-    assert [words for _c, words in brain.asked] == ["what time is it?", "turn the lights off", "Parnelope what time is it"]
-    assert hub.events(plain)[0] == {"type": "heard", "text": "what time is it?"}
+    assert [words for _c, words in brain.asked] == ["what is for dinner?", "turn the lights off", "Parnelope what time is it"]
+    assert hub.events(plain)[0] == {"type": "heard", "text": "what is for dinner?"}
     assert events == [{"type": "done", "spoken": False, "expects_reply": False}]
 
 
@@ -312,15 +314,20 @@ def test_words_overheard_after_an_answer_get_no_reply_when_she_passes(hub: FakeH
 
 def test_a_short_answer_that_only_starts_like_the_pass_word_is_still_said(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     brain = FakeBrain(lambda words: reply("Pa", "ss") if "word" in words else reply("Pasta."))
-    with BridgeThread(config, brain=brain, stt=FakeStt()):
+    with BridgeThread(config, brain=brain, stt=FakeStt()) as bridge:
         dinner = hub.add_turn(audio_b64=recording("what's for dinner"), heard="open")
         hub.wait_done(dinner)
-        # Without `heard: open` nothing is held back or swallowed, whatever the reply is.
+        # Said to her by name, and Claude answers the pass word all the same (it did, five
+        # times, the first evening the family used it: the conversation was full of PASS).
+        # The word is never read out: she says she didn't catch it.
         named = hub.add_turn(audio_b64=recording("Penelope, say the word pass"), heard="named")
         hub.wait_done(named)
+        passed = set(bridge.bridge.passed)
 
     assert hub.said(dinner) == "Pasta." and hub.events(dinner)[-1]["spoken"] is True
-    assert hub.said(named) == "Pass" and hub.events(named)[-1]["spoken"] is True
+    assert hub.said(named) == "Sorry, I didn't catch that." and hub.events(named)[-1]["spoken"] is True
+    assert " ".join(s["text"] for s in voice.speaks) == "Pasta. Sorry, I didn't catch that."
+    assert named not in passed, "words said to her by name are never counted as overheard"
 
 
 def test_overheard_words_that_come_to_nothing_end_quietly(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
@@ -340,3 +347,199 @@ def test_overheard_words_that_come_to_nothing_end_quietly(hub: FakeHub, voice: F
     assert events == [{"type": "done", "spoken": False, "expects_reply": False}]
     # A tool call means she took it as hers: the words show before the "thinking" line.
     assert hub.kinds(acted)[:2] == ["heard", "thinking"] and hub.said(acted) == "You have swim at four."
+
+
+# ---------------------------------------------------------------------------- done at once, and music without a word
+# The family's first evening with it (2026-12-13): "what time is it" was answered with a
+# guess at mangled words, "pause" started a playlist, and every song began under a sentence
+# about the song. Plain commands are now done by the bridge itself (ember_bridge/quick.py)
+# and music that worked gets no sentence.
+
+MUSIC_TOOLS = [
+    {
+        "name": "control_music", "title": "Changing the music", "description": "Pause, resume, skip, volume.",
+        "input_schema": {"type": "object", "properties": {"action": {"type": "string"}, "volume": {"type": "number"}}, "required": ["action"]},
+        "read_only": False,
+    },
+    {
+        "name": "play_music", "title": "Starting music", "description": "Play a song, album, artist or playlist.",
+        "input_schema": {"type": "object", "properties": {"query": {"type": "string"}, "queue": {"type": "boolean"}}, "required": ["query"]},
+        "read_only": False,
+    },
+]  # fmt: skip
+
+
+def with_music(hub: FakeHub, works: bool = True) -> None:
+    hub.tools.extend(MUSIC_TOOLS)
+    hub.tool_handler = lambda name, arguments, turn_id: (
+        {"ok": True, "status": 200, "result": {"done": name}} if works else {"ok": False, "status": 409, "error": "Nothing is playing."}
+    )
+
+
+class MusicBrain(FakeBrain):
+    """Claude, starting music through the tools and then writing a sentence about it."""
+
+    def __init__(self, registry: Any, name: str, arguments: dict[str, Any], sentence: str) -> None:
+        super().__init__()
+        self.registry_of, self.tool, self.arguments, self.sentence = registry, name, arguments, sentence
+
+    async def ask(self, turn: dict[str, Any], words: str, context: Any) -> Any:
+        self.asked.append((str(turn.get("conversation")), words))
+        yield BrainEvent("tool", tool=self.tool)
+        await self.registry_of().run(context, self.tool, self.arguments)
+        yield BrainEvent("text", text=self.sentence)
+        yield BrainEvent("break")
+        yield BrainEvent("done", ok=True)
+
+
+def test_the_time_is_said_at_once_without_asking_claude(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("Sounds like something is coming."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        asked = hub.add_turn(audio_b64=recording("Penelope, what time is it?"), heard="named")
+        events = hub.wait_done(asked)
+        day = hub.add_turn(audio_b64=recording("Penelope, what day is it?"), wake=True)
+        hub.wait_done(day)
+
+    assert brain.asked == [], "the clock needs no thinking"
+    # The fake household's clock: 2026-12-08T18:42 in New York, a Tuesday.
+    assert hub.said(asked) == "It's six forty-two." and events[-1] == {"type": "done", "spoken": True, "expects_reply": False}
+    assert hub.said(day) == "It's Tuesday, December eighth."
+    assert [s["text"] for s in voice.speaks] == ["It's six forty-two.", "It's Tuesday, December eighth."]
+
+
+def test_pause_is_done_at_once_and_nothing_is_said(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub)
+    brain = FakeBrain(lambda words: reply("Starting a new playlist."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()) as bridge:
+        pause = hub.add_turn(audio_b64=recording("Penelope, pause."), heard="named")
+        events = hub.wait_done(pause)
+        # Speech to text lost the name under the song and wrote a stray word in front.
+        skip = hub.add_turn(audio_b64=recording("America, next song"), heard="named")
+        hub.wait_done(skip)
+        # Said in the seconds she listens on after an answer: music commands count there too.
+        louder = hub.add_turn(audio_b64=recording("turn it up"), heard="open")
+        hub.wait_done(louder)
+        acted = set(bridge.bridge.acted)
+
+    assert brain.asked == [] and voice.speaks == []
+    assert [(name, arguments) for name, arguments, _turn in hub.tool_calls] == [
+        ("control_music", {"action": "pause"}), ("control_music", {"action": "next"}), ("control_music", {"action": "louder"}),
+    ]  # fmt: skip
+    assert events[-1] == {"type": "done", "spoken": False, "expects_reply": False}
+    assert {pause, skip, louder} <= acted, "the puck is told, so it doesn't listen on and hold the music down"
+
+
+def test_what_is_overheard_is_never_answered_from_the_clock(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("PASS"))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        chatter = hub.add_turn(audio_b64=recording("what time is it"), heard="open")
+        hub.wait_done(chatter)
+    # One of the family asking another: Claude decides whether it was for her.
+    assert [words for _c, words in brain.asked] == ["what time is it"] and voice.speaks == []
+
+
+def test_a_command_that_cannot_be_done_at_once_goes_to_claude(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub, works=False)
+    brain = FakeBrain(lambda words: reply("Nothing is playing right now."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        skip = hub.add_turn(audio_b64=recording("Penelope, next song"), heard="named")
+        hub.wait_done(skip)
+        # No lights are set up on this bridge: she says so, in Claude's words.
+        lights = hub.add_turn(audio_b64=recording("Penelope, turn the kitchen lights off"), heard="named")
+        hub.wait_done(lights)
+        # "Pause" with nothing playing is "stop talking": no answer at all.
+        pause = hub.add_turn(audio_b64=recording("Penelope, stop"), heard="named")
+        events = hub.wait_done(pause)
+
+    assert [words for _c, words in brain.asked] == ["next song", "turn the kitchen lights off"]
+    assert hub.said(skip) == "Nothing is playing right now."
+    assert events == [{"type": "heard", "text": "stop"}, {"type": "done", "spoken": False, "expects_reply": False}]
+
+
+def test_music_that_started_gets_no_sentence(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub)
+    holder: dict[str, Any] = {}
+    brain = MusicBrain(lambda: holder["bridge"].registry, "play_music", {"query": "Oasis"}, "Now playing Wonderwall by Oasis.")
+    with BridgeThread(config, brain=brain, stt=FakeStt(), before=lambda bridge: holder.update(bridge=bridge)) as bridge:
+        played = hub.add_turn(audio_b64=recording("Penelope, play some Oasis"), heard="named")
+        events = hub.wait_done(played)
+        acted = set(bridge.bridge.acted)
+
+    assert [words for _c, words in brain.asked] == ["play some Oasis"]
+    assert voice.speaks == [] and hub.said(played) == "", "the song is the answer"
+    assert events[-1] == {"type": "done", "spoken": False, "expects_reply": False} and played in acted
+
+
+def test_music_added_for_later_or_refused_is_still_said(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub)
+    holder: dict[str, Any] = {}
+    brain = MusicBrain(lambda: holder["bridge"].registry, "play_music", {"query": "Oasis", "queue": True}, "Added to the queue.")
+    with BridgeThread(config, brain=brain, stt=FakeStt(), before=lambda bridge: holder.update(bridge=bridge)) as bridge:
+        queued = hub.add_turn(audio_b64=recording("Penelope, add some Oasis to the queue"), heard="named")
+        hub.wait_done(queued)
+        hub.tool_handler = lambda name, arguments, turn_id: {"ok": False, "status": 409, "error": "Spotify isn't connected."}
+        brain.arguments, brain.sentence = {"query": "Oasis"}, "Spotify isn't connected right now."
+        refused = hub.add_turn(audio_b64=recording("Penelope, play some Oasis"), heard="named")
+        hub.wait_done(refused)
+        acted = set(bridge.bridge.acted)
+
+    assert hub.said(queued) == "Added to the queue." and hub.said(refused) == "Spotify isn't connected right now."
+    assert [s["text"] for s in voice.speaks] == ["Added to the queue.", "Spotify isn't connected right now."]
+    assert acted == set()
+
+
+def test_every_turn_is_kept_in_the_record_of_use(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    with_music(hub)
+    folder = tmp_path / "usage"
+    brain = FakeBrain(lambda words: reply("Pasta tonight."))
+    with BridgeThread(replace(config, usage_dir=str(folder), usage_days=30), brain=brain, stt=FakeStt()):
+        dinner = hub.add_turn(audio_b64=recording("Penelope, what's for dinner?"), heard="named")
+        hub.wait_done(dinner)
+        pause = hub.add_turn(audio_b64=recording("Penelope, pause"), heard="named")
+        hub.wait_done(pause)
+        typed = hub.add_turn(text="add milk to the list")
+        hub.wait_done(typed)
+
+    (day,) = list(folder.iterdir())
+    lines = [json.loads(line) for line in (day / "log.jsonl").read_text().splitlines()]
+    assert [line["kind"] for line in lines] == ["turn", "turn", "turn"]
+    first, second, third = lines
+    assert first["id"] == dinner and first["heard_as"] == "named" and first["transcript"] == "Penelope, what's for dinner?"
+    assert first["words"] == "what's for dinner?" and first["reply"] == "Pasta tonight." and "transcript" in first["marks"]
+    assert (day / first["audio"]).read_bytes() == b"Penelope, what's for dinner?", "the recording itself, to try better hearing on later"
+    assert second["quick"] == "music:pause" and second["tools"] == [{"name": "control_music", "ok": True, "arguments": {"action": "pause"}}]
+    assert third["input"] == "text" and third["words"] == "add milk to the list" and "audio" not in third
+
+
+def test_the_voice_is_changed_by_asking_and_the_choice_is_kept(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any, monkeypatch: Any) -> None:
+    monkeypatch.setenv("HEARTH_EMBER_STATE", str(tmp_path / "state"))
+    voice.voices = [*voice.voices, "Nora", "Penelope", "PenelopeStory", "PenelopeCalm"]
+    brain = FakeBrain(lambda words: reply("I only have the one voice."))
+    offered = replace(config, voice="Nora", voice_choices="Penelope, PenelopeStory, PenelopeCalm")
+    with BridgeThread(offered, brain=brain, stt=FakeStt()):
+        first = hub.add_turn(audio_b64=recording("Penelope, change your voice."), heard="named")
+        hub.wait_done(first)
+        second = hub.add_turn(audio_b64=recording("Penelope, try a different voice"), heard="named")
+        hub.wait_done(second)
+        back = hub.add_turn(audio_b64=recording("Penelope, go back to the last voice"), heard="named")
+        hub.wait_done(back)
+        # Two people talking about a voice in her hearing change nothing.
+        chatter = hub.add_turn(audio_b64=recording("change your voice"), heard="open")
+        hub.wait_done(chatter)
+
+    # Nora isn't one of the ones on offer: the first ask starts at the top of the list.
+    assert hub.said(first) == "This is voice one of three. Say change your voice to hear the next one."
+    assert hub.said(second).startswith("This is voice two of three.") and hub.said(back).startswith("This is voice one of three.")
+    named = [s["voice"] for s in voice.speaks if s["text"].startswith("This is voice")]
+    assert named == ["Penelope", "PenelopeStory", "Penelope"], "each is said in the voice it names"
+    assert [words for _c, words in brain.asked] == ["change your voice"]
+    assert (tmp_path / "state" / "voice").read_text().strip() == "Penelope"
+
+    # The choice outlives a restart; with nothing on offer the request is Claude's to answer.
+    with BridgeThread(offered, brain=FakeBrain(lambda words: reply("Hello.")), stt=FakeStt()) as again:
+        assert again.bridge.voice.voice == "Penelope"
+    with BridgeThread(replace(config, voice="Nora"), brain=brain, stt=FakeStt()) as plain:
+        only = hub.add_turn(audio_b64=recording("Penelope, change your voice"), heard="named")
+        hub.wait_done(only)
+        assert plain.bridge.voice.voice == "Nora"
+    assert hub.said(only) == "I only have the one voice."

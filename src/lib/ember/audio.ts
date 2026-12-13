@@ -347,6 +347,31 @@ export class SpeechPlayer {
     return this.ctx?.state === "running";
   }
 
+  /**
+   * The "heard you" sound: two short rising notes, when a puck heard the name.
+   * It comes from this screen's speaker (the room's) because the puck's own is
+   * never used. Short and soft on purpose: the puck's microphone hears it too,
+   * at the start of the person's command.
+   */
+  heardYou(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    const now = ctx.currentTime + 0.02;
+    [659.25, 987.77].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const t = now + i * 0.085;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.22, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.13);
+    });
+  }
+
   /** Queue one piece of speech (base64 PCM at `rate`). */
   enqueue(b64: string, rate: number): void {
     if (!this.ctx) this.ctx = new AudioContext();

@@ -17,6 +17,7 @@ import {
   setVoices,
   tellRelay,
   whenPlayed,
+  type RelayMessage,
   type Turn,
   type TurnSpeaker,
   type VoicesSummary,
@@ -363,7 +364,10 @@ export async function relayFromPuck(req: Request): Promise<ActionResult> {
   }
   const event = body?.event;
   if (event !== "wake" && event !== "idle") return fail("`event` must be wake or idle.", 400);
-  return ok({ screens: tellRelay(device, { type: event }) });
+  // `sound`: the screen plays the "heard you" sound, so it comes from the room's speaker
+  // and not from the puck's own.
+  const message: RelayMessage = event === "wake" && body?.sound === true ? { type: "wake", sound: true } : { type: event };
+  return ok({ screens: tellRelay(device, message) });
 }
 
 /**

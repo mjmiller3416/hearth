@@ -298,18 +298,29 @@ class VoiceBook:
                 self._save()
         self.log.info("voices.forgot", member=key)
 
-    async def identify(self, data: bytes) -> VoiceMatch | None:
-        """Who `data` (a WAV) sounds like, or None when nobody is a clear match."""
+    async def identify(self, data: bytes, skip_seconds: float = 0.0, seen: dict[str, Any] | None = None) -> VoiceMatch | None:
+        """Who `data` (a WAV) sounds like, or None when nobody is a clear match.
+
+        `skip_seconds` leaves the start out (a puck's recording opens before the name, on
+        whatever the room was doing: with another person's talking in front, the quietest
+        voice in the family was named 4 times in 10 instead of 10). `seen`, when given, is
+        filled with every person's score, sure or not.
+        """
         if not self.available or not self._centroids:
             return None
         try:
             samples = read_wav(data)
         except VoiceError:
             return None
+        skip = int(max(0.0, skip_seconds) * RATE)
+        if skip and samples.size - skip >= RATE:
+            samples = samples[skip:]
         if speech_seconds(samples) < MIN_IDENTIFY_SECONDS:
             return None
         vector = await asyncio.to_thread(self._model.embed, samples)
         scores = sorted(((float(vector @ c), key) for key, c in self._centroids.items()), reverse=True)
+        if seen is not None:
+            seen.update({key: round(score, 3) for score, key in scores})
         best, key = scores[0]
         runner_up = scores[1][0] if len(scores) > 1 else 0.0
         found = VoiceMatch(key=key, score=round(best, 3), margin=round(best - runner_up, 3))

@@ -101,3 +101,12 @@ def test_after_name_keeps_words_it_cannot_find_the_name_in() -> None:
     assert after_name("Penelope's sister is here") == "Penelope's sister is here"
     late = "I told you to ask your sister about the big game later tonight Penelope okay"
     assert after_name(late) == late
+
+
+def test_whether_the_name_is_in_a_recording_the_detector_started() -> None:
+    from ember_bridge.wake import has_name
+
+    assert has_name("Penelope, pause.") and has_name("dinner. Penelopy, turn the lights off") and has_name("hey penelope what time is it")
+    # The detector heard the name; speech to text wrote something else, or only the song.
+    assert not has_name("America, America. Stop.") and not has_name("now again pause") and not has_name("")
+    assert not has_name("one two three four five six seven Penelope stop"), "too far in to be the name that started it"

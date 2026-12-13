@@ -1,0 +1,255 @@
+"""Commands that need no thinking: done at once, without asking Claude.
+
+"Pause", "next song", "turn it up", "what time is it", "turn off the kitchen lights". Asking
+Claude for these cost two to four seconds and, when speech to text or the model slipped, did
+something else ("pause" once started a new playlist). Here the words either match a pattern
+exactly, and the one thing they mean is done, or they don't match and Claude gets them as
+before. Nothing is guessed: a sentence with anything more in it ("pause the dishwasher
+timer") matches nothing.
+
+`match(words)` only reads the words. `turn.py` does what it says.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime
+
+#: Words that change nothing about what is meant.
+_FILLER = re.compile(
+    r"^(?:(?:hey|ok|okay|um|uh|so|and|please|now|can you|could you|would you|will you|can we|could we|"
+    r"i want you to|i need you to|go ahead and)\s+)+"
+)
+_TRAILER = re.compile(r"(?:\s+(?:please|now|for me|for us|right now|thanks|thank you))+$")
+
+_NUMBER_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
+    "ninety": 90, "a hundred": 100, "one hundred": 100, "hundred": 100,
+}  # fmt: skip
+_NUMBER = r"(?P<n>\d{1,3}|" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")"
+
+_IT = r"(?:it|this|that|the music|the song|the sound|the volume|the speaker|music)"
+#: The same, where "it" could as well be a light.
+_THE_MUSIC = r"(?:the music|the song|the sound|music)"
+
+_MUSIC: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "pause",
+        re.compile(
+            rf"(?:pause|stop|pause {_IT}|stop {_IT}|stop playing(?: music| {_IT})?|turn {_THE_MUSIC} off|turn off {_THE_MUSIC}|"
+            r"shut (?:it|the music) off|music off|be quiet|quiet|silence|shush|hush|shut up|stop talking|"
+            r"that'?s enough|enough)"
+        ),
+    ),
+    (
+        "resume",
+        re.compile(
+            rf"(?:resume|continue|unpause|play|keep (?:going|playing)|resume {_IT}|continue {_IT}|unpause {_IT}|"
+            r"continue playing|play (?:it|the music|the song)(?: again)?|start (?:it|the music)(?: again| back up)?|"
+            r"turn (?:the music|it) back on|music on)"
+        ),
+    ),
+    (
+        "next",
+        re.compile(
+            r"(?:next|skip|next (?:song|track|one)|skip (?:it|this|that|ahead|forward)|"
+            r"skip (?:this |that |the )?(?:song|track|one)|(?:play|go to) (?:the )?next(?: song| track| one)?|"
+            r"i don'?t like this(?: song| one)?)"
+        ),
+    ),
+    (
+        "previous",
+        re.compile(
+            r"(?:previous|go back|previous (?:song|track|one)|(?:play|go (?:back )?to) (?:the )?(?:previous|last)(?: song| track| one)?|"
+            r"go back (?:a|one) (?:song|track)|last song)"
+        ),
+    ),
+)
+
+_LOUDER = re.compile(
+    rf"(?:louder|volume up|turn {_IT} up|turn up {_IT}|turn up|raise {_IT}|increase {_IT}|"
+    r"(?:a )?(?:little|bit|little bit) louder|make (?:it|that) louder|crank it(?: up)?|i can'?t hear (?:it|you|that))"
+)
+_QUIETER = re.compile(
+    rf"(?:quieter|softer|volume down|turn {_IT} down|turn down {_IT}|turn down|lower {_IT}|decrease {_IT}|"
+    r"(?:a )?(?:little|bit|little bit) (?:quieter|softer)|make (?:it|that) (?:quieter|softer)|"
+    r"(?:it'?s|that'?s|you'?re) too loud|too loud)"
+)
+_VOLUME_SET = re.compile(
+    rf"(?:(?:set|turn|put|make) )?(?:the )?volume(?: up| down)?(?: to| at)? {_NUMBER}(?: percent)?|"
+    + rf"(?:set|turn|put) {_IT}(?: up| down)? to {_NUMBER}(?: percent)?".replace("(?P<n>", "(?P<m>")
+)
+
+_TIME = re.compile(
+    r"(?:what time is it(?: now| right now)?|what'?s the time|what is the time|what time it is|"
+    r"(?:do you (?:know|have)|tell me) (?:the|what) time(?: is it| it is)?|current time)"
+)
+_DATE = re.compile(
+    r"(?:what day is it(?: today)?|what day is today|what(?:'?s| is) (?:the|today'?s) date(?: today)?|"
+    r"what(?:'?s| is) the day(?: today)?|what(?:'?s| is) today|what day of the week is it)"
+)
+#: Trying another of the voices on offer (`voice_choices` in the settings).
+_VOICE_NEXT = re.compile(
+    r"(?:(?:change|switch|swap) (?:your|the) voice(?: again)?|(?:try|use|pick|choose|do) (?:another|a different|a new|the next|a better) voice|"
+    r"(?:next|another|a different|different|new) voice|i don'?t like (?:your|this|that) voice)"
+)
+_VOICE_BACK = re.compile(
+    r"(?:go back to (?:your |the )?(?:old|last|previous|other) (?:voice|one)|(?:previous|last) voice|"
+    r"(?:use|try) (?:your|the) (?:old|last|previous) voice(?: again)?|i liked (?:your|the) (?:old|last|previous|other) (?:voice|one)(?: better)?)"
+)
+
+_NOTHING = re.compile(r"(?:never ?mind|nevermind|cancel|forget it|nothing|no thanks|no thank you|not you)")
+
+_LIGHT = r"(?:lights?|lamps?)"
+_ON_OFF = r"(?P<on>on|off)"
+_LIGHTS: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"(?:turn|switch|shut|put|cut) {_ON_OFF} (?P<all>all (?:of )?)?(?:the )?(?P<room>[a-z' ]+? )?{_LIGHT}"),
+    re.compile(rf"(?:turn|switch|shut|put|cut) (?P<all>all (?:of )?)?(?:the )?(?P<room>[a-z' ]+? )?{_LIGHT} {_ON_OFF}"),
+    re.compile(rf"(?P<all>all (?:of )?)?(?:the )?(?P<room>[a-z' ]+? )?{_LIGHT} {_ON_OFF}"),
+)
+#: "Room" words that mean every light.
+_EVERYWHERE = frozenset({"all", "all the", "every", "house", "whole house", "home", "everything"})
+#: Words that can't be a room: the sentence was about something else.
+_NOT_A_ROOM = re.compile(r"\b(?:and|then|but|to|at|in|when|if|timer|minutes?|hours?|percent|red|blue|green|color|bright|dim)\b")
+
+
+@dataclass(frozen=True)
+class Quick:
+    """One thing to do at once.
+
+    `kind`: "music" (`action`: pause, resume, next, previous), "volume" (`action`: louder,
+    quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: room words or
+    ("all",)), "time", "date", or "nothing" (the person took it back).
+    """
+
+    kind: str
+    action: str = ""
+    value: int | None = None
+    lights: tuple[str, ...] = ()
+    on: bool = False
+
+
+def tidy(words: str) -> str:
+    """Lower case, no punctuation, no "please": the form the patterns are written for."""
+    text = re.sub(r"[^a-z0-9' ]+", " ", (words or "").lower().replace("’", "'"))
+    text = re.sub(r"\s+", " ", text).strip()
+    before = None
+    while before != text:
+        before = text
+        text = _TRAILER.sub("", _FILLER.sub("", text)).strip()
+    return text
+
+
+def _number(text: str) -> int | None:
+    if text.isdigit():
+        return int(text)
+    return _NUMBER_WORDS.get(text)
+
+
+def match(words: str) -> Quick | None:
+    """What `words` asks for, when it is one of the things done at once; None otherwise."""
+    text = tidy(words)
+    if not text or len(text) > 80:
+        return None
+    for action, pattern in _MUSIC:
+        if pattern.fullmatch(text):
+            return Quick("music", action)
+    if _LOUDER.fullmatch(text):
+        return Quick("volume", "louder")
+    if _QUIETER.fullmatch(text):
+        return Quick("volume", "quieter")
+    found = _VOLUME_SET.fullmatch(text)
+    if found:
+        number = _number(found.group("n") or found.group("m"))
+        if number is not None and 0 <= number <= 100:
+            # "Volume five" is five out of ten, as on other speakers; past ten it is a percentage.
+            return Quick("volume", "set", value=number * 10 if number <= 10 else number)
+        return None
+    if _TIME.fullmatch(text):
+        return Quick("time")
+    if _DATE.fullmatch(text):
+        return Quick("date")
+    if _NOTHING.fullmatch(text):
+        return Quick("nothing")
+    if _VOICE_NEXT.fullmatch(text):
+        return Quick("voice", "next")
+    if _VOICE_BACK.fullmatch(text):
+        return Quick("voice", "previous")
+    for pattern in _LIGHTS:
+        found = pattern.fullmatch(text)
+        if not found:
+            continue
+        room = (found.group("room") or "").strip()
+        if _NOT_A_ROOM.search(room):
+            return None
+        everywhere = bool(found.group("all")) or room in _EVERYWHERE
+        if not everywhere and not room:
+            return None  # "the lights": which ones is a judgement, so Claude's
+        return Quick("lights", on=found.group("on") == "on", lights=("all",) if everywhere else (room,))
+    return None
+
+
+#: How many words may be dropped from the front in `match_tail`.
+MAX_STRAY_WORDS = 3
+
+
+def match_tail(words: str) -> Quick | None:
+    """Like `match`, for a recording the name detector started but whose transcript doesn't
+    show the name: speech to text wrote the name some other way, or wrote down a line of the
+    song that was playing before it ("america america stop", "melody's next song"). The
+    command is then looked for after up to three stray words. Only things done silently are
+    taken this way: nothing is said on the strength of a guess."""
+    found = match(words)
+    if found is not None:
+        return found
+    parts = tidy(words).split()
+    for drop in range(1, min(MAX_STRAY_WORDS, len(parts) - 1) + 1):
+        found = match(" ".join(parts[drop:]))
+        if found is not None and found.kind in ("music", "volume", "lights"):
+            return found
+    return None
+
+
+_HOURS = ("twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven")
+_ONES = ("", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+         "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")  # fmt: skip
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty")
+_ORDINALS = (
+    "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh",
+    "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth",
+    "twentieth", "twenty-first", "twenty-second", "twenty-third", "twenty-fourth", "twenty-fifth", "twenty-sixth",
+    "twenty-seventh", "twenty-eighth", "twenty-ninth", "thirtieth", "thirty-first",
+)  # fmt: skip
+
+
+def _minutes(minute: int) -> str:
+    if minute < 20:
+        return _ONES[minute]
+    tens, ones = divmod(minute, 10)
+    return _TENS[tens] + (f"-{_ONES[ones]}" if ones else "")
+
+
+def say_time(now: datetime) -> str:
+    """The time as a person says it: "It's nine fifty-five." """
+    hour = _HOURS[now.hour % 12]
+    if now.minute == 0:
+        return f"It's {hour} o'clock."
+    if now.minute < 10:
+        return f"It's {hour} oh {_ONES[now.minute]}."
+    return f"It's {hour} {_minutes(now.minute)}."
+
+
+def say_date(now: datetime) -> str:
+    """The day as a person says it: "It's Sunday, December thirteenth." """
+    return f"It's {now:%A}, {now:%B} {_ORDINALS[now.day]}."
+
+
+def household_now(household: object) -> datetime:
+    """The household's clock from a turn's household block; the home server's own when absent."""
+    now_iso = household.get("now") if isinstance(household, dict) else None
+    try:
+        return datetime.fromisoformat(now_iso) if isinstance(now_iso, str) and now_iso else datetime.now().astimezone()
+    except ValueError:
+        return datetime.now().astimezone()

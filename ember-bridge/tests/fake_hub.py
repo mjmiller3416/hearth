@@ -101,6 +101,8 @@ class FakeHub:
         self.relay_screens = 0
         #: `(device, event)` for every wake/idle the bridge sent, in order.
         self.relay_events: list[tuple[str, str]] = []
+        #: For each "wake" in `relay_events`, whether the screen was asked to play its sound.
+        self.relay_sounds: list[bool] = []
         #: The hub turns made from a puck's recording, in order, with the query they came with.
         self.relayed: list[tuple[str, dict[str, str]]] = []
         #: Called with the id of each relayed turn as it is made (a test's stand-in for the turn loop).
@@ -481,6 +483,8 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/api/ember/bridge/relay":
             device = parse_qs(url.query).get("device", [""])[0]
             self.fake.relay_events.append((device, (body or {}).get("event", "")))
+            if (body or {}).get("event") == "wake":
+                self.fake.relay_sounds.append((body or {}).get("sound") is True)
             self._send(200, {"screens": self.fake.relay_screens})
             return
         match = re.fullmatch(r"/api/ember/bridge/turns/([^/]+)/events", url.path)

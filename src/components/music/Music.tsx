@@ -7,7 +7,7 @@ import { useEmber } from "@/components/ember/Ember";
 import { Button, IconButton } from "@/components/ui/Button";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { useUpstream } from "@/hooks/useUpstream";
-import { EMBER_CHANGED_EVENT } from "@/lib/ember/types";
+import { EMBER_CHANGED_EVENT, EMBER_QUIET_END_EVENT } from "@/lib/ember/types";
 import { useDeviceClass, useMounted, usePref } from "@/lib/prefs";
 import {
   activateScreenSpeaker,
@@ -150,6 +150,13 @@ function ScreenSpeakerMount({ connected }: { connected: boolean }) {
   useEffect(() => {
     duckScreenSpeaker(busy);
   }, [busy]);
+
+  useEffect(() => {
+    // A turn that ended without a word (music started, paused, skipped): full volume at once.
+    const onQuietEnd = () => duckScreenSpeaker(false, true);
+    window.addEventListener(EMBER_QUIET_END_EVENT, onQuietEnd);
+    return () => window.removeEventListener(EMBER_QUIET_END_EVENT, onQuietEnd);
+  }, []);
 
   if (!mounted || speaker.status !== "needs-tap") return null;
   // Music was sent here and the browser is holding the sound back until the

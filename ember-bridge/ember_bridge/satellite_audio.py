@@ -207,8 +207,12 @@ class Endpointer:
         speech: SpeechDetector | None = None,
         patient: bool = False,
         min_loud_rms: float = MIN_LOUD_RMS,
+        talker_after_seconds: float = 0.0,
     ) -> None:
         self.no_speech_frames = int(no_speech_seconds * 1000 / FRAME_MS)
+        #: Talking before this much audio doesn't set the talker's level: music was playing
+        #: when the run began, and the first moments are still the music at full volume.
+        self.talker_after_frames = int(talker_after_seconds * 1000 / FRAME_MS)
         #: Patient: "pause" at each look, and the end only after the long quiet.
         self.patient = patient
         if patient:
@@ -291,7 +295,7 @@ class Endpointer:
             self._quiet_run = 0
             if self.talking:
                 self._loud_frames += 1
-                if self._talker_frames < TALKER_FRAMES:
+                if self._talker_frames < TALKER_FRAMES and self._frames >= self.talker_after_frames:
                     # The first third of a second of talking says how loud this person is.
                     self._talker_frames += 1
                     self.talker += (level - self.talker) / self._talker_frames

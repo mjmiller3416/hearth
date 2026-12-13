@@ -91,6 +91,15 @@ _ANYWHERE = re.compile(
 WORDS_BEFORE_NAME = 6
 
 
+def has_name(transcript: str) -> bool:
+    """True when her name (or a known mishearing of it) is within the first few words."""
+    text = tidy(transcript)
+    if _LOOSE.match(text):
+        return True
+    hit = _ANYWHERE.search(text)
+    return bool(hit and len(text[: hit.start()].split()) <= WORDS_BEFORE_NAME)
+
+
 def after_name(transcript: str) -> str:
     """What was said after her name, in a recording the home server started because it heard
     the name (a puck with `"hearing": "server"`).

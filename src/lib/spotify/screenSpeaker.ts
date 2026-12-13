@@ -486,12 +486,14 @@ async function settleDuck(): Promise<void> {
  * been quiet for a moment (`UNDUCK_AFTER_MS`). If someone changed the volume
  * meanwhile, their change stands.
  */
-export function duckScreenSpeaker(on: boolean): void {
+export function duckScreenSpeaker(on: boolean, now = false): void {
   clearTimeout(unduckTimer);
   const settle = (wanted: boolean) => {
     duckWanted = wanted;
     duckChain = duckChain.then(settleDuck);
   };
   if (on) settle(true);
+  // `now`: she said nothing (the music itself was the answer), so there is no talk to wait out.
+  else if (now) settle(false);
   else unduckTimer = setTimeout(() => settle(false), UNDUCK_AFTER_MS);
 }

@@ -16,6 +16,7 @@ import base64
 import json
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
 import httpx
@@ -55,12 +56,46 @@ class VoiceClient:
         self.token_file = token_file
         self.voice = voice
         self.log = log
+        #: The voices the family can step through, and the file the choice is kept in (`offer`).
+        self.choices: list[str] = []
+        self._choice_file: Path | None = None
         self._token: str | None = None
         self._token_mtime: float | None = None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(30.0, connect=3.0),
             limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=120.0),
         )
+
+    def offer(self, choices: str, keep_in: Path) -> None:
+        """Let the voice be changed by asking: `choices` are the names on offer (separated by
+        commas), `keep_in` the file the choice is kept in across restarts. The voice last
+        chosen is taken up again when it is still on offer."""
+        self.choices = [name.strip() for name in choices.split(",") if name.strip()]
+        self._choice_file = keep_in
+        try:
+            kept = keep_in.read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+        if kept in self.choices:
+            self.voice = kept
+
+    def step(self, by: int) -> tuple[str, int, int] | None:
+        """Move to the next voice on offer (`by` -1: the one before). Returns (its name, its
+        place counted from 1, how many there are), or None when there is nothing to choose from."""
+        if len(self.choices) < 2:
+            return None
+        known = {name.casefold(): index for index, name in enumerate(self.choices)}
+        at = known.get(self.voice.casefold())
+        place = 0 if at is None else (at + by) % len(self.choices)
+        self.voice = self.choices[place]
+        if self._choice_file is not None:
+            try:
+                self._choice_file.parent.mkdir(parents=True, exist_ok=True)
+                self._choice_file.write_text(self.voice + "\n", encoding="utf-8")
+            except OSError as exc:
+                self.log.warning("voice.choice_not_kept", why=type(exc).__name__)
+        self.log.info("voice.chosen", voice=self.voice, place=place + 1, of=len(self.choices))
+        return self.voice, place + 1, len(self.choices)
 
     async def aclose(self) -> None:
         """Close the connections."""

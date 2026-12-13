@@ -49,12 +49,14 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Awaitable, Callable, Protocol
 
+from . import quick
 from .config import SatelliteConfig
 from .ear import Ear, NameWatch, TurnJudge
 from .hub import HubRefused, HubUnavailable
 from .log import EmberLogger
 from .prompt import is_pass, may_be_pass
 from .satellite_audio import (
+    MIC_RATE,
     FOLLOW_UP_NO_SPEECH_SECONDS,
     NO_SPEECH_SECONDS,
     PAUSE_LOOK_SECONDS,
@@ -70,7 +72,7 @@ from .stt import SttError
 from .tools import TurnContext
 from .tts import Speaker
 from .turn import SORRY_BROKEN, SORRY_HEARING, SORRY_THINKING, Parts, identify_speaker, speaker_from_voice
-from .wake import after_name, strip_wake
+from .wake import after_name, has_name, strip_wake
 
 #: Waits between tries while a puck can't be reached.
 RECONNECT_FIRST_SECONDS = 2.0
@@ -134,6 +136,23 @@ FINISHED_CHANCES = (0.6, 0.4)
 PLAIN_END_SILENCE_SECONDS = 1.0
 #: The longest a streaming puck records one command. (A TV as loud as the person never pauses.)
 STREAM_MAX_SECONDS = 15.0
+#: A short command said in one breath with the name ("Penelope, pause") is over before the
+#: name has even been judged heard, so the listening that starts then hears nothing and gave
+#: up after 8 seconds (most "nothing said" of the first evening with music on). When nobody
+#: is talking this long into a name's run, and again a little later (a clipped last word),
+#: what has been recorded so far is transcribed: words after the name are the command.
+EARLY_LOOK_SECONDS = (0.7, 2.0)
+#: Music or a TV at least this share as loud as the name, just before the name, means the
+#: name's level says nothing about the voice (it was mostly the music). The talker's level
+#: is then learned once the wall has turned its music down, this long into the run.
+ROOM_LOUD_SHARE = 0.4
+DUCK_SETTLE_SECONDS = 0.8
+#: How long before the name the room's own level is measured.
+ROOM_LOOK_SECONDS = 1.5
+#: After the dial stops turning, the puck's own volume number is set to the wall's.
+DIAL_SETTLE_SECONDS = 1.5
+#: The wall's volume is read again this often, so the puck's dial starts from where it is.
+VOLUME_SYNC_SECONDS = 300.0
 #: The longest the listening after an answer records. Sound that is still going then was not
 #: a follow-up (a TV, people talking to each other): it is dropped, unanswered.
 OPEN_MAX_SECONDS = 8.0
@@ -262,6 +281,15 @@ class Link(Protocol):
         """Run one of the firmware's actions (after `actions`)."""
         ...
 
+    async def watch_volume(self, on_volume: Callable[[float], None]) -> bool:
+        """Call `on_volume` (0 to 1) whenever the puck's own volume changes: its dial was
+        turned, or `set_volume` was called. False: this puck has no volume to watch."""
+        ...
+
+    async def set_volume(self, level: float) -> None:
+        """Set the puck's own volume number (0 to 1): what its ring shows when the dial is touched."""
+        ...
+
     async def disconnect(self) -> None: ...
 
 
@@ -287,6 +315,8 @@ class EsphomeLink:
         )
         #: The firmware's actions by name (`actions`).
         self._services: dict[str, Any] = {}
+        #: The key of the puck's media player (its volume), once found.
+        self._player: int | None = None
 
     def _error(self, exc: BaseException) -> LinkError:
         """The library's error as one of ours."""
@@ -377,7 +407,39 @@ class EsphomeLink:
         except Exception as exc:
             raise self._error(exc) from exc
         self._services = {str(service.name): service for service in services}
+        players = [entity for entity in _entities if type(entity).__name__ == "MediaPlayerInfo"]
+        self._player = int(players[0].key) if players else None
         return frozenset(self._services)
+
+    async def watch_volume(self, on_volume: Callable[[float], None]) -> bool:
+        if self._player is None:
+            await self.actions()
+        key = self._player
+        if key is None:
+            return False
+
+        def on_state(state: Any) -> None:
+            volume = getattr(state, "volume", None)
+            if getattr(state, "key", None) == key and isinstance(volume, (int, float)):
+                on_volume(float(volume))
+
+        try:
+            self._client.subscribe_states(on_state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise self._error(exc) from exc
+        return True
+
+    async def set_volume(self, level: float) -> None:
+        if self._player is None:
+            return
+        try:
+            self._client.media_player_command(self._player, volume=max(0.0, min(1.0, float(level))))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise self._error(exc) from exc
 
     async def call(self, action: str, **values: int) -> None:
         service = self._services.get(action)
@@ -476,6 +538,8 @@ class PuckRun:
         #: How the recording came about, for the hub's turn ("named", "open" or ""): only a
         #: run the bridge began itself says (`StreamRun`).
         self.heard = ""
+        #: The name detector's score, for a run it started (the record of use).
+        self.name_score = 0.0
 
     # ------------------------------------------------------------------ from the puck
 
@@ -687,6 +751,30 @@ class PuckRun:
                 **{f"t_{name}": seconds for name, seconds in self.marks.items()},
                 t_total=round(time.monotonic() - self._began, 3),
             )  # fmt: skip
+            self._keep_record()
+
+    def _keep_record(self) -> None:
+        """Write the run into the record of real use. A run that became a turn on the hub
+        leaves its recording to that turn's line; one that didn't (nothing said, a run-on,
+        a false wake) keeps its own, which is the only way to tell those apart afterwards."""
+        usage = self.parts.usage
+        if usage is None or not usage.on:
+            return
+        fields: dict[str, Any] = {
+            "satellite": self.satellite.settings.name,
+            "cause": self.wake_word or "",
+            "heard_as": self.heard,
+            "outcome": self.outcome,
+            "turn": self.relay_id,
+            "conversation": self.conversation,
+            "seconds": round(len(self._pcm) / (MIC_RATE * 2), 2),
+            "talker": round(self.endpointer.talker, 1),
+            "marks": {**self.marks, "total": round(time.monotonic() - self._began, 3)},
+        }
+        if self.name_score:
+            fields["name_score"] = round(self.name_score, 2)
+        audio = pcm_to_wav(bytes(self._pcm)) if self.relay_id is None and self._pcm else None
+        usage.record("run", self.id, fields, audio)
 
     async def _listen(self) -> str:
         """Wait until the person has stopped talking: "end", or "empty" when nothing was said."""
@@ -844,7 +932,9 @@ class PuckRun:
         """Tell the screen the puck heard the name. How many screens heard it (0 on any failure)."""
         device = self.satellite.settings.speak_on
         try:
-            screens = await self.parts.hub.relay_event(device, "wake")
+            # A run begun by her name gets the "heard you" sound from the screen's speaker
+            # (Mitchell, 2026-12-13: every sound from the WONDERBOOM, the puck's own never).
+            screens = await self.parts.hub.relay_event(device, "wake", sound=self.wake_word == "name")
         except (HubUnavailable, HubRefused) as exc:
             self.log.warning("satellite.relay_unavailable", device=device, why=str(exc)[:120])
             return 0
@@ -891,6 +981,9 @@ class PuckRun:
         """
         if not await self._screens_awake():
             return None
+        # The words are worked out while the recording travels to the hub and back as a turn:
+        # the turn finds them ready (`Transcriber` remembers its last recordings).
+        keep_running(self._words_ahead(recording))
         settings = self.satellite.settings
         hub = self.parts.hub
         # The hub keeps a conversation only under its own ids; the puck hands back the last one it was given.
@@ -929,6 +1022,12 @@ class PuckRun:
         played = answer.get("played") is True
         asks = played and answer.get("expects_reply") is True
         return self._after_screen(conversation, played, asks)
+
+    async def _words_ahead(self, recording: bytes) -> None:
+        try:
+            await self.parts.stt.transcribe(recording)
+        except SttError:
+            pass  # the turn will say so itself
 
     async def _read_household(self) -> dict[str, Any] | None:
         """The family's clock and members from the hub, or None when it can't be had in time.
@@ -1029,10 +1128,13 @@ class StreamRun(PuckRun):
         preroll: bytes = b"",
         asked: bool = False,
         talker: float = 0.0,
+        talker_after: float = 0.0,
     ) -> None:
         """`cause`: "name", "button" or "follow-up". `preroll`: the microphone from just
         before the name was heard, the name included. `asked`: the answer this follows asked
-        a question (a follow-up only). `talker`: how loud the name was said (RMS)."""
+        a question (a follow-up only). `talker`: how loud the name was said (RMS), or 0 with
+        `talker_after`: the seconds into the run from which the talker's level is learned
+        (music was playing: the name's level was the music's)."""
         super().__init__(satellite, conversation, cause == "follow-up", cause)
         self.cause = cause
         self.asked = asked
@@ -1053,8 +1155,12 @@ class StreamRun(PuckRun):
             max_seconds=OPEN_MAX_SECONDS if self.heard == "open" else STREAM_MAX_SECONDS,
             speech=satellite.speech() if satellite.speech else None,
             patient=self._judge is not None,
+            talker_after_seconds=talker_after,
         )
         self.endpointer.knows_talker(talker)
+        #: The looks for a command said in one breath with the name (`EARLY_LOOK_SECONDS`).
+        self._early_looks = list(EARLY_LOOK_SECONDS) if cause == "name" else []
+        self._early: asyncio.Task[None] | None = None
         if preroll:
             self._pcm.extend(preroll)
             if self.endpointer.speech is not None:
@@ -1070,7 +1176,8 @@ class StreamRun(PuckRun):
     def start(self) -> None:
         self.stream = self.satellite.audio.open()
         self.satellite.ring(PHASE_WAITING)
-        if self.cause == "name":
+        if self.cause == "name" and not self.satellite.settings.speak_on:
+            # No screen speaks for this puck: its own "heard you" sound.
             self.satellite.chime()
         self.task = asyncio.create_task(self._main(), name=f"ember-satellite-run-{self.satellite.settings.name}")
 
@@ -1103,9 +1210,55 @@ class StreamRun(PuckRun):
             self._mark("judged_finished")
             self._settle("end")
 
+    def hear(self, pcm: bytes) -> None:
+        super().hear(pcm)
+        if not self._early_looks or not self._listening:
+            return
+        if self.endpointer.seconds < self._early_looks[0] or (self._early is not None and not self._early.done()):
+            return
+        self._early_looks.pop(0)
+        if not self.endpointer.talking:
+            last = not self._early_looks
+            self._early = asyncio.create_task(self._look_early(bytes(self._pcm), last), name="ember-satellite-early")
+
+    async def _look_early(self, pcm: bytes, last: bool) -> None:
+        """Nobody is talking a moment into a name's run: was the command said with the name?
+
+        `last`: the later look, two seconds of quiet in. The first one ends the run only on
+        words that are plainly complete ("pause", "next song", "turn it up"), or that the
+        end-of-turn model calls finished; "Penelope, play..." and a breath is left alone.
+        """
+        try:
+            transcript = await self.parts.stt.transcribe(pcm_to_wav(pcm))
+        except SttError:
+            return
+        named = has_name(transcript)
+        words = after_name(transcript) if named else ""
+        command = quick.match(words) if named else quick.match_tail(transcript)
+        self.log.debug("satellite.early_look", chars=len(words), named=named, command=command is not None, last=last)
+        if command is not None:
+            # "Play" alone may be the start of "play some Oasis": only the later look takes it.
+            done = last or (command.kind, command.action) != ("music", "resume")
+        elif not words:
+            return  # only the name so far, or a line of a song: the listening goes on
+        elif last:
+            done = True
+        else:
+            chance = await self._judge.finished(pcm) if self._judge is not None else None
+            done = chance is not None and chance >= FINISHED_CHANCES[0]
+        if not done or not self._listening or self.endpointer.talking:
+            return  # not finished, or they have started talking since
+        # The recording ends where it was transcribed, so the turn made from it finds the
+        # words already worked out (`Transcriber` remembers its last recordings).
+        self._pcm = bytearray(pcm)
+        self._mark("early_words")
+        self._settle("end")
+
     def _halt(self) -> None:
         if self._judging is not None:
             self._judging.cancel()
+        if self._early is not None:
+            self._early.cancel()
         super()._halt()
 
     def _verdict_for(self, change: str) -> str:
@@ -1134,6 +1287,12 @@ class StreamRun(PuckRun):
         satellite.remember_talker(self.endpointer.talker)
         passed = self.relay_id in self.parts.passed
         self.parts.passed.discard(self.relay_id or "")
+        acted = self.relay_id in self.parts.acted
+        self.parts.acted.discard(self.relay_id or "")
+        if acted:
+            # Music started, stopped or changed, without a word: nothing to listen on for,
+            # and listening would only hold the music down.
+            return "done on screen"
         if not played:
             return "ended on screen"
         if passed:
@@ -1205,6 +1364,16 @@ class Satellite:
         self._talker: tuple[float, float] | None = None
         #: How many times in a row she has listened on after an answer without her name.
         self.open_chain = 0
+        #: The puck's own volume number (0 to 1) as it last reported it; None until it has.
+        self._puck_volume: float | None = None
+        #: The number the bridge last set it to: the report that echoes it is not the dial.
+        self._puck_expected: float | None = None
+        #: Dial turns not yet passed on to the wall (in the puck's own 0 to 1).
+        self._dial_pending = 0.0
+        self._dial_task: asyncio.Task[None] | None = None
+        #: True while a dial turn is being passed on (the wall's news of it is not written back).
+        self._from_dial = False
+        self._volume_keeper: asyncio.Task[None] | None = None
         self.log = log.child(satellite=settings.name)
         self._link_factory = link_factory
         self.link: Link | None = None
@@ -1337,6 +1506,7 @@ class Satellite:
                 self.log.warning("satellite.unencrypted", hint="run `python -m ember_bridge adopt " + self.settings.name + "`")
             await self._wake_words(link)
             self.stream_mode = await self._hear_here(link)
+            await self._watch_dial(link)
             if self.hushed:
                 self._hushed_from = None
                 await self._mute()
@@ -1355,6 +1525,13 @@ class Satellite:
             if self._stream_keeper is not None:
                 self._stream_keeper.cancel()
                 self._stream_keeper = None
+            if self._volume_keeper is not None:
+                self._volume_keeper.cancel()
+                self._volume_keeper = None
+            wall = self.parts.registry.wall
+            if self._wall_changed in wall.listeners:
+                wall.listeners.remove(self._wall_changed)
+            self._puck_volume = None
             if self.stream_mode and link is not None and not lost.is_set():
                 # The bridge is stopping: give the puck its own wake word back, so it isn't
                 # left streaming to nobody with nothing listening.
@@ -1577,17 +1754,24 @@ class Satellite:
             # She is thinking or talking: the name interrupts her, as "Alexa" does Alexa.
             run.stop("the name was said")
         self.log.info("satellite.name_heard", score=round(score, 2))
-        self._begin("name")
+        self._begin("name", score=score)
 
-    def _begin(self, cause: str, conversation: str = "", asked: bool = False) -> None:
+    def _begin(self, cause: str, conversation: str = "", asked: bool = False, score: float = 0.0) -> None:
         """Begin a run of the bridge's own making."""
         previous = self.current
         if previous is not None:
             previous.drop()
-        preroll, talker = b"", 0.0
+        preroll, talker, talker_after = b"", 0.0, 0.0
         if cause == "name" and self.watch is not None:
             preroll = self.watch.recent(PREROLL_SECONDS)
             talker = self.watch.loudest(PREROLL_SECONDS)
+            room = self.watch.before(PREROLL_SECONDS, ROOM_LOOK_SECONDS)
+            if room >= talker * ROOM_LOUD_SHARE:
+                # Music or a TV nearly as loud as the name: its level was not the voice's.
+                # With it a command said after the wall turned its music down was "quieter
+                # than the talker" and counted as the room: nothing said, eight seconds on.
+                self.log.debug("satellite.loud_room", room=round(room, 1), name=round(talker, 1))
+                talker, talker_after = 0.0, DUCK_SETTLE_SECONDS
         if cause == "follow-up":
             # Whoever answers is most likely the person who was just talking: sound much
             # quieter than they were is the room.
@@ -1599,7 +1783,8 @@ class Satellite:
         if not conversation:
             known = self._conversation
             conversation = known[0] if known is not None and time.monotonic() < known[1] else ""
-        run = StreamRun(self, conversation, cause, preroll, asked, talker)
+        run = StreamRun(self, conversation, cause, preroll, asked, talker, talker_after)
+        run.name_score = score
         self.current = run
         self.runs += 1
         try:
@@ -1632,6 +1817,94 @@ class Satellite:
             self._begin("follow-up", conversation, asked=asked)
         elif self.current is None:
             self.ring(PHASE_IDLE)
+
+    # ------------------------------------------------------------------ the dial
+    # The dial on a stock puck turns its own little speaker up and down. In this house every
+    # sound comes from the wall's Bluetooth speaker, so the dial turns THAT: the puck reports
+    # each change of its own volume number, the difference is applied to the wall tablet's
+    # volume (ember_bridge/wall.py), and once the dial is still the puck's number is set to
+    # the wall's, so its ring shows the real level and the next turn starts from it.
+
+    async def _watch_dial(self, link: Link) -> None:
+        """Follow the puck's dial, when the wall's volume is set up and a screen speaks for it."""
+        wall = self.parts.registry.wall
+        watch = getattr(link, "watch_volume", None)
+        if not wall.configured or not self.settings.speak_on or watch is None:
+            return
+        try:
+            if not await asyncio.wait_for(watch(self._on_dial), INFO_TIMEOUT_SECONDS):
+                return
+        except (LinkError, asyncio.TimeoutError) as exc:
+            self.log.warning("satellite.no_dial", why=type(exc).__name__)
+            return
+        wall.listeners.append(self._wall_changed)
+        self._volume_keeper = asyncio.create_task(self._keep_volume(), name=f"ember-satellite-volume-{self.settings.name}")
+        self.log.info("satellite.dial", controls="the wall's volume")
+
+    async def _keep_volume(self) -> None:
+        """Set the puck's number to the wall's level now, and again every few minutes (the
+        level can be changed at the speaker's own buttons)."""
+        while True:
+            if self._dial_task is None or self._dial_task.done():
+                await self._sync_volume()
+            await asyncio.sleep(VOLUME_SYNC_SECONDS)
+
+    async def _sync_volume(self, level: int | None = None) -> None:
+        link = self.link
+        if link is None or not self.connected:
+            return
+        if level is None:
+            level = await self.parts.registry.wall.get(fresh=True)
+        if level is None:
+            return
+        wanted = level / 100
+        if self._puck_volume is not None and abs(self._puck_volume - wanted) < 0.011:
+            return
+        self._puck_expected = wanted
+        try:
+            await link.set_volume(wanted)
+        except LinkError as exc:
+            self.log.warning("satellite.volume_not_set", why=exc.reason)
+
+    def _wall_changed(self, level: int) -> None:
+        """The wall's volume was changed here (a voice command): the puck's number follows."""
+        if not self._from_dial:
+            keep_running(self._sync_volume(level))
+
+    def _on_dial(self, volume: float) -> None:
+        """The puck reported its volume number: the dial was turned, or it echoes `_sync_volume`."""
+        previous, self._puck_volume = self._puck_volume, volume
+        expected, self._puck_expected = self._puck_expected, None
+        if previous is None or (expected is not None and abs(volume - expected) < 0.011):
+            return
+        if abs(volume - previous) < 0.001:
+            return  # the player reported something else about itself (playing, idle)
+        self._dial_pending += volume - previous
+        if self._dial_task is None or self._dial_task.done():
+            self._dial_task = asyncio.create_task(self._turn_dial(), name=f"ember-satellite-dial-{self.settings.name}")
+
+    async def _turn_dial(self) -> None:
+        """Pass dial turns on to the wall until the dial has been still for a moment, then
+        set the puck's own number to the level the wall ended on."""
+        wall = self.parts.registry.wall
+        still = 0.0
+        while still < DIAL_SETTLE_SECONDS:
+            if abs(self._dial_pending) < 0.01:
+                await asyncio.sleep(0.05)
+                still += 0.05
+                continue
+            still = 0.0
+            turned, self._dial_pending = self._dial_pending, 0.0
+            now = await wall.get(fresh=True)
+            if now is None:
+                return
+            self._from_dial = True
+            try:
+                level = await wall.set(now + turned * 100)
+            finally:
+                self._from_dial = False
+            self.log.info("satellite.dial_turned", by=round(turned * 100), level=level)
+        await self._sync_volume()
 
     def ring(self, phase: int) -> None:
         """Show a phase on the puck's ring (stream mode: the firmware isn't told by events)."""

@@ -92,7 +92,7 @@ class Config:
     model: str = "haiku"
     #: The voice worker's voice. Always sent: the worker's own default belongs to another app.
     voice: str = "Narrator"
-    #: The faster-whisper model, run on the CPU.
+    #: The faster-whisper model run on the CPU (the only one, or the one behind the GPU's).
     stt_model: str = "small.en"
     #: Govee developer API key. Empty: the light tools answer that the lights aren't set up.
     govee_api_key: str = ""
@@ -108,6 +108,10 @@ class Config:
     claude_command: str = "~/.local/bin/claude"
     #: CPU threads for speech to text.
     stt_threads: int = 8
+    #: "cpu", or "cuda" to put `stt_gpu_model` on the graphics card in front of the CPU model
+    #: (ten times quicker and better over music; the CPU model answers when the card is full).
+    stt_device: str = "cpu"
+    stt_gpu_model: str = "large-v3-turbo"
     #: Ask the voice worker to load its model as soon as a wake-listening recording arrives,
     #: before knowing whether it was for Ember. False: only once the wake word was heard.
     warm_on_wake: bool = True
@@ -152,6 +156,22 @@ class Config:
     #: How long such a puck keeps listening after an answer that asked nothing, so the next
     #: thing can be said without the name. 0: only after a question (the stock behavior).
     follow_up_seconds: float = 6.0
+
+    # --- a record of real use (ember_bridge/usage.py) ---
+    #: The folder every question is written down in, with its recording: what was heard, said
+    #: and done. The family's voices, so this machine only. Empty: nothing is kept.
+    #: Voices the family can step through by asking ("Penelope, change your voice"): names
+    #: on the voice worker, separated by commas. Empty: `voice` is the only one.
+    voice_choices: str = ""
+    usage_dir: str = ""
+    #: Days of it kept.
+    usage_days: int = 30
+
+    # --- the wall tablet's volume (ember_bridge/wall.py) ---
+    #: The JSON file with the wall tablet's address and its kiosk app's Remote Admin password
+    #: (`tablet_ip`, `remote_admin_password`). With it "louder" and a puck's dial change the
+    #: tablet's own volume, which is what the Bluetooth speaker follows. Empty: music's only.
+    wall_file: str = ""
 
     # --- the request box (ember_bridge/requests.py, request-box/README.md) ---
     #: The folder a problem or an idea told to Penelope is written into, for the home server's
@@ -264,6 +284,10 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError("`satellite_audio_url` must start with http:// or https://.")
     if config.satellite_audio_format not in SATELLITE_AUDIO_FORMATS:
         raise ConfigError(f"`satellite_audio_format` must be one of: {', '.join(SATELLITE_AUDIO_FORMATS)}.")
+    if config.stt_device not in ("cpu", "cuda"):
+        raise ConfigError("`stt_device` must be cpu or cuda.")
+    if not 1 <= config.usage_days <= 3650:
+        raise ConfigError("`usage_days` must be a whole number from 1 to 3650.")
     if not 0 <= config.follow_up_seconds <= 30:
         raise ConfigError("`follow_up_seconds` must be from 0 to 30.")
     if not 1 <= config.ear_threads <= 16:

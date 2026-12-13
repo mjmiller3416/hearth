@@ -52,7 +52,19 @@ def test_values_are_read_and_tidied(tmp_path: Path) -> None:
     assert config.model == "sonnet" and config.warm_on_wake is False
 
 
-@pytest.mark.parametrize("bad", ['{"model": 5}', '{"warm_on_wake": "yes"}', '{"hub_url": "hearth"}', "[1, 2]", "{nope"])
+def test_the_settings_for_hearing_better_are_off_until_set(tmp_path: Path) -> None:
+    config = Config()
+    assert (config.stt_device, config.stt_gpu_model, config.usage_dir, config.usage_days, config.wall_file) == ("cpu", "large-v3-turbo", "", 30, "")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"stt_device": "cuda", "usage_dir": "~/usage", "usage_days": 14, "wall_file": "~/wall.json"}))
+    config = load_config(path)
+    assert (config.stt_device, config.usage_dir, config.usage_days, config.wall_file) == ("cuda", "~/usage", 14, "~/wall.json")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ['{"model": 5}', '{"warm_on_wake": "yes"}', '{"hub_url": "hearth"}', "[1, 2]", "{nope", '{"stt_device": "gpu"}', '{"usage_days": 0}', '{"usage_days": "30"}'],
+)
 def test_bad_files_are_refused(tmp_path: Path, bad: str) -> None:
     path = tmp_path / "config.json"
     path.write_text(bad)

@@ -119,11 +119,46 @@ async def _check(config: Config, log: EmberLogger) -> int:
     return 0 if ok else 1
 
 
+def _usage(config: Config, log: EmberLogger, what: str, days: list[str], last: int) -> int:
+    """`usage`: print what was kept of real use (the latest day, or `--day`s). `usage replay`:
+    transcribe the kept recordings again with today's speech model and settings and print the
+    ones that come out differently, which is how a change to the hearing is tried on what the
+    family really said."""
+    from . import usage
+    from .wake import WAKE_WORD, after_name, strip_wake
+
+    if not config.usage_dir:
+        sys.stderr.write("Nothing is kept: set usage_dir in the config.\n")
+        return 2
+    folder = Path(config.usage_dir).expanduser()
+    if what not in ("", "replay"):
+        sys.stderr.write("usage, or usage replay\n")
+        return 2
+    if what == "":
+        usage.show(folder, days or None, last)
+        return 0
+    from .stt import Transcriber
+
+    stt = Transcriber(
+        config.stt_model, log, threads=config.stt_threads, device=config.stt_device,
+        gpu_model=config.stt_gpu_model, hint=f"{WAKE_WORD},",
+    )  # fmt: skip
+
+    def transcribe(data: bytes, hint: str) -> str:
+        stt.hint = hint or f"{WAKE_WORD},"
+        return stt.transcribe_wav(data)
+
+    usage.replay(folder, days or None, transcribe, lambda words, heard: after_name(words) if heard == "named" else strip_wake(words))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
-    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model"))
-    parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config")
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "usage"))
+    parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config. For usage: `replay`")
+    parser.add_argument("--day", action="append", default=[], help="for usage: a day (YYYY-MM-DD); may be given more than once")
+    parser.add_argument("--last", type=int, default=0, help="for usage: only the last N lines")
     args = parser.parse_args(argv)
 
     if args.command == "token":
@@ -146,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
         from .voices import install_model
 
         return 0 if install_model(Path(config.speaker_model), log) else 1
+    if args.command == "usage":
+        return _usage(config, log, args.name, args.day, args.last)
     if args.command == "adopt":
         if not args.name:
             log.error("adopt.no_name", detail="say which puck: python -m ember_bridge adopt <name>")

@@ -10,3 +10,10 @@ aioesphomeapi>=46.34
 # it, or without the model (`python -m ember_bridge voice-model`), nobody is recognised by voice
 # and everything else works. Written against 2.0.4.
 sherpa-onnx>=2.0
+# Only for speech to text on the graphics card (`stt_device: "cuda"`): the NVIDIA libraries
+# CTranslate2 needs, found in the venv by `load_gpu_libraries` (ember_bridge/stt.py). Without
+# them, or without a card, the CPU model answers and a warning is logged. Written against
+# cublas 12.9.3.13, nvrtc 12.9.86, cudnn 9.29.0.40.
+nvidia-cublas-cu12>=12.9
+nvidia-cuda-nvrtc-cu12>=12.9
+nvidia-cudnn-cu12>=9.29

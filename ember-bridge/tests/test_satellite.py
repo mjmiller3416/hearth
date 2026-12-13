@@ -520,7 +520,7 @@ class KnowsLincoln:
     def __init__(self) -> None:
         self.heard: list[bytes] = []
 
-    async def identify(self, data: bytes) -> VoiceMatch:
+    async def identify(self, data: bytes, skip_seconds: float = 0.0, seen: dict[str, Any] | None = None) -> VoiceMatch:
         self.heard.append(data)
         return VoiceMatch(key="lincoln", score=0.81, margin=0.4)
 
@@ -890,8 +890,10 @@ def test_a_puck_that_speaks_on_the_wall_hands_its_question_to_the_wall(hub: Fake
     assert body["kind"] == "audio" and body["device"] == "wall" and body["wake"] is False
     with wave.open(io.BytesIO(__import__("base64").b64decode(body["audio_b64"])), "rb") as heard:
         assert heard.getframerate() == 16000 and 1.4 <= heard.getnframes() / 16000 <= 2.6
-    # The puck itself transcribed nothing, asked nothing and played nothing.
-    assert stt.heard == [] and brain.asked == [] and puck.fetches == [] and voice.speaks == []
+    # The puck's side asked nothing and played nothing; it only works the words out ahead of
+    # the turn, which finds them ready (the very recording the wall was handed).
+    assert brain.asked == [] and puck.fetches == [] and voice.speaks == []
+    assert stt.heard == [__import__("base64").b64decode(body["audio_b64"])]
     # The conversation is the hub's, so the next question within five minutes continues it.
     assert puck.data(Event.INTENT_END) == {"conversation_id": body["conversation"], "continue_conversation": "0"}
 

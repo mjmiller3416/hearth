@@ -303,9 +303,11 @@ Run from PowerShell, or from WSL as
   interrupts her; the button stops her, or listens when idle. No wall open:
   the firmware's own run answers on the puck. Firmware without the `ember_*`
   actions, or a detector that won't load, leaves the puck on its own wake
-  word. The microphone audio goes to the home server over the LAN only, about
-  6 s is held in memory and nothing is stored; the mute switch still cuts it
-  at the puck. `docs/ember-satellite.md` 9.2.
+  word. The microphone audio goes to the home server over the LAN only and
+  about 6 s is held in memory; what is said without her name is never stored
+  (since 2026-12-13 the recordings her name started are kept 30 days on the
+  home server when `usage_dir` is set, see below); the mute switch still cuts
+  it at the puck. `docs/ember-satellite.md` 9.2.
 - **The request box** (2026-12-12, Mitchell): a problem or an idea told to
   Penelope is worked on and shipped by itself, and both parents get a plain
   email. Her tool `send_request` (`ember_bridge/requests.py`, offered only
@@ -323,6 +325,75 @@ Run from PowerShell, or from WSL as
   made the watching unit start the job over and over); `box check` signs in
   to the mail account without sending. `tests/test_e2e_real.py` checks that
   the real model writes a request down with the tool.
+- **What the family's first evening changed** (2026-12-13, from their own
+  tests: "pass" said aloud five times, "what time is it" answered with
+  nonsense, "pause" starting a playlist, songs starting quiet under a sentence
+  about the song). All in `ember-bridge/`:
+  - **A record of real use** (`usage.py`, on when `usage_dir` is set): every
+    turn and every puck run is one JSON line in `<usage_dir>/<day>/log.jsonl`
+    (what was heard, the words, who by voice with every member's score, the
+    reply, the tools, the timings), with the recording beside it as a WAV.
+    Runs that came to nothing keep their own recording. Owner-only files, on
+    the home server only, deleted after `usage_days` (30). `python -m
+    ember_bridge usage [--day D] [--last N]` prints it; `usage replay`
+    transcribes the kept recordings again and prints what changed, which is
+    how a change to the hearing is tried on what the family really said.
+  - **Commands done at once** (`quick.py`, used by `turn.py` before Claude):
+    pause/resume/next/previous, louder/quieter/"volume five", the time, the
+    day, "never mind", a named room's lights on/off, "change your voice".
+    Whole-utterance patterns only; anything more ("play some Oasis", "the
+    lights" with no room) is Claude's. When the detector heard the name but
+    the transcript doesn't show it, up to three stray words in front are
+    dropped, for the silent kinds only (`match_tail`). Overheard words get
+    music, volume and lights only. A failed one falls through to Claude.
+  - **Music without a word**: a turn whose only tool calls were `play_music` /
+    `control_music` and all worked ends with `done spoken:false` at Claude's
+    first word (`_music_did_it`); `queue: true` and failures are still said.
+    The turn's id goes into `Parts.acted`, the puck's run ends "done on
+    screen" with no listening after it, and the wall brings the music back at
+    once (`EMBER_QUIET_END_EVENT` → `duckScreenSpeaker(false, true)`).
+  - **"Pass" is never said**: the start of EVERY reply is held back until it
+    can't be the pass word. Overheard words: silence, as before. Words said to
+    her: "Sorry, I didn't catch that." The turn note tells Claude it may not
+    pass on those.
+  - **Speech to text on the graphics card** (`stt_device: "cuda"`):
+    large-v3-turbo in front of small.en, which stays loaded as the fallback
+    (card busy or gone: a warning, the CPU answers, retry in 5 min). 0.12 s a
+    clip against 1.1 to 1.8 s. The NVIDIA libraries are pip packages in the
+    venv, loaded by `load_gpu_libraries`. The model is given "Penelope," and
+    the family's names as a hint (names only: whole commands as a hint made
+    it write commands that weren't said). The same recording is transcribed
+    once (`Transcriber` remembers its last eight), so a puck's run works the
+    words out while the recording travels to the hub and back as a turn.
+  - **A command in one breath** ("Penelope, pause"): it is over before the
+    name is judged heard, so the run's listening heard nothing and gave up
+    after 8 s. `StreamRun` now transcribes what it has at 0.7 s and 2 s of
+    quiet (`_look_early`): a complete plain command, or a sentence the
+    end-of-turn model calls finished, ends the run there. Bare "play" waits
+    for the later look.
+  - **A command over loud music**: the talker's level came from the name,
+    which was mostly the song; after the wall's duck the voice was under a
+    quarter of it and counted as the room. When the room before the name was
+    loud (`NameWatch.before`), the level is learned 0.8 s into the run.
+  - **One volume** (`wall.py`, on when `wall_file` names the wall tablet's
+    settings file): louder/quieter/"volume N" set the TABLET's media volume
+    through Fully Kiosk's Remote Admin (15 steps; Fully rounds down, so half a
+    step over is sent), and the puck's dial does the same: the bridge follows
+    the puck's own volume number, applies each change to the tablet and sets
+    the number back to the tablet's level, so the ring shows the real level.
+    The password is in the address: `wall.py` never logs an address or an
+    exception's text. Without `wall_file` (or the tablet unreachable) volume
+    is Spotify's own, as before.
+  - **The "heard you" sound comes from the wall** (`relay` `wake` with
+    `sound: true` → `SpeechPlayer.heardYou`, two short notes): the puck's own
+    speaker is not used while a screen speaks for it. Short and soft on
+    purpose: the puck's microphone hears it at the start of the command.
+  - **The voice can be changed by asking** (`voice_choices`, names on the
+    voice worker separated by commas): "Penelope, change your voice" steps to
+    the next and says which one it is; the choice is kept in the bridge's
+    state folder. The four `Penelope*` clips (2026-12-13) come from public
+    research sets (Expresso and EARS, non-commercial use; VCTK, CC BY) via
+    `kyutai/tts-voices` on Hugging Face.
 - **Hearing a puck over music** (2026-12-11): the puck's echo cancelling only
   knows its own speaker, not the WONDERBOOM. End of speech is loudness AND
   Silero's voice detector (`SileroSpeech` in `satellite_audio.py`, the model
@@ -471,7 +542,8 @@ Run from PowerShell, or from WSL as
   2026-12-11; the puck has to hear over it) in 150 ms while Penelope is busy
   and fades back 2.5 s after she goes idle, so one exchange is one dip. It was an instant jump at every phase change, which read as the
   volume "going up and down" (2026-12-09). Keep the dip: the wall's mic has no
-  echo cancellation.
+  echo cancellation. A turn that ended without a word (music started or
+  changed) skips the 2.5 s (`EMBER_QUIET_END_EVENT`, 2026-12-13).
 - `scripts/fake-spotify.mjs` stands in for Spotify (sign-in, tokens, player,
   search; records every request). `SPOTIFY_ACCOUNTS_URL` / `SPOTIFY_API_URL`
   point Hearth at it and are ignored in production. Run it alone for the

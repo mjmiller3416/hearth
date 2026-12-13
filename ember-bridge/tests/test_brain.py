@@ -131,7 +131,7 @@ def test_anything_outside_the_closed_set_is_named() -> None:
 def test_the_system_prompt_says_what_a_spoken_family_assistant_needs() -> None:
     prompt = SYSTEM_PROMPT
     assert prompt.startswith("You are Penelope")
-    for needed in ("read aloud", "No markdown", "one or two short sentences", "kid is speaking", "ask one short question", "Never say you did something a tool refused"):
+    for needed in ("read aloud", "No markdown", "one sentence is usually right", "Don't repeat the question back", "kid is speaking", "ask one short question", "Never say you did something a tool refused"):
         assert needed in prompt, needed
     assert "—" not in prompt
 

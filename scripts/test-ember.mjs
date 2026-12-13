@@ -321,6 +321,9 @@ async function run() {
     const woke = await relay({ event: "wake" });
     check("the open wall is counted", (await woke.json()).screens === 1);
     check("the wall hears the wake at once", await until(() => wall.got.some((m) => m.type === "wake")));
+    check("a plain wake asks for no sound", wall.got.every((m) => m.type !== "wake" || m.sound === undefined));
+    await relay({ event: "wake", sound: true });
+    check("a wake by name asks the wall for the heard-you sound", await until(() => wall.got.some((m) => m.type === "wake" && m.sound === true)));
     await relay({ event: "idle" });
     check("and that nobody spoke", await until(() => wall.got.some((m) => m.type === "idle")));
 

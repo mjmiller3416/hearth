@@ -90,7 +90,8 @@ export interface Turn {
  * stopped it at the puck (`stop`).
  */
 export type RelayMessage =
-  | { type: "wake" }
+  /** `sound`: play the "heard you" sound (a wake by name, not the listening after an answer). */
+  | { type: "wake"; sound?: boolean }
   | { type: "turn"; id: string; conversation: string }
   | { type: "idle" }
   | { type: "stop"; id: string };

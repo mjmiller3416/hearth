@@ -174,7 +174,7 @@ All of this is in the stock YAML and runs on the device.
 | Center button, one press | Stops, in this order: a ringing timer, a running voice run, an announcement, music. If nothing is running and the puck is not muted, it starts a voice run without the wake word. |
 | Center button, double, triple, long press | Sent to API clients as an event entity. The bridge does not read entities, so these do nothing yet. |
 | Center button, held | Factory reset: a warning sound at 10 seconds, confirmed at 22 seconds, reset on release. |
-| Dial | Volume, on the device. The server is not told. |
+| Dial | The puck's own volume number, which API clients are told (its media player entity). With `wall_file` set and a screen speaking for the puck, the bridge turns each change into the wall tablet's volume and sets the number back to the tablet's level (`_watch_dial` in `satellite.py`), so the dial is the volume of everything. Otherwise: the puck's own speaker. |
 | Mute switch | Cuts the microphones on the device and plays a sound. The server is not told. |
 
 Timers: the server can send timer events (`send_voice_assistant_timer_event`). A finished
@@ -558,6 +558,9 @@ is the voice. With `speak_on: "wall"` on a puck:
 1. On the puck's "start", the bridge posts `POST /api/ember/bridge/relay?device=wall`
    `{event: "wake"}` while the person talks. The hub passes it to every open wall, which
    shows "listening" and turns its music down at once. The answer is how many walls heard it.
+   A run begun by her name (not the listening after an answer) sends `sound: true`: the wall
+   plays the two-note "heard you" sound through its own speaker, and the puck's chime is not
+   used (2026-12-13: every sound comes from the room's speaker).
 2. When the person stops, the bridge sends `STT_VAD_END` and, if a wall heard the wake, posts
    the recording to the same route (`audio/wav`, with `conversation` when the puck handed back
    a hub conversation id, and `speaker` from the puck's owner). The hub makes it an ordinary
@@ -572,6 +575,10 @@ is the voice. With `speak_on: "wall"` on a puck:
    ends instead with `continue_conversation: "1"` and a 0.3-second silent reply
    (`TTS_END`). The firmware only listens again after playing something, so the puck plays
    that silence and then listens for the answer in the same conversation.
+
+A turn that ends with `done spoken: false` because music was started, paused or changed
+(the bridge's `Parts.acted`) ends the run as "done on screen": the puck does not listen on
+afterwards, and the wall brings its music back up at once instead of after its usual pause.
 
 Fallbacks: no wall open (0 screens, 409, a hub without the route) means the puck answers by
 itself, as before. If nobody speaks, `{event: "idle"}` releases the wall, and the wall also
@@ -667,7 +674,11 @@ over the home network, inside the encrypted API connection. The bridge holds abo
 seconds of it in memory and writes none of it down; only a question (from just before the
 name to the end of the sentence) is transcribed and sent on, as before. The puck's mute
 switch cuts the microphone in hardware and still works. Nothing in this goes to the hub or
-outside the house.
+outside the house. Since 2026-12-13, with `usage_dir` set, those question recordings (and
+the ones her name started that came to nothing) are also kept on the home server for
+`usage_days` days, readable by the bridge's user only, so the hearing can be improved against
+what was really said (the bridge README, "The record of use"). What the room says when her
+name wasn't heard is still never written down.
 
 **In the log:** `satellites.hearing` (the detector and the end-of-turn model loaded),
 `satellite.stream_start`, `satellite.name_heard` (with the score), `satellite.pause` (the

@@ -23,6 +23,7 @@ from .hub import HubClient, HubRefused, HubUnavailable
 from .log import EmberLogger
 from .mcp_server import McpSession, ToolResult
 from .requests import REQUEST_TOOL_NAMES, RequestBox
+from .wall import WallVolume
 
 #: A turn may make this many tool calls before the rest are refused (a runaway loop guard).
 MAX_TOOL_CALLS_PER_TURN = 12
@@ -99,6 +100,13 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+#: `control_music` actions that are about loudness: with the wall's volume set up they
+#: change the tablet's own volume (everything the speaker plays), not the music's alone.
+_VOLUME_ACTIONS = frozenset({"louder", "quieter", "volume"})
+#: Music tools whose success is its own answer: the music starts, stops or changes, and
+#: saying so over it only gets in its way.
+SILENT_MUSIC_TOOLS = frozenset({"play_music", "control_music"})
+
 _LIGHT_NAMES = frozenset(tool["name"] for tool in LIGHT_TOOLS)
 #: Names the bridge runs itself: a tool from the hub with one of these names is left out.
 _OWN_NAMES = _LIGHT_NAMES | REQUEST_TOOL_NAMES
@@ -122,6 +130,8 @@ class TurnContext:
     #: The turn itself as the bridge holds it (who is speaking, which screen), read when a
     #: tool needs it. None in tests that don't have one.
     turn: dict[str, Any] | None = None
+    #: Every tool call of the turn, in order: `{name, ok, arguments}` (for the record of use).
+    tools: list[dict[str, Any]] = field(default_factory=list)
 
 
 def hub_tool_to_mcp(tool: dict[str, Any]) -> dict[str, Any]:
@@ -148,10 +158,19 @@ def _as_text(value: Any) -> str:
 class ToolRegistry:
     """Knows every tool Claude may call through the bridge and runs them."""
 
-    def __init__(self, hub: HubClient, govee: GoveeClient, log: EmberLogger, requests: RequestBox | None = None) -> None:
+    def __init__(
+        self,
+        hub: HubClient,
+        govee: GoveeClient,
+        log: EmberLogger,
+        requests: RequestBox | None = None,
+        wall: WallVolume | None = None,
+    ) -> None:
         self.hub = hub
         self.govee = govee
         self.log = log
+        #: The wall tablet's volume. Not set up (the default): loudness is the music's own.
+        self.wall = wall or WallVolume("", log)
         #: The request box. Not set up (the default): its tool isn't offered.
         self.requests = requests or RequestBox("", log)
         self._hub_tools: list[dict[str, Any]] = []
@@ -192,19 +211,42 @@ class ToolRegistry:
         turn: TurnContext | None = session.turn
         if turn is None or turn.cancelled:
             return ToolResult("Nobody is waiting for this any more. Stop here.", True)
+        return await self.run(turn, name, arguments)
+
+    async def run(self, turn: TurnContext, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Run one tool for `turn` (Claude's call, or a command done without asking Claude)."""
         turn.calls += 1
         if turn.calls > MAX_TOOL_CALLS_PER_TURN:
             return ToolResult("That is too many steps for one request. Stop and tell the person what you have so far.", True)
+        result: ToolResult | None = None
         if name in _LIGHT_NAMES:
             result = await self._light(name, arguments)
         elif name in REQUEST_TOOL_NAMES:
             result = self.requests.add(arguments, turn.turn, turn.device)
-        else:
+        elif name == "control_music" and arguments.get("action") in _VOLUME_ACTIONS and self.wall.configured:
+            result = await self._volume(arguments)
+        if result is None:
             result = await self._hearth(turn, name, arguments)
         if result.is_error:
             turn.refused.append(name)
+        turn.tools.append({"name": name, "ok": not result.is_error, "arguments": arguments})
         self.log.info("tool.call", turn=turn.turn_id, tool=name, ok=not result.is_error)
         return result
+
+    async def _volume(self, arguments: dict[str, Any]) -> ToolResult | None:
+        """Louder, quieter or a level, on the wall tablet itself. None when the tablet can't
+        be reached: the music's own volume is changed instead, as before."""
+        action = arguments.get("action")
+        if action == "volume":
+            wanted = arguments.get("volume")
+            if isinstance(wanted, bool) or not isinstance(wanted, (int, float)):
+                return ToolResult("Say how loud, from 0 to 100.", True)
+            level = await self.wall.set(float(wanted))
+        else:
+            level = await self.wall.nudge(1 if action == "louder" else -1)
+        if level is None:
+            return None
+        return ToolResult(_as_text({"volume": level, "of": "everything the wall's speaker plays"}))
 
     async def _hearth(self, turn: TurnContext, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Run a Hearth tool through the hub."""

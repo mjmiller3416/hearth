@@ -112,7 +112,7 @@ Events (anything else is dropped):
 | `{ "type": "thinking", "label": "Checking the calendar" }` | Optional. A few plain words about a tool being used. |
 | `{ "type": "say", "text": "Tacos. " }` | A piece of the reply, in order; the screen joins them. |
 | `{ "type": "audio", "rate": 24000, "b64": "<s16le mono PCM>" }` | Speech, in order. Keep each under 64 KB of PCM. Odd byte counts are fine. |
-| `{ "type": "done", "spoken": true, "expects_reply": false }` | The end. `spoken: false` = no audio was produced (the screen then uses its own voice). `expects_reply: true` = the reply asked a question; the screen listens again. |
+| `{ "type": "done", "spoken": true, "expects_reply": false }` | The end. `spoken: false` = no audio was produced (the screen then uses its own voice). `expects_reply: true` = the reply asked a question; the screen listens again. A `done` with `spoken: false` and no `say` before it means nothing is to be said: music was started, paused or changed and the music is the answer (2026-12-13), or the words were not for her. The screen then brings its music back up at once. |
 | `{ "type": "error", "message": "I couldn't reach my voice." }` | The end, with a sentence fit to show and say. |
 
 ### `GET /api/ember/bridge/tools`

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .brain import Brain
-from .config import Config
+from .config import Config, state_dir
 from .govee import GoveeClient
 from .hub import DEFAULT_WAIT_SECONDS, HubClient, HubRefused, HubUnavailable
 from .log import EmberLogger
@@ -27,7 +27,10 @@ from .requests import RequestBox
 from .tools import ToolRegistry
 from .tts import VoiceClient
 from .turn import Hearing, Parts, TurnRunner
+from .usage import UsageLog
 from .voices import VoiceBook
+from .wake import WAKE_WORD
+from .wall import WallVolume
 
 #: Turns worked on at once (the wall and a phone talking at the same moment).
 MAX_TURNS_AT_ONCE = 3
@@ -100,10 +103,19 @@ class Bridge:
         self.log = log
         self.poll_wait = poll_wait
         self.hub = hub or HubClient(config.hub_url, config.bridge_token, log)
-        self.stt = stt or Transcriber(config.stt_model, log, threads=config.stt_threads)
+        self.stt = stt or Transcriber(
+            config.stt_model, log, threads=config.stt_threads, device=config.stt_device,
+            gpu_model=config.stt_gpu_model, hint=f"{WAKE_WORD},",
+        )  # fmt: skip
         self.voice = voice or VoiceClient(config.voice_url, config.voice_token_file, config.voice, log)
+        if config.voice_choices:
+            self.voice.offer(config.voice_choices, state_dir() / "voice")
         self.govee = govee or GoveeClient(config.govee_api_key, log)
-        self.registry = ToolRegistry(self.hub, self.govee, log, RequestBox(config.requests_dir, log))
+        #: The wall tablet's own volume (ember_bridge/wall.py); not set up unless `wall_file` is.
+        self.wall = WallVolume(config.wall_file, log)
+        self.registry = ToolRegistry(self.hub, self.govee, log, RequestBox(config.requests_dir, log), self.wall)
+        #: The record of real use (ember_bridge/usage.py); keeps nothing unless `usage_dir` is set.
+        self.usage = UsageLog(config.usage_dir, config.usage_days, log)
         self.mcp = McpServer(self.registry.call, log)
         self.brain = brain or Brain(config, self.mcp, self.registry, log)
         self.voices = voices or VoiceBook(
@@ -122,6 +134,8 @@ class Bridge:
         #: Turns that ended in a pass (`Parts.passed`): one set, shared by the turn loop that
         #: answers a relayed turn and the puck's run that waits for it.
         self.passed: set[str] = set()
+        #: Turns that ended in something done without a word (`Parts.acted`), shared the same way.
+        self.acted: set[str] = set()
         #: The Voice PE pucks (docs/ember-satellite.md). None unless `satellites` is configured.
         self.satellites: Any = None
         #: Makes the connection to a puck; tests hand in a fake. None: the real ESPHome client.
@@ -153,6 +167,7 @@ class Bridge:
         self.log.info(
             "bridge.start", hub=self.config.hub_url, model=self.config.model, voice=self.config.voice,
             stt=self.config.stt_model, lights=self.govee.configured, voices=self.voices.available,
+            stt_device=self.config.stt_device, usage=self.usage.on, wall_volume=self.wall.configured,
         )  # fmt: skip
         self._start_satellites()
         self.ready = True
@@ -177,6 +192,7 @@ class Bridge:
         self.mcp.stop()
         await self.voice.aclose()
         await self.govee.aclose()
+        await self.wall.aclose()
         await self.hub.aclose()
         self.log.info("bridge.stop", turns=self.turns_taken)
 
@@ -195,7 +211,10 @@ class Bridge:
             from .satellite import SatelliteManager
             from .satellite_audio import speech_detectors
 
-            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices, passed=self.passed)
+            parts = Parts(
+                self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
+                passed=self.passed, acted=self.acted, usage=self.usage,
+            )  # fmt: skip
             # Real pucks hear with the speech detector; tests' fake pucks send tones, so a test
             # that hands in its own links (`satellite_links`) hears by loudness alone.
             speech = speech_detectors(self.log) if self._satellite_links is None else None
@@ -305,7 +324,7 @@ class Bridge:
             parts = Parts(
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 hush_pucks=self.satellites.hush if self.satellites is not None else None,
-                passed=self.passed,
+                passed=self.passed, acted=self.acted, usage=self.usage,
             )  # fmt: skip
             await TurnRunner(parts, turn).run()
         finally:

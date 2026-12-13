@@ -178,12 +178,15 @@ class HubClient:
     # docs/ember-satellite.md, "Speaking on a screen": the puck hears, a Hearth screen (the
     # wall) shows the turn and says the answer through its own speaker.
 
-    async def relay_event(self, device: str, event: str) -> int:
+    async def relay_event(self, device: str, event: str, sound: bool = False) -> int:
         """Tell the screens of kind `device` that a puck heard the name ("wake") or that
-        nothing more is coming ("idle"). Returns how many screens heard it (0: none open)."""
-        response = await self._request(
-            "POST", f"/api/ember/bridge/relay?device={device}", json={"event": event}, timeout=5.0
-        )
+        nothing more is coming ("idle"). `sound`: the screen plays its "heard you" sound (a
+        wake by name; not the listening after an answer). Returns how many screens heard it
+        (0: none open)."""
+        body: dict[str, Any] = {"event": event}
+        if sound:
+            body["sound"] = True
+        response = await self._request("POST", f"/api/ember/bridge/relay?device={device}", json=body, timeout=5.0)
         if response.status_code == 404:
             return 0  # an older Hearth without the relay
         if response.status_code != 200:

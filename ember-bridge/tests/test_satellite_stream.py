@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import time
 import wave
 from contextlib import asynccontextmanager
@@ -24,6 +25,7 @@ from ember_bridge.govee import GoveeClient
 from ember_bridge.hub import HubClient
 from ember_bridge.log import EmberLogger
 from ember_bridge.satellite import (
+    PREROLL_SECONDS,
     PHASE_IDLE,
     PHASE_LISTENING,
     PHASE_THINKING,
@@ -36,11 +38,13 @@ from ember_bridge.satellite import (
 from ember_bridge.tools import ToolRegistry
 from ember_bridge.tts import VoiceClient
 from ember_bridge.turn import Parts
+from ember_bridge.usage import UsageLog
 from conftest import FakeBrain, reply
 from fake_hub import FakeHub
 from fake_puck import FakeEar, FakeJudge, FakePuck, name, quiet, talking
 from fake_voice import FakeVoice
 from test_satellite import ScriptedStt, settled
+from test_wall import FakeTablet, wall_for
 
 #: Events that close a streaming puck's microphone: none may be sent while a screen answers.
 MIC_CLOSERS = {"STT_VAD_END", "STT_END", "RUN_END", "ERROR", "TTS_END", "INTENT_PROGRESS"}
@@ -55,15 +59,17 @@ def streaming(config: Config, speak_on: str = "wall", wake_word: str = "", **cha
 
 
 @asynccontextmanager
-async def serving(config: Config, puck: FakePuck, brain: Any, stt: Any, judge: Any = None, ear: Any = "fake") -> AsyncIterator[SimpleNamespace]:
+async def serving(
+    config: Config, puck: FakePuck, brain: Any, stt: Any, judge: Any = None, ear: Any = "fake", wall: Any = None, usage: Any = None
+) -> AsyncIterator[SimpleNamespace]:
     """The pucks' side of the bridge with a fake detector, running, the puck streaming."""
     log = EmberLogger("ember-test", "error")
     hub = HubClient(config.hub_url, config.bridge_token, log)
     voice = VoiceClient(config.voice_url, config.voice_token_file, config.voice, log)
     govee = GoveeClient("", log)
-    registry = ToolRegistry(hub, govee, log)
+    registry = ToolRegistry(hub, govee, log, None, wall)
     await registry.refresh()
-    parts = Parts(config, hub, stt, brain, voice, registry, log, None)
+    parts = Parts(config, hub, stt, brain, voice, registry, log, None, usage=usage)
     hearing = ServerHearing(FakeEar() if ear == "fake" else ear, judge)
     manager = SatelliteManager(parts, link_factory=puck.link, hearing=hearing)
     task = asyncio.create_task(manager.run())
@@ -127,7 +133,9 @@ def test_the_server_hears_the_name_and_the_wall_answers(hub: FakeHub, voice: Fak
     assert run.cause == "name" and run.outcome == "answered on screen"
     # The ring: waiting for the command, hearing it, thinking until the wall is done, idle.
     assert puck.phases() == [PHASE_WAITING, PHASE_LISTENING, PHASE_THINKING, PHASE_IDLE]
-    assert puck.called("ember_chime") == 1
+    # The "heard you" sound is the wall's to play (every sound comes from its speaker); the
+    # puck's own little speaker stays silent.
+    assert puck.called("ember_chime") == 0 and hub.relay_sounds == [True]
     # Nothing that closes the microphone went to the puck.
     assert not MIC_CLOSERS & set(puck.names())
     assert hub.relay_events == [("wall", "wake")]
@@ -135,7 +143,8 @@ def test_the_server_hears_the_name_and_the_wall_answers(hub: FakeHub, voice: Fak
     assert query["device"] == "wall" and query["heard"] == "named"
     # The recording opens before the name was heard, so the name is in it for speech to text.
     assert 2.8 <= seconds_of(hub.turns[turn_id].body) <= 5.0
-    assert stt.heard == [] and brain.asked == [] and puck.fetches == []
+    # The puck's side works the words out ahead of the turn (it answers nothing itself).
+    assert len(stt.heard) == 1 and brain.asked == [] and puck.fetches == []
 
 
 def test_what_is_said_after_an_answer_needs_no_name(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
@@ -168,7 +177,7 @@ def test_what_is_said_after_an_answer_needs_no_name(hub: FakeHub, voice: FakeVoi
     assert hub.turns[second_turn].body["conversation"] == conversation
     assert hub.relay_events == [("wall", "wake"), ("wall", "wake"), ("wall", "wake"), ("wall", "idle")]
     assert puck.phases()[-1] == PHASE_IDLE and not MIC_CLOSERS & set(puck.names())
-    assert puck.called("ember_chime") == 1, "only the name gets the sound"
+    assert puck.called("ember_chime") == 0 and hub.relay_sounds == [True, False, False], "only the name gets the sound"
 
 
 def test_the_answer_to_her_question_is_not_marked_as_overheard(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
@@ -513,7 +522,8 @@ def test_overheard_words_get_no_answer_from_the_puck_either(hub: FakeHub, voice:
     puck = FakePuck()
     hub.relay_screens = 1
     brain = FakeBrain(lambda words: reply("PASS"))
-    stt = ScriptedStt("did you finish your homework")
+    # The first is the question the wall answered (its words are worked out ahead of the turn).
+    stt = ScriptedStt("what's the weather", "did you finish your homework")
 
     async def scenario() -> Any:
         async with serving(streaming(config, follow_up_seconds=4.0), puck, brain, stt) as rig:
@@ -614,3 +624,189 @@ def test_a_stream_that_stops_is_asked_for_again(hub: FakeHub, voice: FakeVoice, 
             assert rig.satellite.current is None
 
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------- the first evening's faults
+# 2026-12-13, from the family's own use: a command said in one breath with the name was lost,
+# a command over loud music was taken for the room, the music stayed down after "play ...",
+# and the dial only turned the puck's own speaker.
+
+
+def music(seconds: float, level: int = 7000) -> bytes:
+    """Microphone audio of a song playing: steady and loud, a tone `FakeEar` doesn't take for the name."""
+    return talking(seconds, level)
+
+
+def test_a_command_said_in_one_breath_with_the_name_is_caught(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    # What speech to text makes of the recording so far, each time it is asked.
+    stt = ScriptedStt("Penelope, pause.")
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), stt) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            # "Pause" was said with the name, before the listening began: nothing more comes.
+            await puck.say(quiet(3.0), pace=0.001)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "answered on screen" and "early_words" in run.marks
+    assert len(hub.relayed) == 1, "the command reached the wall instead of eight seconds of waiting"
+    (turn_id, query) = hub.relayed[0]
+    assert query["heard"] == "named" and seconds_of(hub.turns[turn_id].body) < 3.0
+
+
+def test_only_the_name_so_far_keeps_listening(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    # Both looks hear only the name; "play" alone waits for the later look, by when they are talking.
+    stt = ScriptedStt("Penelope.", "Penelope, play")
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), stt) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(quiet(1.0) + A_QUESTION, pace=0.001)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "answered on screen" and "early_words" not in run.marks
+    (turn_id, _query) = hub.relayed[0]
+    assert seconds_of(hub.turns[turn_id].body) > 3.0, "the whole question, not a piece of it"
+
+
+def test_a_question_said_fast_is_taken_when_it_sounds_finished(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    hub.relay_screens = 1
+
+    async def heard(stt: Any, judge: Any) -> Any:
+        puck = FakePuck()
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), stt, judge=judge) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            # Paced, as a real puck sends it: the looks are worked out between the pieces.
+            await puck.say(quiet(3.0), pace=0.001)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            # How much was recorded when the run ended, counted from the start of the listening.
+            return run, seconds_of(hub.turns[hub.relayed[-1][0]].body) - PREROLL_SECONDS
+
+    # The end-of-turn model says the sentence is whole: taken at the first look.
+    sure, after = asyncio.run(heard(ScriptedStt("Penelope, what's the weather?"), FakeJudge(0.9)))
+    assert "early_words" in sure.marks and 0.6 <= after < 1.2
+    # It says "not finished" ("Penelope, what's the..."): left until two seconds of quiet.
+    unsure, after = asyncio.run(heard(ScriptedStt("Penelope, what's the", "Penelope, what's the"), FakeJudge(0.1)))
+    assert "early_words" in unsure.marks and 1.9 <= after < 2.6
+
+
+def test_a_command_over_loud_music_is_heard_once_the_wall_turns_it_down(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            was = rig.satellite.current
+            # A song at full volume, and the name said over it.
+            await puck.say(music(3.0) + name() + music(0.3), pace=0.002)
+            await until(lambda: isinstance(rig.satellite.current, StreamRun) and rig.satellite.current is not was, what="the name was never heard")
+            run = rig.satellite.current
+            # The wall turns the song down to a tenth; the command is said at a speaking level,
+            # well under the song's level of a moment ago.
+            await puck.say(music(0.6) + music(0.5, 700) + talking(1.2, 3000) + music(1.4, 700))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "answered on screen", "it used to be 'nothing said': the voice was under a quarter of the song"
+    assert len(hub.relayed) == 1
+
+
+def test_after_music_without_a_word_she_does_not_listen_on(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=4.0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            # The bridge's turn loop starts the music and says nothing (`Parts.acted`).
+            hub.on_relayed = rig.parts.acted.add
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run, rig.parts.acted
+
+    run, acted = asyncio.run(scenario())
+    assert run.outcome == "done on screen" and acted == set()
+    assert puck.phases().count(PHASE_WAITING) == 1, "no listening after it: that would hold the music down"
+    assert hub.relay_events == [("wall", "wake")]
+
+
+def test_the_dial_turns_the_walls_volume(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    tablet = FakeTablet(46)
+
+    async def scenario() -> tuple[list[float], int, float]:
+        wall = wall_for(tablet, tmp_path)
+        async with serving(streaming(config), puck, FakeBrain(lambda words: reply("x")), ScriptedStt(), wall=wall) as rig:
+            # On connecting, the puck's own number is set to the wall's level (46 %).
+            await until(lambda: puck.volume_sets == [0.46], what="the puck was never told the wall's level")
+            # Three clicks up: the wall goes up by as much, in its own steps.
+            puck.turn_dial(3)
+            await until(lambda: tablet.level == 60, what="the wall never got louder")
+            # A voice command changes the wall: the puck's number follows.
+            await rig.parts.registry.wall.set(20)
+            await until(lambda: puck.volume == 0.2, what="the puck's number didn't follow the wall")
+            # All the way down.
+            puck.turn_dial(-4)
+            await until(lambda: tablet.level == 0, what="the wall never went quiet")
+            await wall.aclose()
+            return list(puck.volume_sets), tablet.level, puck.volume
+
+    sets, level, volume = asyncio.run(scenario())
+    assert sets[0] == 0.46 and 0.2 in sets and level == 0
+    assert all(q["stream"] == "3" for q in tablet.requests if q["cmd"] == "setAudioVolume")
+
+
+def test_a_puck_that_answers_itself_keeps_its_own_dial(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    puck = FakePuck()
+    tablet = FakeTablet(46)
+
+    async def scenario() -> None:
+        wall = wall_for(tablet, tmp_path)
+        async with serving(streaming(config, speak_on=""), puck, FakeBrain(lambda words: reply("x")), ScriptedStt(), wall=wall):
+            puck.turn_dial(3)
+            await asyncio.sleep(0.2)
+        await wall.aclose()
+
+    asyncio.run(scenario())
+    assert puck.volume_sets == [] and tablet.level == 46 and tablet.requests == []
+
+
+def test_runs_that_came_to_nothing_are_kept_with_their_recording(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    usage = UsageLog(str(tmp_path / "usage"), 30, EmberLogger("ember-test", "error"))
+
+    async def scenario() -> None:
+        async with serving(streaming(config), puck, FakeBrain(lambda words: reply("x")), ScriptedStt(), usage=usage) as rig:
+            await say_the_name(puck, rig.satellite)
+            await puck.say(quiet(8.5))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE, count=2)
+            await settled(rig.satellite)
+
+    config = replace(config, follow_up_seconds=0)
+    asyncio.run(scenario())
+    (day,) = list((tmp_path / "usage").iterdir())
+    lost, answered = [json.loads(line) for line in (day / "log.jsonl").read_text().splitlines()]
+    assert lost["kind"] == "run" and lost["cause"] == "name" and lost["outcome"] == "nothing said" and lost["name_score"] > 0
+    assert (day / lost["audio"]).read_bytes()[:4] == b"RIFF", "what was heard when nothing came of it"
+    # A run that became a turn leaves the recording to the turn's own line.
+    assert answered["outcome"] == "answered on screen" and answered["turn"] == hub.relayed[0][0] and "audio" not in answered

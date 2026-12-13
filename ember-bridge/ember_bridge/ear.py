@@ -350,6 +350,22 @@ class NameWatch:
         return float(np.sqrt((levels[levels >= np.median(levels)] ** 2).mean()))
 
 
+    def before(self, skip_seconds: float, seconds: float) -> float:
+        """How loud the room was before the last `skip_seconds`: the middle level (RMS, in
+        20 ms pieces) of the `seconds` that came before them. Steady sound (music, a TV)
+        shows here; talk with its gaps mostly doesn't. 0 when that far back isn't kept."""
+        np = self._np
+        skip, count = int(skip_seconds * MIC_RATE) * 2, int(seconds * MIC_RATE) * 2
+        if count <= 0 or len(self._ring) < skip + count // 2:
+            return 0.0
+        end = len(self._ring) - skip
+        samples = np.frombuffer(bytes(self._ring[max(0, end - count) : end]), dtype="<i2").astype(np.float32)
+        frames = samples[: samples.size // 320 * 320].reshape(-1, 320)
+        if frames.shape[0] == 0:
+            return 0.0
+        return float(np.median(np.sqrt((frames**2).mean(axis=1))))
+
+
 class TurnJudge:
     """Has the person finished, or are they only pausing? (pipecat's smart-turn v3.)
 
