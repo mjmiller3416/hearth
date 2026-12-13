@@ -1,0 +1,192 @@
+"use client";
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+
+// Pages instead of scrolling, on a wide screen. The family asked for no
+// scrolling anywhere on the wall (2026-12-13): what doesn't fit is turned to
+// with a swipe left or right, like a book's pages, or with the dots and arrows
+// under it.
+//
+// How: the content is laid out normally first. If it runs past the bottom of
+// the space it has, its height is fixed at that space and it is laid out in CSS
+// columns (`column-fill: auto`), so the overflow continues in further columns
+// to the right, one page (or `columns` columns) wide each. A page turn slides
+// the columns across. Rows (`li`, or anything with `.page-keep`) are never
+// split between pages (`break-inside: avoid` in globals.css), nor, with
+// `keepWhole`, any direct child.
+//
+// On a phone it does nothing: the content flows and the page scrolls, as
+// phones do. A swipe that turns a page never also taps what it started on.
+
+/** A swipe turns the page when it moves this far sideways (px) and more sideways than up or down. */
+const SWIPE_PX = 40;
+const WIDE_QUERY = "(min-width: 900px)";
+
+export function Pager({
+  children,
+  className = "",
+  columns = 1,
+  gapRem = 1.5,
+  label = "Pages",
+  keepWhole = false,
+}: {
+  children: ReactNode;
+  /** Classes for the content box (lists put their gap/padding here). */
+  className?: string;
+  /** Columns on one page (Settings uses two). */
+  columns?: number;
+  /** Space between columns and between pages, in rem. */
+  gapRem?: number;
+  /** What the page controls are for, for a screen reader. */
+  label?: string;
+  /** Never split a direct child between pages (Settings' cards). Rows (`li`, `.page-keep`) never split anyway. */
+  keepWhole?: boolean;
+}) {
+  const outer = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  /** The content's fixed height once it needs pages; null while it fits (or on a phone). */
+  const [height, setHeight] = useState<number | null>(null);
+  const [pages, setPages] = useState(1);
+  const [page, setPage] = useState(0);
+  const swipe = useRef<{ x: number; y: number; id: number } | null>(null);
+  const swallowClick = useRef(false);
+
+  /**
+   * Look again: does it fit, and if not, how many pages is it? The height is
+   * fixed once, when the content first runs past its space, and let go only
+   * when the window changes size (then it is measured afresh): following the
+   * space while paged would chase itself inside a sheet, whose height is the
+   * content's own.
+   */
+  const measure = useCallback(() => {
+    const o = outer.current;
+    const i = inner.current;
+    if (!o || !i) return;
+    if (!window.matchMedia(WIDE_QUERY).matches) {
+      setHeight(null);
+      setPages(1);
+      setPage(0);
+      return;
+    }
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const gap = gapRem * rem;
+    setHeight((h) => {
+      if (h !== null) return h;
+      // Several columns to a page always lay out in pages; one column only once it overflows.
+      if (columns === 1 && i.scrollHeight <= o.clientHeight + 1) return null;
+      // Room for the page controls (2.75rem) under the content.
+      return Math.max(1, Math.floor(o.clientHeight - 2.75 * rem));
+    });
+    const n = Math.max(1, Math.round((i.scrollWidth + gap) / (o.clientWidth + gap)));
+    setPages(n);
+    setPage((p) => Math.min(p, n - 1));
+  }, [gapRem, columns]);
+
+  // Measure after every render's layout, and whenever the content changes or the window resizes.
+  useLayoutEffect(() => {
+    const id = requestAnimationFrame(measure);
+    return () => cancelAnimationFrame(id);
+  });
+  useEffect(() => {
+    const i = inner.current;
+    if (!i) return;
+    const changed = new MutationObserver(() => requestAnimationFrame(measure));
+    changed.observe(i, { childList: true, subtree: true, characterData: true });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onResize = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        setHeight(null);
+        requestAnimationFrame(measure);
+      }, 150);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      changed.disconnect();
+      window.removeEventListener("resize", onResize);
+      if (timer) clearTimeout(timer);
+    };
+  }, [measure]);
+
+  const paged = height !== null;
+  const turn = (to: number) => setPage(Math.max(0, Math.min(pages - 1, to)));
+
+  return (
+    <div ref={outer} className="relative flex min-h-0 flex-1 flex-col wide:h-full wide:overflow-hidden wide:touch-pan-y">
+      <div
+        ref={inner}
+        className={`pager-content ${paged ? "pager-on" : ""} ${keepWhole ? "pager-keep" : ""} ${className}`}
+        style={
+          paged
+            ? {
+                height,
+                columnCount: columns,
+                columnGap: `${gapRem}rem`,
+                transform: `translateX(calc(${-page} * (100% + ${gapRem}rem)))`,
+              }
+            : undefined
+        }
+        onPointerDown={(e) => {
+          if (!paged || pages < 2) return;
+          swipe.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        }}
+        onPointerUp={(e) => {
+          const start = swipe.current;
+          swipe.current = null;
+          if (!start || start.id !== e.pointerId) return;
+          const dx = e.clientX - start.x;
+          const dy = e.clientY - start.y;
+          if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+          swallowClick.current = true;
+          turn(page + (dx < 0 ? 1 : -1));
+        }}
+        onPointerCancel={() => {
+          swipe.current = null;
+        }}
+        onClickCapture={(e) => {
+          if (!swallowClick.current) return;
+          swallowClick.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      >
+        {children}
+      </div>
+      {paged && pages > 1 && (
+        <nav aria-label={label} className="pager-footer flex shrink-0 items-center justify-center gap-1 pt-1.5">
+          <button
+            type="button"
+            aria-label="Previous page"
+            disabled={page === 0}
+            onClick={() => turn(page - 1)}
+            className="flex size-9 items-center justify-center rounded-full text-fg-soft active:bg-fill-2 disabled:opacity-30"
+          >
+            <ChevronLeft className="size-5" strokeWidth={2.5} aria-hidden />
+          </button>
+          {Array.from({ length: pages }, (_, n) => (
+            <button
+              key={n}
+              type="button"
+              aria-label={`Page ${n + 1} of ${pages}`}
+              aria-current={n === page ? "page" : undefined}
+              onClick={() => turn(n)}
+              className="flex size-7 items-center justify-center"
+            >
+              <span className={`block rounded-full transition-all ${n === page ? "h-2.5 w-6 bg-fg" : "size-2.5 bg-fg-faint"}`} />
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-label="Next page"
+            disabled={page === pages - 1}
+            onClick={() => turn(page + 1)}
+            className="flex size-9 items-center justify-center rounded-full text-fg-soft active:bg-fill-2 disabled:opacity-30"
+          >
+            <ChevronRight className="size-5" strokeWidth={2.5} aria-hidden />
+          </button>
+        </nav>
+      )}
+    </div>
+  );
+}

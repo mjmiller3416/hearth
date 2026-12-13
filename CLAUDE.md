@@ -667,8 +667,17 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   `clock`. Fonts: Outfit (`font-display`) and DM Sans (body).
 - Two layouts, one breakpoint: `wide:` is 900px and up. Phone-first classes,
   `wide:` for the wall/desktop. On a wide screen the page fills the frame and
-  panels scroll inside it (`wide:min-h-0`, `wide:overflow-y-auto`); a phone
-  page-scrolls.
+  NOTHING SCROLLS (the family's ask, 2026-12-13): a panel or sheet whose
+  content doesn't fit wraps it in `Pager` (`src/components/ui/Pager.tsx`),
+  which fixes the height and lays the content out in CSS columns, turned with
+  a sideways swipe or the dots like a book's pages. Rows (`li`,
+  `.page-keep`) and headings stay whole; `keepWhole` keeps every direct child
+  whole (Settings' cards). The content box must be block layout (multicol
+  ignores `display:flex`): use `space-y-*`, not `gap-*`. `SheetBody` pages
+  by itself. Don't add `overflow-y-auto` on wide. A phone page-scrolls.
+- The wall has no frosted glass: `<html data-device="wall">` (set before
+  paint) turns off `backdrop-filter`. Measured on the tablet 2026-12-13: the
+  blur held every page to ~21 fps, 60 without it.
 - On a wide screen the ROOT FONT SIZE scales with the viewport
   (`min(100vw/96, 100vh/54)`, so 20px at 1920×1080 and 13.3px at 1280×720).
   Size everything in rem (Tailwind spacing already is) and the wall keeps its
@@ -692,8 +701,9 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   keyboard in `ShoppingPanel`) is portaled to `<body>`.
 - The font variables are on `<html>`, not `<body>`: `--font-display` and
   `--font-body` are defined at `:root` and must resolve there.
-- Not yet seen on the real wall hardware: the drifting lights and
-  `backdrop-filter` are the things to check there first if it feels slow.
+- Measuring the real wall: its WebView's DevTools over adb (see "The wall
+  tablet"), then CDP `Runtime.evaluate` with a requestAnimationFrame counter
+  for frame rate and a `longtask` PerformanceObserver.
 
 ## Storage (what Hearth keeps itself)
 

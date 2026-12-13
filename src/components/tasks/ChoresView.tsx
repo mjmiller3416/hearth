@@ -11,6 +11,7 @@ import { Page } from "@/components/ui/Page";
 import { KidChoreBoard } from "./KidChoreBoard";
 import { FunBubbles } from "./fun";
 import { CleanTask, DoneToday, RoomPicker } from "./CleanSession";
+import { Pager } from "@/components/ui/Pager";
 
 // Chores: everything Tada! runs, in one place. Two modes, because the two
 // surfaces have deliberately different philosophies (spec D4/D5):
@@ -128,7 +129,9 @@ export function ChoresView({ initialMode }: { initialMode: Mode | null }) {
               bodyClassName="flex flex-col"
               stamp={<AsOf isStale={clean.state.isStale} lastUpdated={clean.state.lastUpdated} />}
             >
-              <DoneToday completions={clean.completions} rooms={clean.rooms} />
+              <Pager label="Done today pages">
+                <DoneToday completions={clean.completions} rooms={clean.rooms} />
+              </Pager>
             </Tile>
           </div>
         </SourceGate>

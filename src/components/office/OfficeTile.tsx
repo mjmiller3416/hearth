@@ -6,6 +6,7 @@ import { EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { useOffice } from "@/hooks/useHub";
 import { useDeviceClass } from "@/lib/prefs";
 import type { OfficeGlance, OfficePerson, OfficePresence } from "@/lib/office/types";
+import { Pager } from "@/components/ui/Pager";
 
 // The Office, on Mitchell's own page: who on his staff (Mission Control's AI
 // roles) is working right now, and how many things are waiting on him.
@@ -96,7 +97,7 @@ export function OfficeTile({ className = "" }: { className?: string }) {
       icon={Briefcase}
       watermark={Briefcase}
       className={className}
-      bodyClassName="flex flex-col gap-4 wide:overflow-y-auto scroll-fade"
+      bodyClassName="flex flex-col"
       stamp={
         data?.stale && data.receivedAt ? (
           <span className="text-tiny font-semibold text-fg-soft">
@@ -105,70 +106,72 @@ export function OfficeTile({ className = "" }: { className?: string }) {
         ) : undefined
       }
     >
-      <SourceGate
-        state={office}
-        configured={data?.configured ?? false}
-        app="Mission Control"
-        what="Your staff at a glance"
-        rows={2}
-        compact
-      >
-        {!glance || !said ? (
-          <EmptyState icon={Briefcase} title="Waiting to hear from the Office" compact>
-            Mission Control sends word about once a minute.
-          </EmptyState>
-        ) : (
-          <>
-            <div>
-              <h3 className="text-balance font-display text-big font-medium leading-tight text-fg">{said.title}</h3>
-              {said.detail && <p className="mt-1 text-small text-fg-soft">{said.detail}</p>}
-            </div>
-
-            <p
-              className={`flex items-center gap-2.5 self-start rounded-full px-4 py-2 text-small font-semibold ${
-                needs > 0 ? "bg-spark text-night" : "bg-fill text-fg-soft"
-              }`}
-            >
-              <Hand className="size-4 shrink-0" strokeWidth={2.5} aria-hidden />
-              {needs === 0 ? (
-                "Nothing needs you"
-              ) : (
-                <>
-                  {needs} {needs === 1 ? "thing needs" : "things need"} you
-                  <span className="font-normal opacity-80">
-                    {[
-                      glance.questions > 0 ? `${glance.questions} to answer` : null,
-                      glance.approvals > 0 ? `${glance.approvals} to approve` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </>
-              )}
-            </p>
-
-            {staff.length > 0 && (
-              <ul className="mt-auto flex flex-wrap gap-x-1.5 gap-y-3" aria-label="The staff">
-                {staff.map((p) => (
-                  <Person key={p.id} person={p} />
-                ))}
-              </ul>
-            )}
-
-            {link && (
-              <a
-                href={link}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1.5 self-start text-small font-semibold text-fg underline decoration-line-strong underline-offset-4"
+      <Pager label="Office pages" className="space-y-4">
+        <SourceGate
+          state={office}
+          configured={data?.configured ?? false}
+          app="Mission Control"
+          what="Your staff at a glance"
+          rows={2}
+          compact
+        >
+          {!glance || !said ? (
+            <EmptyState icon={Briefcase} title="Waiting to hear from the Office" compact>
+              Mission Control sends word about once a minute.
+            </EmptyState>
+          ) : (
+            <>
+              <div>
+                <h3 className="text-balance font-display text-big font-medium leading-tight text-fg">{said.title}</h3>
+                {said.detail && <p className="mt-1 text-small text-fg-soft">{said.detail}</p>}
+              </div>
+  
+              <p
+                className={`flex items-center gap-2.5 self-start rounded-full px-4 py-2 text-small font-semibold ${
+                  needs > 0 ? "bg-spark text-night" : "bg-fill text-fg-soft"
+                }`}
               >
-                Open the Office
-                <ExternalLink className="size-4" strokeWidth={2.5} aria-hidden />
-              </a>
-            )}
-          </>
-        )}
-      </SourceGate>
+                <Hand className="size-4 shrink-0" strokeWidth={2.5} aria-hidden />
+                {needs === 0 ? (
+                  "Nothing needs you"
+                ) : (
+                  <>
+                    {needs} {needs === 1 ? "thing needs" : "things need"} you
+                    <span className="font-normal opacity-80">
+                      {[
+                        glance.questions > 0 ? `${glance.questions} to answer` : null,
+                        glance.approvals > 0 ? `${glance.approvals} to approve` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </>
+                )}
+              </p>
+  
+              {staff.length > 0 && (
+                <ul className="mt-auto flex flex-wrap gap-x-1.5 gap-y-3" aria-label="The staff">
+                  {staff.map((p) => (
+                    <Person key={p.id} person={p} />
+                  ))}
+                </ul>
+              )}
+  
+              {link && (
+                <a
+                  href={link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-1.5 self-start text-small font-semibold text-fg underline decoration-line-strong underline-offset-4"
+                >
+                  Open the Office
+                  <ExternalLink className="size-4" strokeWidth={2.5} aria-hidden />
+                </a>
+              )}
+            </>
+          )}
+        </SourceGate>
+      </Pager>
     </Tile>
   );
 }

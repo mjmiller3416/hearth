@@ -135,7 +135,7 @@ export function KidChoreList({
       {chores.length === 0 ? (
         <p className="py-2 text-body text-fg-soft">Nothing to do today.</p>
       ) : (
-        <ul className="flex min-h-0 flex-col overflow-y-auto">
+        <ul className="flex flex-col">
           {chores.map((row) => (
             <ChoreRow
               key={row.chore.id}

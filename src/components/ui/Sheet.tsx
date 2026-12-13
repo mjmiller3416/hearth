@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, type ReactNode } from "react";
+import { Pager } from "./Pager";
 import { X } from "lucide-react";
 import { IconButton } from "./Button";
 
@@ -8,7 +9,7 @@ import { IconButton } from "./Button";
 // recipe, a color, the people picker) opens the same way: a sheet of paper that
 // rises from the bottom of a phone and sits centered on a wide screen, over a
 // dimmed scene that closes it. Escape closes it too. The body scrolls inside
-// the sheet; the page behind never moves.
+// the sheet (on a wide screen it turns pages instead); the page behind never moves.
 //
 // A sheet is `.paper`: everything inside reads the paper values of the
 // contextual tokens (dark text by day, slate in the evening).
@@ -100,8 +101,9 @@ export function SheetBody({
   className?: string;
 }) {
   return (
-    <div className={`min-h-0 flex-1 overflow-y-auto px-5 py-4 wide:px-7 wide:py-5 ${className}`}>
-      {children}
+    // On a wide screen a long sheet (a recipe, a form) turns pages instead of scrolling.
+    <div className={`flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4 wide:overflow-hidden wide:px-7 wide:py-5 ${className}`}>
+      <Pager label="Pages">{children}</Pager>
     </div>
   );
 }

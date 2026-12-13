@@ -13,6 +13,7 @@ import { useMealPlan, useShoppingList } from "@/hooks/useHub";
 import { useIdleReset } from "@/hooks/useIdleReset";
 import { zonedNow } from "@/lib/calendar/dates";
 import type { PlannedMeal } from "@/lib/spoon/types";
+import { Pager } from "@/components/ui/Pager";
 
 // Kitchen: the meal plan and the shopping list together, because in the kitchen
 // they are one job (what's for dinner, do we have what it needs). Both come
@@ -48,46 +49,48 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
       title="Dinner plan"
       icon={UtensilsCrossed}
       className="wide:h-full wide:flex-[3]"
-      bodyClassName="flex flex-col wide:overflow-y-auto"
+      bodyClassName="flex flex-col"
       stamp={<AsOf isStale={plan.state.isStale} lastUpdated={plan.state.lastUpdated} />}
     >
-      <SourceGate
-        state={plan.state}
-        configured={plan.configured}
-        app="Enchanted Spoon"
-        what="The week's dinners"
-        rows={4}
-      >
-        {plan.all.length === 0 ? (
-          <EmptyState icon={CookingPot} title="No meals planned yet">
-            Meals you plan in Enchanted Spoon show up here.
-          </EmptyState>
-        ) : plan.meals.length === 0 ? (
-          <EmptyState icon={CookingPot} title="All cooked">
-            Plan the next meals in Enchanted Spoon and they&rsquo;ll appear here.
-          </EmptyState>
-        ) : (
-          <div
-            className="grid gap-3 wide:gap-4"
-            style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 16rem), 1fr))" }}
-          >
-            {plan.meals.map((meal) => (
-              <MealTile
-                key={meal.entryId}
-                meal={meal}
-                today={today}
-                onOpen={() => setOpen(meal)}
-                onCook={() => plan.cook(meal)}
-              />
-            ))}
-          </div>
-        )}
-        {plan.error && (
-          <p className="pt-3 text-small text-bad" role="status">
-            {plan.error}
-          </p>
-        )}
-      </SourceGate>
+      <Pager label="Dinner pages">
+        <SourceGate
+          state={plan.state}
+          configured={plan.configured}
+          app="Enchanted Spoon"
+          what="The week's dinners"
+          rows={4}
+        >
+          {plan.all.length === 0 ? (
+            <EmptyState icon={CookingPot} title="No meals planned yet">
+              Meals you plan in Enchanted Spoon show up here.
+            </EmptyState>
+          ) : plan.meals.length === 0 ? (
+            <EmptyState icon={CookingPot} title="All cooked">
+              Plan the next meals in Enchanted Spoon and they&rsquo;ll appear here.
+            </EmptyState>
+          ) : (
+            <div
+              className="grid gap-3 wide:gap-4"
+              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 16rem), 1fr))" }}
+            >
+              {plan.meals.map((meal) => (
+                <MealTile
+                  key={meal.entryId}
+                  meal={meal}
+                  today={today}
+                  onOpen={() => setOpen(meal)}
+                  onCook={() => plan.cook(meal)}
+                />
+              ))}
+            </div>
+          )}
+          {plan.error && (
+            <p className="pt-3 text-small text-bad" role="status">
+              {plan.error}
+            </p>
+          )}
+        </SourceGate>
+      </Pager>
     </Tile>
   );
 
@@ -108,9 +111,9 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
         rows={5}
       >
         <AddItemBar list={list} />
-        <div className="min-h-0 flex-1 wide:overflow-y-auto">
+        <Pager label="Shopping pages">
           <ShoppingItems list={list} />
-        </div>
+        </Pager>
       </SourceGate>
     </Tile>
   );

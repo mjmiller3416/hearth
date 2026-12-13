@@ -259,7 +259,7 @@ export function DoneToday({ completions, rooms }: { completions: Completion[]; r
     return <p className="text-body text-fg-soft">Nothing yet today. The first one lands here.</p>;
   }
   return (
-    <ul className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+    <ul className="flex flex-col gap-2">
       {completions.map((c) => {
         return (
           <li key={c.completionId} className="flex animate-rise items-center gap-3 rounded-2xl bg-fill py-2.5 pl-2.5 pr-3.5">

@@ -130,7 +130,7 @@ function RecipeBlock({
             <div className="flex flex-col gap-4">
               {groups.map((group) => (
                 <div key={group.category}>
-                  <p className="mb-1.5 text-tiny font-semibold uppercase tracking-[0.1em] text-fg-faint">
+                  <p className="mb-1.5 break-after-avoid text-tiny font-semibold uppercase tracking-[0.1em] text-fg-faint">
                     {group.category}
                   </p>
                   <ul className="flex flex-col gap-1.5">

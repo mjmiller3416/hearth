@@ -11,6 +11,7 @@ import { MusicSettings } from "./MusicSettings";
 import { WeatherSettings } from "@/components/weather/WeatherSettings";
 import { ColorSettings, type ColorEntry } from "./ColorSettings";
 import { Connections, ScreenSettings } from "./ScreenSettings";
+import { Pager } from "@/components/ui/Pager";
 
 // Settings, laid out: how this screen behaves, the family's colors, the
 // weather town, the photos, Ember (the voice), the camera check, music, what Hearth is connected to, and
@@ -19,7 +20,7 @@ import { Connections, ScreenSettings } from "./ScreenSettings";
 export function SettingsView({ entries }: { entries: ColorEntry[] }) {
   return (
     <Page title="Settings">
-      <div className="grid gap-4 pb-2 wide:h-full wide:auto-rows-max wide:grid-cols-2 wide:content-start wide:gap-5 wide:overflow-y-auto wide:pr-1">
+      <Pager label="Settings pages" keepWhole columns={2} gapRem={1.25} className="space-y-4 wide:space-y-0 wide:[&>*]:mb-5">
         <Tile tone="paper" title="This screen" icon={MonitorSmartphone}>
           <ScreenSettings />
         </Tile>
@@ -55,7 +56,7 @@ export function SettingsView({ entries }: { entries: ColorEntry[] }) {
           <Connections />
         </Tile>
 
-        <Tile tone="paper" title="Add another screen" icon={Smartphone} className="wide:col-span-2">
+        <Tile tone="paper" title="Add another screen" icon={Smartphone}>
           <p className="text-body text-fg-soft">
             A phone, tablet or laptop is paired once by opening Hearth&rsquo;s address with{" "}
             <code className="rounded-md bg-fill px-1.5 py-0.5 text-[0.9em]">
@@ -66,7 +67,7 @@ export function SettingsView({ entries }: { entries: ColorEntry[] }) {
             an app.
           </p>
         </Tile>
-      </div>
+      </Pager>
     </Page>
   );
 }

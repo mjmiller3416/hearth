@@ -61,6 +61,7 @@ import type { CalendarEvent } from "@/lib/calendar/types";
 import { planDay, tonightsMeal } from "@/lib/spoon/format";
 import type { PlannedMeal } from "@/lib/spoon/types";
 import { isoDate, mondayOf, toMinutes } from "@/lib/tandem/week";
+import { Pager } from "@/components/ui/Pager";
 
 // Home: the screen the wall rests on, and where every phone opens.
 //
@@ -172,7 +173,8 @@ export function HomeView() {
         what="Today's events"
         compact
       >
-        <div className="scroll-fade min-w-0 flex-1 wide:overflow-y-auto">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <Pager label="Calendar pages">
           <DayLabel>Today</DayLabel>
           {todayEvents.length === 0 ? (
             <p className="px-2 py-2 font-display text-lead text-fg-soft">Nothing on today.</p>
@@ -195,7 +197,7 @@ export function HomeView() {
           {upcoming.map(({ date, event }, i) => {
             const newDay = i === 0 || upcoming[i - 1].date.getTime() !== date.getTime();
             return (
-              <div key={event.id}>
+              <div key={event.id} className="page-keep">
                 {newDay && (
                   <DayLabel className="mt-3">
                     {date.getTime() === addDays(now, 1).getTime() ? "Tomorrow" : dayPanelTitle(date)}
@@ -205,6 +207,7 @@ export function HomeView() {
               </div>
             );
           })}
+          </Pager>
         </div>
 
         {/* The month beside the agenda, on a wide screen under the family view. */}
@@ -245,23 +248,25 @@ export function HomeView() {
       watermark={Backpack}
       href="/school"
       className="wide:min-w-0 wide:flex-1"
-      bodyClassName="scroll-fade wide:overflow-y-auto"
+      bodyClassName="flex flex-col"
       stamp={<AsOf isStale={school.isStale} lastUpdated={school.lastUpdated} />}
     >
-      <SourceGate
-        state={school}
-        configured={school.data?.configured ?? false}
-        app="Tandem"
-        what="The kids' school day"
-        compact
-      >
-        <SchoolDay
-          kids={schoolKids}
-          activities={schoolToday}
-          nowMinutes={nowMinutes}
-          limit={isKid ? undefined : 2}
-        />
-      </SourceGate>
+      <Pager label="School pages">
+        <SourceGate
+          state={school}
+          configured={school.data?.configured ?? false}
+          app="Tandem"
+          what="The kids' school day"
+          compact
+        >
+          <SchoolDay
+            kids={schoolKids}
+            activities={schoolToday}
+            nowMinutes={nowMinutes}
+            limit={isKid ? undefined : 2}
+          />
+        </SourceGate>
+      </Pager>
     </Tile>
   ) : null;
 
@@ -277,34 +282,36 @@ export function HomeView() {
       watermark={ListChecks}
       href="/chores"
       className={isKid ? "wide:min-w-0 wide:flex-1" : "wide:min-w-0 wide:flex-[5]"}
-      bodyClassName="scroll-fade wide:overflow-y-auto"
+      bodyClassName="flex flex-col"
       stamp={<AsOf isStale={chores.state.isStale} lastUpdated={chores.state.lastUpdated} />}
     >
-      <SourceGate
-        state={chores.state}
-        configured={chores.configured}
-        app="Tada!"
-        what="The kids' chores"
-        compact
-      >
-        {columns.length === 0 ? (
-          <p className="py-2 text-body text-fg-soft">No chores set up.</p>
-        ) : (
-          <div
-            className="grid gap-x-6 gap-y-5"
-            style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr))" }}
-          >
-            {columns.map((col) => (
-              <KidChoreList
-                key={col.kid.id}
-                column={col}
-                onComplete={(chore) => chores.complete(col.kid.id, chore)}
-                onUndo={(chore) => chores.undo(col.kid.id, chore)}
-              />
-            ))}
-          </div>
-        )}
-      </SourceGate>
+      <Pager label="Chore pages">
+        <SourceGate
+          state={chores.state}
+          configured={chores.configured}
+          app="Tada!"
+          what="The kids' chores"
+          compact
+        >
+          {columns.length === 0 ? (
+            <p className="py-2 text-body text-fg-soft">No chores set up.</p>
+          ) : (
+            <div
+              className="grid gap-x-6 gap-y-5"
+              style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr))" }}
+            >
+              {columns.map((col) => (
+                <KidChoreList
+                  key={col.kid.id}
+                  column={col}
+                  onComplete={(chore) => chores.complete(col.kid.id, chore)}
+                  onUndo={(chore) => chores.undo(col.kid.id, chore)}
+                />
+              ))}
+            </div>
+          )}
+        </SourceGate>
+      </Pager>
     </Tile>
   );
 
@@ -347,20 +354,22 @@ export function HomeView() {
       icon={ShoppingBasket}
       href="/kitchen?tab=shopping"
       className="wide:min-w-0 wide:flex-1"
-      bodyClassName="scroll-fade flex flex-col gap-3 wide:overflow-y-auto"
+      bodyClassName="flex flex-col"
       stamp={<AsOf isStale={list.state.isStale} lastUpdated={list.state.lastUpdated} />}
     >
-      <SourceGate
-        state={list.state}
-        configured={list.configured}
-        app="Enchanted Spoon"
-        what="The shopping list"
-        rows={2}
-        compact
-      >
-        <AddItemBar list={list} />
-        <ShoppingItems list={list} limit={6} />
-      </SourceGate>
+      <Pager label="Shopping pages" className="space-y-3">
+        <SourceGate
+          state={list.state}
+          configured={list.configured}
+          app="Enchanted Spoon"
+          what="The shopping list"
+          rows={2}
+          compact
+        >
+          <AddItemBar list={list} />
+          <ShoppingItems list={list} limit={6} />
+        </SourceGate>
+      </Pager>
     </Tile>
   ) : null;
 
@@ -491,7 +500,8 @@ function greetingFor(now: Date): string {
 /** A small heading inside the calendar tile: "Today", "Tomorrow", a date. */
 function DayLabel({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <p className={`px-2 pb-0.5 text-tiny font-bold uppercase tracking-[0.14em] text-fg-faint ${className}`}>
+    // Never the last line of a page (Pager): a heading goes with its first row.
+    <p className={`break-after-avoid px-2 pb-0.5 text-tiny font-bold uppercase tracking-[0.14em] text-fg-faint ${className}`}>
       {children}
     </p>
   );

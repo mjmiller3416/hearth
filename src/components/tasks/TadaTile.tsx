@@ -7,6 +7,7 @@ import { AsOf, SourceGate, Tile } from "@/components/ui/Tile";
 import { useTadaWins, type CleanSession } from "@/hooks/useHub";
 import type { TadaBadge, TadaWins } from "@/lib/tada/types";
 import { CleanTask } from "./CleanSession";
+import { Pager } from "@/components/ui/Pager";
 
 // Tada! on Maryann's own page: her one next task with its Done (the same
 // guided session as the Cleaning tile and the Clean view), and around it what
@@ -129,20 +130,22 @@ export function TadaTile({ session, className = "" }: { session: CleanSession; c
       watermark={Sparkles}
       href="/chores?view=clean"
       className={className}
-      bodyClassName="flex flex-col gap-3.5 wide:overflow-y-auto scroll-fade"
+      bodyClassName="flex flex-col"
       stamp={<AsOf isStale={session.state.isStale} lastUpdated={session.state.lastUpdated} />}
     >
-      <SourceGate
-        state={session.state}
-        configured={session.configured}
-        app="Tada!"
-        what="Your next task and your wins"
-        rows={2}
-        compact
-      >
-        <CleanTask session={session} compact />
-        {wins && <Wins wins={wins} onBadges={() => setBadgesOpen(true)} />}
-      </SourceGate>
+      <Pager label="Tada pages" className="space-y-3.5">
+        <SourceGate
+          state={session.state}
+          configured={session.configured}
+          app="Tada!"
+          what="Your next task and your wins"
+          rows={2}
+          compact
+        >
+          <CleanTask session={session} compact />
+          {wins && <Wins wins={wins} onBadges={() => setBadgesOpen(true)} />}
+        </SourceGate>
+      </Pager>
       {badgesOpen && wins && <BadgeSheet badges={wins.badges} onClose={() => setBadgesOpen(false)} />}
     </Tile>
   );
