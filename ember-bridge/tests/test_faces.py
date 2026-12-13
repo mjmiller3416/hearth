@@ -52,9 +52,9 @@ class FakeHub:
     async def face_check_wanted(self, wait: int) -> bool:
         return True
 
-    async def post_face_reading(self, reading: dict[str, Any]) -> bool:
+    async def post_face_reading(self, reading: dict[str, Any]) -> str | None:
         self.readings.append(reading)
-        return len(self.readings) < self.wanted_for
+        return None if len(self.readings) < self.wanted_for else "stopped"
 
 
 class FakeDetector:
@@ -106,13 +106,32 @@ def test_a_check_measures_reports_numbers_and_turns_the_camera_off(tmp_path: Pat
             assert set(face) == {"size", "score", "light", "sharp", "verdict"}
             assert all(isinstance(v, (int, float, str)) for v in face.values())
     assert summary["looks"] == 3 and summary["faces"] == 3 and summary["frame"] == "352x288"
+    # The journal says why it ended, in Hearth's word.
+    assert summary["ended"] == "stopped" and summary["unreachable"] == 0
 
 
 def test_the_bridge_ends_a_check_itself(tmp_path: Path) -> None:
     tablet, hub = FakeTablet(), FakeHub(wanted_for=10_000)
     check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(), max_seconds=0.2)
-    asyncio.run(asyncio.wait_for(check.check(asyncio.Event()), 5.0))
-    assert tablet.switches[-1] is False and not tablet.camera
+    summary = asyncio.run(asyncio.wait_for(check.check(asyncio.Event()), 5.0))
+    assert tablet.switches[-1] is False and not tablet.camera and summary["ended"] == "bridge_limit"
+
+
+def test_a_check_carries_on_while_hearth_restarts(tmp_path: Path) -> None:
+    """Readings Hearth can't take (a deploy) are counted and the check goes on."""
+    from ember_bridge.hub import HubUnavailable
+
+    class Restarting(FakeHub):
+        async def post_face_reading(self, reading: dict[str, Any]) -> str | None:
+            self.readings.append(reading)
+            if len(self.readings) in (2, 3):
+                raise HubUnavailable("HTTP 502")
+            return None if len(self.readings) < 5 else "time_up"
+
+    tablet, hub = FakeTablet(), Restarting()
+    summary = asyncio.run(check_for(hub, wall_for(tablet, tmp_path), FakeDetector()).check(asyncio.Event()))
+    assert len(hub.readings) == 5 and summary["unreachable"] == 2 and summary["ended"] == "time_up"
+    assert tablet.switches == [True, False]
 
 
 def test_the_camera_goes_off_when_measuring_fails(tmp_path: Path) -> None:

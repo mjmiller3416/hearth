@@ -160,8 +160,11 @@ running, else when one starts or after `wait` seconds `{ "wanted": false }`.
 Each call is also how screens know the bridge is watching. The `POST` is one
 still's numbers: `{ "verdict": "none|far|dark|blurry|good|several|unseen",
 "light": 0-255, "faces": [{ "size": 0-1, "score": 0-1, "light", "sharp",
-"verdict" }] }`, answered `{ "wanted" }` (false: stop and switch the camera
-off). The hub keeps only those fields, in memory. Never a picture.
+"verdict" }] }`, answered `{ "wanted": true }`, or `{ "wanted": false, "ended":
+"stopped|time_up|not_started" }` (stop and switch the camera off). The hub keeps
+only those fields, and writes the running check to `camera-check.json` so it
+survives a restart; a reading that fails while the hub restarts is not the end
+of the check. Never a picture.
 
 ## Screen API (device cookie)
 

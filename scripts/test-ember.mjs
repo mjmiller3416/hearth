@@ -581,8 +581,8 @@ async function run() {
     check("no check wanted → wanted false after the wait", quiet.wanted === false);
     const watching = await (await asDevice("/api/ember/faces")).json();
     check("having asked, the bridge counts as watching", watching.watching === true);
-    check("a reading with no check running is told to stop",
-      (await (await asBridge("/api/ember/bridge/faces", json({ verdict: "good", faces: [] }))).json()).wanted === false);
+    const early = await (await asBridge("/api/ember/bridge/faces", json({ verdict: "good", faces: [] }))).json();
+    check("a reading with no check running is told to stop, and why", early.wanted === false && early.ended === "not_started", JSON.stringify(early));
     check("a screen must say start or stop", (await asDevice("/api/ember/faces", json({ action: "look" }))).status === 400);
 
     // The bridge is waiting when a screen starts one: the wait ends at once.
@@ -613,8 +613,8 @@ async function run() {
 
     const stop = await (await asDevice("/api/ember/faces", json({ action: "stop" }))).json();
     check("stop → not running, the last check's tally kept", stop.running === false && stop.tally?.looks === 3);
-    check("after stop the bridge is told the check is over",
-      (await (await asBridge("/api/ember/bridge/faces", json({ verdict: "none", faces: [] }))).json()).wanted === false);
+    const over = await (await asBridge("/api/ember/bridge/faces", json({ verdict: "none", faces: [] }))).json();
+    check("after stop the bridge is told the check is over, and that a screen stopped it", over.wanted === false && over.ended === "stopped", JSON.stringify(over));
   }
 
   console.log("A turn nobody takes");

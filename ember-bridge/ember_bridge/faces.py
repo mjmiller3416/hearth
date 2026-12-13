@@ -188,6 +188,11 @@ class CheckTally:
     lights: list[float] = field(default_factory=list)
     sharps: list[float] = field(default_factory=list)
     frame: str = ""
+    #: Readings Hearth couldn't take (it was restarting, usually for a new version).
+    unreachable: int = 0
+    #: Why the check ended: Hearth's word (stopped, time_up, not_started), or the bridge's
+    #: own (bridge_limit, bridge_stopping, camera_wont_start, refused, error).
+    ended: str = ""
 
     def add(self, reading: Reading) -> None:
         self.looks += 1
@@ -205,7 +210,9 @@ class CheckTally:
             return round(statistics.median(values), 2) if values else None
 
         return {
+            "ended": self.ended or "unknown",
             "seconds": round(time.monotonic() - self.started),
+            "unreachable": self.unreachable,
             "looks": self.looks,
             "failed": self.failed,
             "frame": self.frame,
@@ -288,6 +295,7 @@ class FaceCheck:
                 self._detector = await asyncio.to_thread(self._make_detector)
             if not await self.wall.set_switch(CAMERA_SWITCH, True):
                 self.log.warning("faces.camera_wont_start")
+                tally.ended = "camera_wont_start"
                 return tally.summary()
             await _sleep_or_stop(stopping, self.warm_up_seconds)
             while not stopping.is_set() and time.monotonic() - tally.started < self.max_seconds:
@@ -302,14 +310,24 @@ class FaceCheck:
                     tally.add(reading)
                     report = reading.for_hub()
                 try:
-                    if not await self.hub.post_face_reading(report):
-                        break  # the check was stopped, or its time is up
+                    ended = await self.hub.post_face_reading(report)
                 except HubUnavailable:
-                    pass  # the next look tries again; the bridge's own limit still ends it
+                    # Hearth restarting, usually: it keeps the check on disk, so carry on. The
+                    # bridge's own limit still ends it.
+                    tally.unreachable += 1
+                    ended = None
                 except HubRefused as exc:
                     self.log.warning("faces.reading_refused", status=exc.status)
+                    ended = f"refused_{exc.status}"
+                if ended:
+                    tally.ended = ended
                     break
                 await _sleep_or_stop(stopping, max(0.0, self.look_seconds - (time.monotonic() - began)))
+            if not tally.ended:
+                tally.ended = "bridge_stopping" if stopping.is_set() else "bridge_limit"
+        except BaseException:
+            tally.ended = tally.ended or "error"
+            raise
         finally:
             await self.wall.set_switch(CAMERA_SWITCH, False)
             summary = tally.summary()

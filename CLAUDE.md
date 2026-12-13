@@ -469,8 +469,13 @@ Run from PowerShell, or from WSL as
   ember_bridge face-model`) and posts numbers only (face width as a share of the picture,
   detector score, light, sharpness, a verdict). Motion detection goes off at the end and at
   every bridge start. No picture is written, no face print computed, nobody recognised;
-  `src/lib/ember/faces.ts` keeps only the known numeric fields, in memory. One line per
-  check in the journal (`faces.check_ended`: medians of width, score, light, sharpness).
+  `src/lib/ember/faces.ts` keeps only the known numeric fields, and writes the running check
+  to `camera-check.json` in the data dir so it carries on through a deploy (two deploys cut
+  Ollie's first checks short; the bridge keeps looking while Hearth is down). One line per
+  check in the journal (`faces.check_ended`: `ended` = stopped / time_up / not_started from
+  Hearth, or bridge_limit / bridge_stopping / camera_wont_start / refused_N / error;
+  `unreachable` = readings lost to a restart; medians of width, score, light, sharpness),
+  and `[faces]` lines in Railway's deploy log (started, stopped, carried on after a restart).
   First look 2026-12-13: a face at the wall was ~80 px wide (about a quarter of the
   picture), score 0.6 to 0.8. Recognition and switching the lens are NOT built: the
   checks' numbers decide whether they can work, and learning anyone's face (the kids'

@@ -189,15 +189,21 @@ class HubClient:
         except (ValueError, AttributeError) as exc:
             raise HubUnavailable("the hub's answer wasn't JSON") from exc
 
-    async def post_face_reading(self, reading: dict[str, Any]) -> bool:
-        """Report one still's numbers. Returns whether the check is still wanted."""
+    async def post_face_reading(self, reading: dict[str, Any]) -> str | None:
+        """Report one still's numbers. None while the check is still wanted; once it isn't,
+        why it ended, in the hub's words (`stopped`, `time_up`, `not_started`; `over` from a
+        hub that gives no reason)."""
         response = await self._request("POST", "/api/ember/bridge/faces", json=reading, timeout=10.0)
         if response.status_code != 200:
             raise HubRefused(response.status_code, _error_text(response))
         try:
-            return response.json().get("wanted") is True
-        except (ValueError, AttributeError):
-            return False
+            body = response.json()
+        except ValueError:
+            return "over"
+        if not isinstance(body, dict) or body.get("wanted") is True:
+            return None if isinstance(body, dict) else "over"
+        ended = body.get("ended")
+        return ended[:40] if isinstance(ended, str) and ended else "over"
 
     # ------------------------------------------------------------------ a puck speaking on a screen
     # docs/ember-satellite.md, "Speaking on a screen": the puck hears, a Hearth screen (the
