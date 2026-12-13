@@ -31,8 +31,22 @@ const nextConfig: NextConfig = {
     ];
   },
 
+  // Every destination's page is prefetched in full (`prefetch` on the bar's
+  // links) and kept for ten minutes, so switching pages on the wall doesn't
+  // wait on a round trip to the server first (it did: ~155 ms each time,
+  // measured on the wall 2026-12-13). The pages only check the device and
+  // hand over to a client view; their data is fetched by the view itself.
+  experimental: {
+    staleTimes: { dynamic: 120, static: 600 },
+  },
+
   async headers() {
     return [
+      {
+        // The icon was asked for three times on every page change.
+        source: "/icon.svg",
+        headers: [{ key: "Cache-Control", value: "public, max-age=86400" }],
+      },
       {
         source: "/:path*",
         headers: securityHeaders,

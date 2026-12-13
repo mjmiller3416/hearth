@@ -488,6 +488,28 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1rem 2.5rem -1rem rgba(6, 10, 40, 0.6);
 }
 
+/* The wall (<html data-device="wall">, set before paint in layout.tsx) gets no
+   frosted glass. Measured on the wall tablet (Helio G99) on 2026-12-13: the
+   blur behind the glass tiles and the bar, redrawn over the drifting lights
+   every frame, held the whole page to about 21 frames a second, idle; without
+   it, 60. That was the "sluggish" and the late-feeling taps. The glass is a
+   little less see-through instead, so text keeps its contrast. */
+:root[data-device="wall"] .tile-glass,
+:root[data-device="wall"] .dock,
+:root[data-device="wall"] .backdrop-blur-sm {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-device="wall"] .tile-glass {
+  background-color: rgba(13, 18, 54, 0.66);
+}
+:root[data-device="wall"][data-theme="dark"] .tile-glass {
+  background-color: rgba(26, 32, 72, 0.74);
+}
+:root[data-device="wall"] .dock {
+  background-color: rgba(13, 18, 54, 0.62);
+}
+
 /* A horizontally scrolling strip (room pills) without a bar. */
 @utility scroll-strip {
   overflow-x: auto;

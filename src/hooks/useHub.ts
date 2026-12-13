@@ -66,7 +66,7 @@ export function useSchoolWeek(monday: string): UpstreamState<SchedulePayload> {
     () => getJson<SchedulePayload>(`/api/schedule?week=${monday}`),
     [monday],
   );
-  const state = useUpstream<SchedulePayload>(fetcher, { enabled: mounted });
+  const state = useUpstream<SchedulePayload>(fetcher, { enabled: mounted, cacheKey: `/api/schedule?week=${monday}` });
   useRefetchOn(monday, state.refetch, mounted);
   return state;
 }
@@ -141,6 +141,7 @@ export function useKidsChores(): KidsChores {
   const fetcher = useCallback(() => getJson<ChoresPayload>("/api/tasks/kids"), []);
   const state = useUpstream<ChoresPayload>(fetcher, {
     enabled: mounted,
+    cacheKey: "/api/tasks/kids",
     onData: (payload) => {
       const map = new Map<string, boolean>();
       for (const col of payload.kids) {
@@ -323,7 +324,7 @@ export function useCleanSession(): CleanSession {
     };
   }, [roomId]);
 
-  const state = useUpstream<CleanData>(fetcher, { enabled: mounted });
+  const state = useUpstream<CleanData>(fetcher, { enabled: mounted, cacheKey: `clean:${roomId ?? ""}` });
   const { refetch, data } = state;
   // Re-scope at once on a room change rather than waiting for the next poll.
   useRefetchOn(roomId ?? "", refetch, mounted);
@@ -407,7 +408,7 @@ export function useTadaWins(enabled: boolean, refreshKey: string): UpstreamState
   const mounted = useMounted();
   const on = mounted && enabled;
   const fetcher = useCallback(() => getJson<WinsPayload>("/api/tasks/wins"), []);
-  const state = useUpstream<WinsPayload>(fetcher, { enabled: on });
+  const state = useUpstream<WinsPayload>(fetcher, { enabled: on, cacheKey: "/api/tasks/wins" });
   useRefetchOn(refreshKey, state.refetch, on);
   return state;
 }
@@ -418,7 +419,7 @@ export function useTadaWins(enabled: boolean, refreshKey: string): UpstreamState
 export function useOffice(enabled: boolean): UpstreamState<OfficePayload> {
   const mounted = useMounted();
   const fetcher = useCallback(() => getJson<OfficePayload>("/api/office"), []);
-  return useUpstream<OfficePayload>(fetcher, { enabled: mounted && enabled, intervalMs: 30_000 });
+  return useUpstream<OfficePayload>(fetcher, { enabled: mounted && enabled, intervalMs: 30_000, cacheKey: "/api/office" });
 }
 
 // ── Weather (Open-Meteo, for the town chosen in Settings) ───────────────────
@@ -430,7 +431,7 @@ const WEATHER_REFRESH_MS = 10 * 60_000;
 export function useWeather(): UpstreamState<WeatherPayload> {
   const mounted = useMounted();
   const fetcher = useCallback(() => getJson<WeatherPayload>("/api/weather"), []);
-  return useUpstream<WeatherPayload>(fetcher, { enabled: mounted, intervalMs: WEATHER_REFRESH_MS });
+  return useUpstream<WeatherPayload>(fetcher, { enabled: mounted, intervalMs: WEATHER_REFRESH_MS, cacheKey: "/api/weather" });
 }
 
 // ── Family photos (kept by Hearth itself) ───────────────────────────────────
@@ -439,7 +440,7 @@ export function useWeather(): UpstreamState<WeatherPayload> {
 export function usePhotos(): UpstreamState<PhotosPayload> {
   const mounted = useMounted();
   const fetcher = useCallback(() => getJson<PhotosPayload>("/api/photos"), []);
-  return useUpstream<PhotosPayload>(fetcher, { enabled: mounted, intervalMs: 10 * 60_000 });
+  return useUpstream<PhotosPayload>(fetcher, { enabled: mounted, intervalMs: 10 * 60_000, cacheKey: "/api/photos" });
 }
 
 // ── Meal plan (Enchanted Spoon) ─────────────────────────────────────────────
@@ -464,7 +465,7 @@ export function useMealPlan(): MealPlan {
   const [error, setError] = useState<string | null>(null);
 
   const fetcher = useCallback(() => getJson<MealPlanPayload>("/api/meals"), []);
-  const state = useUpstream<MealPlanPayload>(fetcher, { enabled: mounted });
+  const state = useUpstream<MealPlanPayload>(fetcher, { enabled: mounted, cacheKey: "/api/meals" });
   const { refetch } = state;
 
   const unhide = useCallback((entryId: string) => {
@@ -554,7 +555,7 @@ export function useShoppingList(): ShoppingList {
   const [fresh, setFresh] = useState<string | null>(null);
 
   const fetcher = useCallback(() => getJson<ShoppingListPayload>("/api/shopping"), []);
-  const state = useUpstream<ShoppingListPayload>(fetcher, { enabled: mounted });
+  const state = useUpstream<ShoppingListPayload>(fetcher, { enabled: mounted, cacheKey: "/api/shopping" });
   const { refetch } = state;
 
   const add = useCallback(
@@ -641,7 +642,7 @@ export function useLights() {
   const mounted = useMounted();
   const visible = usePageVisible();
   const fetcher = useCallback(() => getJson<LightsPayload>("/api/lights"), []);
-  const state = useUpstream<LightsPayload>(fetcher, { enabled: mounted && visible, intervalMs: 30_000 });
+  const state = useUpstream<LightsPayload>(fetcher, { enabled: mounted && visible, intervalMs: 30_000, cacheKey: "/api/lights" });
   const { refetch } = state;
   const [overrides, setOverrides] = useState<Record<string, { seq: number; patch: Partial<LightView> }>>({});
   const [notice, setNotice] = useState<string | null>(null);

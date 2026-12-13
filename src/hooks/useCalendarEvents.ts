@@ -86,7 +86,7 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
     });
   }, []);
 
-  const state = useUpstream<CalendarPayload>(fetcher, { enabled: mounted, onData });
+  const state = useUpstream<CalendarPayload>(fetcher, { enabled: mounted, onData, cacheKey: `/api/calendar?start=${start}&end=${end}` });
   const { refetch, data } = state;
 
   // A new range (another month or week) fetches at once.

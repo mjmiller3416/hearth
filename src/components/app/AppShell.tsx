@@ -216,6 +216,7 @@ function Dock() {
         const active = isActive(item.href);
         return (
           <Link
+            prefetch
             key={item.id}
             href={item.href}
             aria-current={active ? "page" : undefined}
@@ -258,6 +259,7 @@ function WideBar() {
         </div>
         <EmberButton />
         <Link
+          prefetch
           href="/settings"
           aria-label="Settings"
           aria-current={settings ? "page" : undefined}
@@ -283,6 +285,7 @@ function TabBar() {
           return (
             <li key={item.id} className="flex-1">
               <Link
+                prefetch
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={`flex min-h-[3.25rem] flex-col items-center justify-center gap-1 rounded-[1.25rem] text-[0.6875rem] font-semibold transition-colors ${
@@ -324,6 +327,7 @@ function PhoneBar() {
         <EmberButton size="sm" />
         <PeopleButton compact={timing} />
         <Link
+          prefetch
           href="/settings"
           aria-label="Settings"
           aria-current={isActive("/settings") ? "page" : undefined}
