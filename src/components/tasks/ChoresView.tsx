@@ -8,7 +8,7 @@ import { useIdleReset } from "@/hooks/useIdleReset";
 import { Segmented } from "@/components/ui/Button";
 import { AsOf, EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
-import { KidChoreList } from "./ChoreList";
+import { KidChoreBoard } from "./KidChoreBoard";
 import { CleanTask, DoneToday, RoomPicker } from "./CleanSession";
 
 // Chores: everything Tada! runs, in one place. Two modes, because the two
@@ -53,15 +53,18 @@ export function ChoresView({ initialMode }: { initialMode: Mode | null }) {
     <Page
       title={mode === "clean" ? "Cleaning" : "Chores"}
       controls={
-        <Segmented
-          label="Which chores"
-          value={mode}
-          onChange={(m) => setPicked({ lensKey, mode: m })}
-          options={[
-            { value: "kids", label: "Kids" },
-            { value: "clean", label: "Cleaning" },
-          ]}
-        />
+        <>
+          {mode === "kids" && <AsOf isStale={kids.state.isStale} lastUpdated={kids.state.lastUpdated} />}
+          <Segmented
+            label="Which chores"
+            value={mode}
+            onChange={(m) => setPicked({ lensKey, mode: m })}
+            options={[
+              { value: "kids", label: "Kids" },
+              { value: "clean", label: "Cleaning" },
+            ]}
+          />
+        </>
       }
     >
       {mode === "kids" ? (
@@ -79,22 +82,17 @@ export function ChoresView({ initialMode }: { initialMode: Mode | null }) {
           ) : (
             <div
               className="grid gap-4 wide:h-full wide:gap-5"
-              style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, 18rem), 1fr))` }}
+              style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, 22rem), 1fr))` }}
             >
               {columns.map((col) => (
-                <Tile
+                <KidChoreBoard
                   key={col.kid.id}
-                  tone="glass"
+                  column={col}
+                  roomy={columns.length === 1}
                   className="wide:h-full"
-                  bodyClassName="flex flex-col pt-5"
-                  stamp={<AsOf isStale={kids.state.isStale} lastUpdated={kids.state.lastUpdated} />}
-                >
-                  <KidChoreList
-                    column={col}
-                    onComplete={(chore) => kids.complete(col.kid.id, chore)}
-                    onUndo={(chore) => kids.undo(col.kid.id, chore)}
-                  />
-                </Tile>
+                  onComplete={(chore) => kids.complete(col.kid.id, chore)}
+                  onUndo={(chore) => kids.undo(col.kid.id, chore)}
+                />
               ))}
             </div>
           )}
@@ -108,7 +106,7 @@ export function ChoresView({ initialMode }: { initialMode: Mode | null }) {
           rows={4}
         >
           <div className="flex flex-col gap-4 wide:h-full wide:flex-row wide:gap-5">
-            <Tile tone="glass" className="min-h-[24rem] wide:min-h-0 wide:flex-[5]" bodyClassName="flex flex-col pt-5">
+            <Tile tone="ocean" watermark={Sparkles} className="min-h-[24rem] wide:min-h-0 wide:flex-[5]" bodyClassName="flex flex-col pt-5">
               {clean.rooms.length > 0 && (
                 <RoomPicker
                   rooms={clean.rooms}

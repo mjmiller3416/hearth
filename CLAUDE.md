@@ -116,6 +116,13 @@ Run from PowerShell, or from WSL as
   reach states every source shares), `Sheet` (the one overlay, always paper:
   bottom sheet on a phone, centered on a wide screen),
   `Button`/`Segmented`/`Toggle`, `Avatar`, `Page`, `Keypad`.
+- The Chores page (redesigned 2026-12-13, Mitchell via Penelope: "boring and plain"):
+  each kid is a card in their member color (`KidChoreBoard`: picture tiles to tap,
+  a ring that fills, a cheer with confetti when all are done); Home keeps the
+  slim `KidChoreList`. Cleaning is an ocean tile with room pills. Pictures are
+  guessed from names (`tasks/choreIcons.ts`; Tada! sends no icon), rendered
+  through `NameIcon` (`createElement`, or the static-components lint fails).
+  Spec D4/§4.3 still bind it: no stars or streaks, no count on the session.
 - The lens ("who's looking") and the household are `useHousehold()`
   (`src/components/app/Household.tsx`); `src/lib/household.ts` maps each member
   to their Tada! id and Tandem lane. The lens is attribution, not auth.

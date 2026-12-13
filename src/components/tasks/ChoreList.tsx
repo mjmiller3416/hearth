@@ -13,8 +13,8 @@ import { Avatar, ON_LIGHT } from "@/components/ui/Avatar";
 // list filling up, nothing more: no streaks, stars or scores. Tada! owns reward
 // state and this screen neither shows nor sums it.
 //
-// Used by Home (in a tile) and the Chores page (roomy), so a chore looks and
-// behaves the same wherever a kid finds it.
+// Used by Home, in its tile. The Chores page draws the same rows bigger, as
+// picture tiles in the kid's color (KidChoreBoard); both read the same hook.
 
 function ChoreRow({
   row,
