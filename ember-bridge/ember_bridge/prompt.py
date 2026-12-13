@@ -105,7 +105,10 @@ def turn_note(turn: dict[str, Any]) -> str:
         # can be said without her name. It also hears people talking to each other.
         lines.append(
             "These words were heard in the few seconds after your last answer, without your name. "
-            "If they are plainly not meant for you (people talking to each other, a TV, half a sentence), "
+            "The microphone also hears people talking to each other and the TV. Answer when the words carry on "
+            "the conversation you were just having (a next question, an answer to you, something you had just "
+            "offered to take, such as a problem or an idea to pass on) or are clearly a request to you. Otherwise, "
+            "and whenever you are not sure (half a sentence, something that makes no sense as a reply to you), "
             f"answer with only the word {PASS_WORD} and nothing else."
         )
     return "[" + " ".join(lines) + "]"

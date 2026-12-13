@@ -639,6 +639,19 @@ is not in one, so no event is sent to the puck except through the actions above.
    question is the answer to it. What is heard after anything else goes out with
    `heard=open`, and Claude is told it may not be meant for her: when it isn't, she answers
    only `PASS`, and the bridge ends the turn without showing or saying anything.
+
+   A room is rarely quiet after an answer, so this listening is fenced in (the first
+   evening on the real puck, 2026-12-12, it recorded a TV for 30 seconds, answered it, and
+   listened again):
+   - Sound much quieter than the person who just spoke is the room. Their level is kept
+     for 90 seconds for this.
+   - It records 8 seconds at most. Sound still going then was not a follow-up; nothing is
+     transcribed or sent, and she goes idle.
+   - After a `PASS` she does not listen again.
+   - Two follow-ups in a row without her name, then she waits for her name (an answer to
+     her own question doesn't count).
+
+   A recording begun by the name is cut off at 15 seconds.
 5. Her name while she is talking stops her and starts a new run. The button stops her, or
    starts listening when nothing is going on.
 6. No wall open: the bridge hands the run to the firmware (`RUN_START` with the reply's
@@ -658,7 +671,15 @@ outside the house.
 
 **In the log:** `satellites.hearing` (the detector and the end-of-turn model loaded),
 `satellite.stream_start`, `satellite.name_heard` (with the score), `satellite.pause` (the
-end-of-turn model's answers, at debug), `satellite.listening_again`, `turn.passed`.
+end-of-turn model's answers, at debug), `satellite.run_on` (the listening after an answer
+gave up on sound that never stopped), `turn.passed`, and every ten minutes
+`satellite.listening`: how many looks the detector took, its best score, and the room's
+quietest and loudest quarter second, in numbers only.
+
+**CPU.** numpy's OpenBLAS starts a thread per core and they spin after each small matrix
+product, which the detector does four times a second: three cores were busy doing nothing
+until `ember_bridge/__init__.py` set `OPENBLAS_NUM_THREADS=1`. With it the whole bridge
+uses about an eighth of one core while the room has sound in it.
 
 Still missing, and not built on either side:
 
@@ -666,6 +687,26 @@ Still missing, and not built on either side:
   rings on the screens. For the puck to ring, the bridge needs to learn about timer changes
   (a read, or a field in the long poll) and pass them on with
   `send_voice_assistant_timer_event`.
+
+**The first evening on the real puck (2026-12-12, living room, people and a TV in it).**
+Checked with a spoken clip played through the wall's speaker, and by the family using it:
+
+- "Penelope, what time is it?": name heard (scores 3.5 to 4.1 for the clip, 3.6 to 4.8 for
+  people in the room), the name taken off, the end judged 1.3 to 1.9 s after the name,
+  the wall's answer starting about 2.4 s after the end of the question.
+- A follow-up without the name ("And what day is it tomorrow?") was answered. A sentence
+  not meant for her ("No, the blue one goes in the dishwasher.") got `PASS`, no sound, and
+  no more listening. Room sound that went on through the listening was dropped at 8 s.
+- Not seen: a false wake that could be told from a person saying the name. Ten minutes of
+  that room: 2,328 looks, quietest quarter second 42 (RMS), loudest 14,970, so with people
+  in the room the detector looks nearly all the time (an eighth of one core).
+- One recording begun by the name ran to the 15 s limit: sound in the room, as loud as
+  the speaker, never let it end. `train-ear/endpoint_noise.py` measures that case (twelve
+  spoken commands over continuous talk; `ember-bridge/wake-word/README.md` has the table):
+  with the talk 5 dB or more under the person the recording ends a median 0.5 to 1.1 s
+  after they stop; at the same level, 2.5 s, 10 s at worst. Two other rules were tried
+  and not kept (a floor raised from the room's level before the name; asking the
+  end-of-turn model with no pause): no better, and they cut people off.
 
 ## 10. Music on the puck, later
 
@@ -700,7 +741,8 @@ Everything that touches the real device. In rough order of risk:
    Claude thinks or uses a tool. The silence padding exists for this. It is a guess that it
    is enough.
 3. Hearing the end of a command. The thresholds are guesses, and the puck's microphone level
-   after its own gain and processing is unknown.
+   after its own gain and processing is unknown. (Server hearing, 9.2: tried in the real
+   room on 2026-12-12; see the end of 9.2.)
 4. How well the speech model does on the puck's microphone audio.
 5. The follow-up: that the puck restarts by itself after `continue_conversation`, with the
    same conversation id, and that 5 seconds is a sensible wait.
@@ -720,7 +762,12 @@ Everything that touches the real device. In rough order of risk:
 14. The `wav` format option, which needs custom firmware.
 15. Long connections: whether the API link survives a night, a router restart, a firmware
     update. Reconnection is tested only against the fake.
-16. The second microphone channel newer firmware sends is ignored.
+16. The second microphone channel newer firmware sends is ignored by the firmware's own
+    runs. Server hearing looks at it when it arrives; whether this firmware sends it was
+    not checked.
+17a. Server hearing (9.2), not yet tried by a person: her name said while she is talking
+    (barge-in), the button, a whole day of false wakes (TV, the family's own talk), a
+    quiet night's microphone level against the gate (40), the "heard you" sound.
 17. Music, timers on the puck and announcements are not built.
 
 ## 13. Sources

@@ -230,6 +230,8 @@ class Endpointer:
         self.talking = False
         #: Set once a verdict ("end" or "empty") has been given: nothing more is judged.
         self.verdict: str | None = None
+        #: True when the verdict came from the length limit, with the sound still going.
+        self.ran_out = False
         self._carry = b""
         self._frames = 0
         self._loud_run = 0
@@ -309,6 +311,7 @@ class Endpointer:
             elif self.talking and self._quiet_run in self.look_frames and self._loud_frames >= self.min_speech_frames:
                 change = "pause"
         if self._frames >= self.max_frames:
+            self.ran_out = self.talking
             return "end" if self.talking and self._loud_frames >= self.min_speech_frames else "empty"
         if not self.talking and self._frames >= self.no_speech_frames:
             return "empty"

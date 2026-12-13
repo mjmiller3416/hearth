@@ -415,6 +415,100 @@ def test_without_a_screen_the_puck_says_the_answer_then_streams_again(hub: FakeH
     assert hub.relay_events == [("wall", "wake")] and hub.relayed == []
 
 
+def test_a_tv_that_never_stops_is_not_a_follow_up(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=4.0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_WAITING, count=2)
+            second = rig.satellite.current
+            # Sound that just goes on (as loud as the person was), far past any follow-up.
+            await puck.say(quiet(0.3) + talking(10.0))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            assert puck.mic_open
+            return second
+
+    second = asyncio.run(scenario())
+    assert second.cause == "follow-up" and second.outcome == "nothing said"
+    assert 7.5 <= second.endpointer.seconds <= 8.5, "given up on after eight seconds"
+    # Only the named question reached the wall: the run-on was never transcribed or sent.
+    assert len(hub.relayed) == 1
+    assert hub.relay_events == [("wall", "wake"), ("wall", "wake"), ("wall", "idle")]
+
+
+def test_sound_much_quieter_than_the_person_is_not_a_follow_up(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=3.0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_WAITING, count=2)
+            second = rig.satellite.current
+            # A TV across the room, a sixth as loud as the person who asked.
+            await puck.say(talking(4.0, level=1500))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return second
+
+    second = asyncio.run(scenario())
+    assert second.cause == "follow-up" and second.outcome == "nothing said"
+    assert second.endpointer.seconds <= 3.5 and len(hub.relayed) == 1
+
+
+def test_she_stops_listening_after_words_that_were_not_for_her(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=4.0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_WAITING, count=2)
+            second = rig.satellite.current
+            # The bridge's turn loop will pass on whatever the wall is handed next.
+            hub.on_relayed = rig.parts.passed.add
+            await puck.say(quiet(0.5) + A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return second, rig.parts.passed
+
+    second, passed = asyncio.run(scenario())
+    assert second.outcome == "not for her" and passed == set()
+    assert puck.phases().count(PHASE_WAITING) == 2, "no third listening"
+
+
+def test_only_so_many_follow_ups_without_the_name(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+
+    async def scenario() -> list[str]:
+        async with serving(streaming(config, follow_up_seconds=4.0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            outcomes = []
+            for count in (2, 3):
+                await puck.wait_phase(PHASE_WAITING, count=count)
+                run = rig.satellite.current
+                await puck.say(quiet(0.5) + A_QUESTION)
+                await until(lambda: len(hub.relayed) == count, what="the follow-up never reached the wall")
+                await until(lambda: bool(run.outcome), what="the follow-up never ended")
+                outcomes.append(run.outcome)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return outcomes
+
+    outcomes = asyncio.run(scenario())
+    # Two follow-ups without the name are listened for; after the second she waits for her name.
+    assert outcomes == ["answered on screen, listening", "answered on screen"]
+    assert puck.phases().count(PHASE_WAITING) == 3
+
+
 def test_overheard_words_get_no_answer_from_the_puck_either(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     puck = FakePuck()
     hub.relay_screens = 1

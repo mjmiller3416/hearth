@@ -159,6 +159,18 @@ def test_the_last_seconds_are_kept_for_the_recording() -> None:
     assert 5500 < loud < 7500 and 5500 < last < 7500, "a 9000-peak tone is about 6400 RMS"
 
 
+def test_the_watcher_sums_up_what_it_saw_in_numbers() -> None:
+    async def scenario() -> tuple[dict[str, float], dict[str, float]]:
+        watch = NameWatch(FakeEar(), lambda score: None, LOG)
+        await feed(watch, quiet(1.0) + talking(1.0) + quiet(0.5))
+        return watch.stats(), watch.stats()
+
+    first, second = asyncio.run(scenario())
+    assert first["looks"] >= 3 and first["best"] == -9.0
+    assert first["quietest"] < 20 and 5500 < first["loudest"] < 7500
+    assert second == {"looks": 0, "best": 0.0, "quietest": 0.0, "loudest": 0.0}, "each call starts a new count"
+
+
 def test_a_look_that_fails_does_not_end_the_listening() -> None:
     class BrokenOnce(FakeEar):
         def submit(self, windows: list[bytes]) -> Future:

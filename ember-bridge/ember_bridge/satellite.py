@@ -115,6 +115,8 @@ STREAM_ACTIONS = frozenset({"ember_listen", "ember_phase"})
 #: A microphone silent this long has stopped streaming; it is asked for again this often.
 STREAM_GAP_SECONDS = 1.5
 STREAM_RETRY_SECONDS = 2.0
+#: How often a streaming puck's listening is summed up in the log.
+STREAM_REPORT_SECONDS = 600.0
 #: How much of the microphone from before the name was heard goes into the recording: the
 #: name itself (so speech to text hears a whole sentence) and no more than a word before it.
 PREROLL_SECONDS = 1.6
@@ -130,6 +132,16 @@ FINISHED_CHANCES = (0.6, 0.4)
 #: Without the end-of-turn model a server-heard run ends at this much quiet (the stock 0.7 s
 #: cut people off).
 PLAIN_END_SILENCE_SECONDS = 1.0
+#: The longest a streaming puck records one command. (A TV as loud as the person never pauses.)
+STREAM_MAX_SECONDS = 15.0
+#: The longest the listening after an answer records. Sound that is still going then was not
+#: a follow-up (a TV, people talking to each other): it is dropped, unanswered.
+OPEN_MAX_SECONDS = 8.0
+#: How many times in a row she listens on after an answer without having heard her name.
+MAX_OPEN_CHAIN = 2
+#: How long the level of the last person who said the name is remembered, for telling them
+#: from the room in the listening that follows.
+TALKER_MEMORY_SECONDS = 90.0
 
 #: Tasks started and not awaited (asyncio keeps only a weak reference to a running task).
 _BACKGROUND: set[asyncio.Task[Any]] = set()
@@ -494,7 +506,11 @@ class PuckRun:
         elif change == "pause":
             self._paused()
         elif change in ("end", "empty"):
-            self._settle(change)
+            self._settle(self._verdict_for(change))
+
+    def _verdict_for(self, change: str) -> str:
+        """The endpointer's verdict as this kind of run takes it."""
+        return change
 
     def device_stopped(self, abort: bool) -> None:
         """The puck stopped: `abort` for the button, a wake word or "stop"; otherwise its microphone closed."""
@@ -1034,6 +1050,7 @@ class StreamRun(PuckRun):
         self.endpointer = Endpointer(
             no_speech_seconds=wait,
             end_silence_seconds=PLAIN_END_SILENCE_SECONDS,
+            max_seconds=OPEN_MAX_SECONDS if self.heard == "open" else STREAM_MAX_SECONDS,
             speech=satellite.speech() if satellite.speech else None,
             patient=self._judge is not None,
         )
@@ -1091,6 +1108,14 @@ class StreamRun(PuckRun):
             self._judging.cancel()
         super()._halt()
 
+    def _verdict_for(self, change: str) -> str:
+        if change == "end" and self.heard == "open" and self.endpointer.ran_out:
+            # Still going when the listening after an answer ran out: a TV or people talking
+            # to each other, not a follow-up. Nothing is transcribed or sent anywhere.
+            self.log.info("satellite.run_on", seconds=round(self.endpointer.seconds, 1))
+            return "empty"
+        return change
+
     def _heard_all(self) -> None:
         self.satellite.ring(PHASE_THINKING)
 
@@ -1106,9 +1131,16 @@ class StreamRun(PuckRun):
     def _after_screen(self, conversation: str, played: bool, asks: bool) -> str:
         satellite = self.satellite
         satellite.remember(conversation)
+        satellite.remember_talker(self.endpointer.talker)
+        passed = self.relay_id in self.parts.passed
+        self.parts.passed.discard(self.relay_id or "")
         if not played:
             return "ended on screen"
-        if satellite.current is self and not self._stopped and (asks or self.parts.config.follow_up_seconds > 0):
+        if passed:
+            # Overheard, and not for her: she said nothing, and does not go on listening to it.
+            return "not for her"
+        again = asks or (self.parts.config.follow_up_seconds > 0 and satellite.open_chain < MAX_OPEN_CHAIN)
+        if satellite.current is self and not self._stopped and again:
             self.listen_next = (conversation, asks)
             return "answered on screen, listening"
         return "answered on screen"
@@ -1169,6 +1201,10 @@ class Satellite:
         self._can_chime = False
         #: The last conversation and until when (monotonic) the next question joins it.
         self._conversation: tuple[str, float] | None = None
+        #: How loud the last person to speak was (RMS) and until when (monotonic) that counts.
+        self._talker: tuple[float, float] | None = None
+        #: How many times in a row she has listened on after an answer without her name.
+        self.open_chain = 0
         self.log = log.child(satellite=settings.name)
         self._link_factory = link_factory
         self.link: Link | None = None
@@ -1491,8 +1527,13 @@ class Satellite:
         """
         asked = 0.0
         failed = False
+        reported = time.monotonic()
         while True:
             now = time.monotonic()
+            if now - reported >= STREAM_REPORT_SECONDS and self.watch is not None:
+                # How the listening is going, in numbers (for tuning; no sound, no words).
+                reported = now
+                self.log.info("satellite.listening", streaming=self.streaming, names=self.watch.heard, **self.watch.stats())
             if now - self._last_audio > STREAM_GAP_SECONDS and now - asked >= STREAM_RETRY_SECONDS:
                 if self.streaming:
                     self.streaming = False
@@ -1547,6 +1588,14 @@ class Satellite:
         if cause == "name" and self.watch is not None:
             preroll = self.watch.recent(PREROLL_SECONDS)
             talker = self.watch.loudest(PREROLL_SECONDS)
+        if cause == "follow-up":
+            # Whoever answers is most likely the person who was just talking: sound much
+            # quieter than they were is the room.
+            known_talker = self._talker
+            talker = known_talker[0] if known_talker is not None and time.monotonic() < known_talker[1] else 0.0
+            self.open_chain = 0 if asked else self.open_chain + 1
+        else:
+            self.open_chain = 0
         if not conversation:
             known = self._conversation
             conversation = known[0] if known is not None and time.monotonic() < known[1] else ""
@@ -1563,6 +1612,11 @@ class Satellite:
     def remember(self, conversation: str) -> None:
         """The next question within five minutes carries on this conversation."""
         self._conversation = (conversation, time.monotonic() + CONVERSATION_SECONDS)
+
+    def remember_talker(self, level: float) -> None:
+        """How loud the person who just spoke was (RMS), kept for the listening that follows."""
+        if level > 0:
+            self._talker = (level, time.monotonic() + TALKER_MEMORY_SECONDS)
 
     def after_run(self, run: PuckRun) -> None:
         """A run is over: listen again when the screen has just said an answer."""

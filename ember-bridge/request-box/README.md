@@ -74,7 +74,14 @@ And in the bridge's settings (`~/.config/hearth-ember/config.json`):
 
 ## Running it
 
-- `./box status`: what is waiting and what was handled. `./box pause` / `./box resume`.
+- `./box check`: signs in to the mail account and sends nothing; `./box check --send` also
+  sends one test email, to the sending address only.
+- `./box status`: what is waiting and what was handled. `./box pause` / `./box resume`:
+  while paused, requests are moved to `held/` beside the inbox (still counted toward the
+  five that may wait) and go back in line on `resume`. They can't stay in the inbox: the
+  unit that watches it starts a run whenever it isn't empty, and would start one over and
+  over until systemd gave up on it. For the same reason a run waits for another run
+  instead of leaving, and sets aside anything in the inbox that isn't a request.
 - Watching a job: it is a session in Mission Control (HQ > Sessions) named
   "Penelope: <what was asked>". Type into it and your words override its instructions.
   Finished sessions stay open 12 hours, then close. If Mission Control can't start one the

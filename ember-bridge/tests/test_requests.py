@@ -7,7 +7,9 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -276,12 +278,48 @@ def test_chatter_passed_on_by_mistake_gets_no_email(box: Any, tmp_path: Path, mo
     assert (status["outcome"], status["emailed"]) == ("not_a_request", False) and box.sent == []
 
 
+def test_the_mail_check_signs_in_and_only_mails_the_sender_when_asked(box: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run(box, "check") == 0 and box.sent == []
+    assert "2 address(es)" in capsys.readouterr().out
+    assert run(box, "check", "--send") == 0
+    (user, password, message), = box.sent
+    assert (user, password) == ("home@example.com", "abcdefghijklmnop")
+    assert message["To"] == "home@example.com", "a test never goes to the family's list"
+
+
+def test_a_leftover_file_cannot_keep_the_box_starting(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    box.INBOX.mkdir(parents=True, exist_ok=True)
+    old, new = box.INBOX / ".left-by-a-crash.tmp", box.INBOX / ".being-written.tmp"
+    old.write_text("{")
+    os.utime(old, (time.time() - 120, time.time() - 120))
+    new.write_text("{")
+    naps: list[float] = []
+
+    def nap(seconds: float) -> None:
+        naps.append(seconds)
+        new.unlink(missing_ok=True)  # the bridge finished writing: the file was renamed away
+
+    monkeypatch.setattr(box.time, "sleep", nap)
+    assert run(box, "run") == 0
+    assert list(box.INBOX.iterdir()) == [], "nothing is left for the watching unit to start a run for"
+    assert [p.name.split("-", 2)[-1] for p in box.BAD.iterdir()] == ["left-by-a-crash.tmp"] and naps
+
+
 def test_paused_requests_wait_and_a_dry_run_sends_nothing(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     job = put(box, tmp_path)
     monkeypatch.setattr(box, "run_job", lambda job, status: pytest.fail("a paused box must not start a job"))
-    assert run(box, "pause") == 0 and run(box, "run") == 0
-    assert [p.stem for p in box.waiting()] == [job]
+    assert run(box, "pause") == 0
+    # Held beside the inbox, which is left empty: the unit that watches the inbox starts a
+    # run whenever something is in it, and would start one over and over.
+    assert list(box.INBOX.iterdir()) == [] and [p.stem for p in box.HELD.iterdir()] == [job]
+    late = put(box, tmp_path, summary="The clock on the wall is an hour behind")
+    assert run(box, "run") == 0
+    assert list(box.INBOX.iterdir()) == [] and sorted(p.stem for p in box.HELD.iterdir()) == sorted([job, late])
+    # Held requests still count toward how many may wait.
+    assert RequestBox(str(box.INBOX), LOG).waiting() == 2
     assert run(box, "resume") == 0
+    assert sorted(p.stem for p in box.waiting()) == sorted([job, late]) and list(box.HELD.iterdir()) == []
+    (box.INBOX / f"{late}.json").unlink()
     monkeypatch.setattr(box, "DRY", True)
     monkeypatch.setattr(box, "run_job", lambda job, status: None)
     assert run(box, "run") == 0

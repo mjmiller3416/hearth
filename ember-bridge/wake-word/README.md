@@ -127,6 +127,11 @@ And none of the 1,180 no-name trials fired with the shipped settings.
 - A second round of mining found almost nothing new (40 windows in 17 hours), so the
   household false wakes that remain with one look are sounds unlike anything in the
   training audio. More and different household recordings would be the way to go further.
+  A model retrained with that round (`ear_d.npz` in the training folder) was no better:
+  one household false wake an hour with two looks, against none, so the shipped one stayed.
+- The first evening on the real puck (2026-12-12) is written up at the end of section 9.2
+  of `docs/ember-satellite.md`: people in the room and a played clip both woke her (scores
+  3.5 to 4.8), and nothing that could be told from a person saying the name did.
 
 **To retrain** (for a new name, or with more of the family's recordings): the steps above,
 run from `~/hearth-wake-training/ear`. `mk_train.py`, `train.py`, the two `*_dump.py`
@@ -135,6 +140,28 @@ scripts, `gen_testset.py` and `eval_mww.py` want `~/hearth-wake-training/venv-mw
 want the bridge's venv (faster-whisper). The test set
 and the family features in that folder are made from the recordings in
 `~/.local/share/hearth-ember/voices` and, like them, never leave this machine.
+
+### When the recording ends, with talk in the room
+
+`train-ear/endpoint_noise.py`: twelve commands ("Penelope, add milk to the shopping list.",
+made with the voice worker, twelve voices) over continuous speech, the real detector
+starting the run, then the bridge's own end-of-speech rule. "Late" is how long after the
+person's last sound the recording ended. 2026-12-12:
+
+| The talk in the room is | Name heard | Ends, median | Ends, worst |
+|---|---|---|---|
+| 20 dB under the person | 12 of 12 | 0.5 s late | 1.6 s |
+| 15 dB under | 12 of 12 | 0.5 s | 1.6 s |
+| 10 dB under | 12 of 12 | 1.1 s | 6.4 s |
+| 5 dB under | 12 of 12 | 1.1 s | 3.7 s |
+| as loud as the person | 11 of 12 | 2.5 s | 10.1 s |
+
+One request in two sentences ("I have a problem to report. The clock on the wall is an
+hour behind.") ended at the pause after its first sentence when the room was quiet enough
+to hear the pause: she then asks what the problem is. Tried and not kept: a floor raised
+from the room's level before the name (median 0.2 to 0.6 s better at 10 and 5 dB, but
+early ends and worse worst cases), and asking the end-of-turn model every quarter second
+without waiting for a pause (no better; early ends at 5 and 0 dB).
 
 ## What is not verified
 

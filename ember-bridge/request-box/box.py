@@ -14,6 +14,7 @@ it, ships it, and sends one plain-language email to the parents.
   box add --kind problem|idea --summary "..." --details "..." [--from NAME]
                                put a request in by hand, exactly as Penelope would
   box pause | resume           hold new jobs (a running one finishes)
+  box check [--send]           can it sign in to the mail account? (--send: a test email to the sender only)
 
 Standard library only. Settings (who gets the email, who sends it) are outside the repo in
 ~/.config/penelope-requests/config.json; nothing here holds an address or a password.
@@ -45,6 +46,9 @@ INBOX = DATA / "inbox"
 JOBS = DATA / "jobs"
 BAD = DATA / "bad"
 PAUSED = DATA / "paused"
+#: Where requests sit while the box is paused. Not the inbox: the unit that watches the
+#: inbox starts a run whenever it isn't empty, and would start one over and over.
+HELD = DATA / "held"
 LOCK = DATA / "lock"
 #: Set (to anything) for a test run: the job changes nothing and no email leaves this machine.
 DRY = bool(os.environ.get("PENELOPE_REQUESTS_DRY"))
@@ -56,6 +60,9 @@ CLAUDE = Path.home() / ".local/bin/claude"
 WORKDIR = "/mnt/d/Dev"
 MODEL = "opus"
 JOB_HOURS = 3
+#: A file in the inbox that isn't a request is set aside once it is this old (younger, it
+#: may be a request still being written).
+STRAY_SECONDS = 30.0
 KEEP_SESSION_HOURS = 12  # a finished job's session stays open this long, to read or follow up
 #: The other automation that ships to the same apps (Maryann's emails). A job of its own is
 #: waited for, so two sessions don't start in one checkout at the same moment.
@@ -445,6 +452,49 @@ def waiting() -> list[Path]:
     return [path for _when, _name, path in sorted(found)]
 
 
+def hold() -> int:
+    """Paused: move everything out of the inbox until `box resume`. Returns how many are held."""
+    HELD.mkdir(parents=True, exist_ok=True)
+    for path in waiting():
+        path.replace(HELD / path.name)
+    return sum(1 for item in HELD.iterdir() if item.suffix == ".json")
+
+
+def release() -> int:
+    """Resumed: what was held goes back in the inbox (which starts a run). Returns how many."""
+    try:
+        held = sorted(item for item in HELD.iterdir() if item.suffix == ".json")
+    except OSError:
+        return 0
+    INBOX.mkdir(parents=True, exist_ok=True)
+    for path in held:
+        path.replace(INBOX / path.name)
+    return len(held)
+
+
+def strays() -> bool:
+    """Deal with anything in the inbox that isn't a request (a half-written file, something
+    left by a crash): the watching unit would start a run for it again and again. True when
+    the inbox should be looked at once more."""
+    try:
+        others = [item for item in INBOX.iterdir() if item not in waiting()]
+    except OSError:
+        return False
+    if not others:
+        return False
+    for item in others:
+        try:
+            age = time.time() - item.stat().st_mtime
+        except OSError:
+            continue  # gone already: it was a request being written
+        if age > STRAY_SECONDS:
+            BAD.mkdir(parents=True, exist_ok=True)
+            item.replace(BAD / f"{now():%Y%m%d-%H%M%S}-{item.name.lstrip('.')}")
+            log(f"set aside {item.name}: not a request")
+    time.sleep(1.0)
+    return True
+
+
 def take(path: Path) -> str | None:
     """Move a request out of the inbox into its own job folder. None (and the file set
     aside) when it isn't a request this tool can read."""
@@ -517,15 +567,21 @@ def cmd_run(_args: argparse.Namespace) -> int:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            log("another run is already at work")
-            return 0
+            # Not "leave it to the other one": with a request still in the inbox, the unit
+            # that watches it would start this run again at once, until systemd gives up.
+            log("another run is at work: waiting for it to finish")
+            fcntl.flock(lock, fcntl.LOCK_EX)
         close_old_sessions()
         while True:
             if PAUSED.exists():
-                log("paused: requests stay in the inbox")
+                log(f"paused: {hold()} held until `box resume`")
+                while strays():
+                    pass
                 return 0
             queue = waiting()
             if not queue:
+                if strays():
+                    continue
                 return 0
             job = take(queue[0])
             if job is None:
@@ -549,7 +605,8 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_status(_args: argparse.Namespace) -> int:
-    print(f"waiting: {len(waiting())}" + ("  (PAUSED)" if PAUSED.exists() else ""))
+    held = sum(1 for item in HELD.iterdir() if item.suffix == ".json") if HELD.is_dir() else 0
+    print(f"waiting: {len(waiting()) + held}" + (f"  (PAUSED, {held} held)" if PAUSED.exists() else ""))
     for path in sorted(JOBS.glob("*/status.json"), reverse=True)[:20]:
         status, request = read_json(path), read_json(path.with_name("request.json"))
         print(f"{path.parent.name}  {status.get('outcome') or 'running':15} {'emailed' if status.get('emailed') else '       '}  {request.get('summary')}")
@@ -568,14 +625,43 @@ def cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    """Can this machine sign in to the account the emails are sent from? Sends nothing,
+    unless --send: then one short test email, to the sending address only."""
+    conf = settings()
+    try:
+        password = conf["password_file"].read_text(encoding="utf-8").strip().replace(" ", "")
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
+            smtp.login(conf["from"], password)
+            if args.send:
+                message = EmailMessage()
+                message["From"] = formataddr((conf["name"], conf["from"]))
+                message["To"] = conf["from"]
+                message["Subject"] = "Penelope's request box: test"
+                message.set_content(
+                    "This is a test from Penelope's request box on the home server.\n\n"
+                    "It shows that the box can send email. Real emails about a request go to everyone on its list.\n"
+                )
+                smtp.send_message(message)
+    except (smtplib.SMTPException, OSError) as exc:
+        print(f"The mail sign-in did not work: {type(exc).__name__}: {str(exc)[:120]}", file=sys.stderr)
+        return 1
+    print(
+        f"The mail sign-in works. Emails about a request go to {len(conf['to'])} address(es)."
+        + (" A test email went to the sending address only." if args.send else "")
+    )
+    return 0
+
+
 def cmd_pause(args: argparse.Namespace) -> int:
     DATA.mkdir(parents=True, exist_ok=True)
     if args.command == "pause":
         PAUSED.write_text(now().isoformat(timespec="seconds"), encoding="utf-8")
-        print("paused: new requests wait in the inbox")
+        print(f"paused: requests are held until `box resume` ({hold()} held now; a job already running finishes)")
     else:
         PAUSED.unlink(missing_ok=True)
-        print("resumed" + (f": {len(waiting())} waiting (they start within the hour, or now with `box run`)" if waiting() else ""))
+        back = release()
+        print("resumed" + (f": {back} held request(s) are back in line and start now" if back else ""))
     return 0
 
 
@@ -598,6 +684,9 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--details", required=True)
     add.add_argument("--from", dest="asker", default="")
     add.set_defaults(run=cmd_add)
+    check = commands.add_parser("check")
+    check.add_argument("--send", action="store_true")
+    check.set_defaults(run=cmd_check)
     commands.add_parser("pause").set_defaults(run=cmd_pause)
     commands.add_parser("resume").set_defaults(run=cmd_pause)
     args = parser.parse_args(argv)

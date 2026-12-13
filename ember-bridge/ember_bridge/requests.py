@@ -91,10 +91,17 @@ class RequestBox:
         return [dict(tool) for tool in REQUEST_TOOLS] if self.configured else []
 
     def waiting(self) -> int:
-        try:
-            return sum(1 for item in self.folder.iterdir() if item.suffix == ".json") if self.folder else 0
-        except OSError:
+        """How many requests nobody has started on: in the inbox, or held beside it while
+        the box is paused (`box pause` moves them to `held`, next to the inbox)."""
+        if self.folder is None:
             return 0
+        count = 0
+        for folder in (self.folder, self.folder.parent / "held"):
+            try:
+                count += sum(1 for item in folder.iterdir() if item.suffix == ".json")
+            except OSError:
+                pass
+        return count
 
     def add(self, arguments: dict[str, Any], turn: dict[str, Any] | None, device: str | None) -> ToolResult:
         """Write one request down. The answer is for Claude: what to tell the person."""

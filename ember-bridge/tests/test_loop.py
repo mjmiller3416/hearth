@@ -294,14 +294,16 @@ def test_a_question_the_server_heard_by_name_has_the_name_taken_off(hub: FakeHub
 
 def test_words_overheard_after_an_answer_get_no_reply_when_she_passes(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     brain = FakeBrain(lambda words: reply("PA", "SS") if "homework" in words else reply("Sure. ", "It is sunny."))
-    with BridgeThread(config, brain=brain, stt=FakeStt()):
+    with BridgeThread(config, brain=brain, stt=FakeStt()) as bridge:
         chatter = hub.add_turn(audio_b64=recording("did you finish your homework"), heard="open")
         events = hub.wait_done(chatter)
         meant = hub.add_turn(audio_b64=recording("and what about tomorrow"), heard="open")
         hub.wait_done(meant)
+        passed = set(bridge.bridge.passed)
 
     # Not for her: nothing is shown, said or spoken.
     assert events == [{"type": "done", "spoken": False, "expects_reply": False}]
+    assert chatter in passed and meant not in passed, "the puck is told, so it stops listening to the chatter"
     assert hub.events(meant)[0] == {"type": "heard", "text": "and what about tomorrow"}
     assert hub.said(meant) == "Sure. It is sunny."
     assert hub.events(meant)[-1] == {"type": "done", "spoken": True, "expects_reply": False}

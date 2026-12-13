@@ -13,7 +13,7 @@ import base64
 import binascii
 import time
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 from .brain import Brain
@@ -60,6 +60,9 @@ class Parts:
     voices: VoiceBook | None = None
     #: Stops the pucks listening for their wake word for a while (voice training); None: no pucks.
     hush_pucks: Callable[[], None] | None = None
+    #: Ids of turns that ended in a pass (overheard words that were not for her), so the puck
+    #: that relayed one doesn't go on listening to the same chatter. A handful at most.
+    passed: set[str] = field(default_factory=set)
 
 
 async def identify_speaker(parts: Parts, recording: bytes, log: EmberLogger) -> VoiceMatch | None:
@@ -318,6 +321,9 @@ class TurnRunner:
                 # Not for her (or nothing came of it, and nobody may be waiting): end without
                 # a word, as if nothing had been said.
                 self.log.info("turn.passed", chars=len(words), ok=outcome_ok)
+                if len(parts.passed) > 50:
+                    parts.passed.clear()
+                parts.passed.add(self.turn_id)
                 self.speaker.cancel()
                 emit({"type": "done", "spoken": False, "expects_reply": False})
                 return

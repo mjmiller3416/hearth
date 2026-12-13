@@ -247,6 +247,8 @@ class NameWatch:
         self.looks = 0
         self.heard = 0
         self.best = -99.0
+        #: Since the last `stats()`: looks, the best score, the quietest and loudest quarter second.
+        self._since = {"looks": 0, "best": -99.0, "quietest": float("inf"), "loudest": 0.0}
 
     @property
     def seconds(self) -> float:
@@ -266,8 +268,24 @@ class NameWatch:
             self._looked_at = self._received
             self._hop()
 
+    def stats(self) -> dict[str, float]:
+        """What the watcher saw since the last call, for the log: how many looks it took, the
+        best score among them, and the room's quietest and loudest quarter second (RMS of
+        16-bit samples). Numbers only: no sound and no words."""
+        since = self._since
+        self._since = {"looks": 0, "best": -99.0, "quietest": float("inf"), "loudest": 0.0}
+        return {
+            "looks": since["looks"],
+            "best": round(since["best"], 2) if since["looks"] else 0.0,
+            "quietest": round(since["quietest"], 1) if since["quietest"] != float("inf") else 0.0,
+            "loudest": round(since["loudest"], 1),
+        }
+
     def _hop(self) -> None:
-        if _rms(self._np, memoryview(self._ring)[-HOP_BYTES:]) >= GATE_RMS:
+        level = _rms(self._np, memoryview(self._ring)[-HOP_BYTES:])
+        self._since["quietest"] = min(self._since["quietest"], level)
+        self._since["loudest"] = max(self._since["loudest"], level)
+        if level >= GATE_RMS:
             self._gate_until = self._received + int(GATE_HOLD_SECONDS * BYTES_PER_SECOND)
         if not self.enabled or self._busy or self._received > self._gate_until or self._received < self._deaf_until:
             return
@@ -276,6 +294,7 @@ class NameWatch:
             windows.append(bytes(self._ring2[-WINDOW_BYTES:]))
         self._busy = True
         self.looks += 1
+        self._since["looks"] += 1
         at = self._received
         try:
             future = self.ear.submit(windows)
@@ -295,6 +314,7 @@ class NameWatch:
             return
         score = max(scores)
         self.best = max(self.best, score)
+        self._since["best"] = max(self._since["best"], score)
         if score < self.ear.threshold or not self.enabled or self._received < self._deaf_until:
             self._streak = 0
             return

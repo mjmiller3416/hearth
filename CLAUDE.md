@@ -292,7 +292,14 @@ Run from PowerShell, or from WSL as
   `ember_phase`; after every answer the wall plays she listens
   `follow_up_seconds` (6) more without her name. Words heard then go out as
   `heard: "open"`: Claude answers only `PASS` when they weren't for her, and
-  then nothing is shown or said (`turn.py`). Her name while she talks
+  then nothing is shown or said (`turn.py`). That listening is fenced in
+  (first evening live it recorded a TV for 30 s, answered it and listened
+  again): sound much quieter than the last talker is the room, 8 s at most
+  and a run-on is dropped untranscribed, no listening after a `PASS`, two
+  unnamed follow-ups in a row at most. `tests/test_e2e_real.py` checks the
+  real model passes on chatter and answers a real follow-up. `ember_bridge/
+  __init__.py` sets `OPENBLAS_NUM_THREADS=1`: without it numpy's threads spin
+  and the detector keeps three cores busy. Her name while she talks
   interrupts her; the button stops her, or listens when idle. No wall open:
   the firmware's own run answers on the puck. Firmware without the `ember_*`
   actions, or a detector that won't load, leaves the puck on its own wake
@@ -311,7 +318,11 @@ Run from PowerShell, or from WSL as
   she hears, waits for Mitchell). It ships by this file's git workflow and
   sends ONE email with `box email`, which refuses technical words. Addresses
   and the sender are in `~/.config/penelope-requests/config.json`, never in
-  the repo. `request-box/README.md` has the rest.
+  the repo. `request-box/README.md` has the rest. `box pause` moves waiting
+  requests to `held/` beside the inbox (a paused request left in the inbox
+  made the watching unit start the job over and over); `box check` signs in
+  to the mail account without sending. `tests/test_e2e_real.py` checks that
+  the real model writes a request down with the tool.
 - **Hearing a puck over music** (2026-12-11): the puck's echo cancelling only
   knows its own speaker, not the WONDERBOOM. End of speech is loudness AND
   Silero's voice detector (`SileroSpeech` in `satellite_audio.py`, the model

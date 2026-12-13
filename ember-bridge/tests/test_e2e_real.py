@@ -37,6 +37,7 @@ import pytest
 
 from ember_bridge.config import Config
 from ember_bridge.log import EmberLogger
+from ember_bridge.requests import REQUEST_TOOLS
 from ember_bridge.tools import LIGHT_TOOLS
 from ember_bridge.tts import VoiceClient
 from conftest import BridgeThread
@@ -130,7 +131,7 @@ def real(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Real]:
     patch.setenv("HEARTH_EMBER_STATE", str(folder / "state"))
     patch.setenv("HEARTH_EMBER_CONFIG", str(folder / "config.json"))
     hub = FakeHub().start()
-    config = replace(config, hub_url=hub.url, bridge_token=hub.token)
+    config = replace(config, hub_url=hub.url, bridge_token=hub.token, requests_dir=str(folder / "requests" / "inbox"))
     try:
         with BridgeThread(config, log=EmberLogger("ember-e2e", os.environ.get("EMBER_E2E_LOG", "info"))) as running:
             bridge = running.bridge
@@ -211,6 +212,63 @@ def test_a_spoken_sentence_that_is_not_for_ember_is_ignored(real: Real) -> None:
     assert real.running.bridge.brain.live_processes >= claude_before  # type: ignore[union-attr]
 
 
+#: What a room's microphone picks up in the seconds after an answer: people talking to each
+#: other, half a sentence, the TV. None of it is for her.
+OVERHEARD = [
+    "I told you to put your shoes by the door",
+    "and then he just walked off without saying a word",
+    "no the blue one goes in the dishwasher",
+    "of the season and the",
+    "coming up next the weather and sports after this",
+]
+
+
+def test_overheard_words_get_no_answer_and_a_real_follow_up_does(real: Real) -> None:
+    """A puck the home server hears keeps listening after an answer (docs/ember-satellite.md
+    9.2). Those words reach Claude marked `heard: open`; the real model has to tell a
+    follow-up from the room."""
+    conversation = "c_e2e_open"
+    _first, events = real.turn("open: the question", text="what is the tallest mountain in the world", conversation=conversation)
+    assert events[-1]["type"] == "done"
+    answered: list[str] = []
+    for words in OVERHEARD:
+        turn_id, events = real.turn(f"open: {words[:18]}", text=words, conversation=conversation, heard="open")
+        if events != [{"type": "done", "spoken": False, "expects_reply": False}]:
+            answered.append(f"{words!r} -> {real.hub.said(turn_id)!r}")
+    assert not answered, "she answered words that were not for her: " + "; ".join(answered)
+    turn_id, events = real.turn("open: a follow-up", text="and how tall is it", conversation=conversation, heard="open")
+    assert events[0] == {"type": "heard", "text": "and how tall is it"} and events[-1]["type"] == "done"
+    assert re.search(r"twenty.nine|29|8[,.]?8", real.hub.said(turn_id), re.I), real.hub.said(turn_id)
+
+
+def test_a_problem_told_to_her_lands_in_the_request_box(real: Real) -> None:
+    """The request box (ember-bridge/request-box): she writes a request down with her one
+    tool for it, and takes a problem said without her name right after she offered to."""
+    inbox = real.folder / "requests" / "inbox"
+    conversation = "c_e2e_request"
+    turn_id, events = real.turn(
+        "request: a problem",
+        text="I have a problem to report. The clock on the wall screen is an hour behind since this morning.",
+        conversation=conversation,
+    )
+    assert events[-1]["type"] == "done"
+    written = sorted(inbox.glob("*.json"))
+    assert len(written) == 1, real.hub.said(turn_id)
+    record = json.loads(written[0].read_text())
+    assert record["kind"] == "problem" and "clock" in (record["summary"] + " " + record["details"]).lower(), record
+    assert "*" not in real.hub.said(turn_id)
+
+    # Without her name, in the listening after her answer: a second problem is still for her.
+    turn_id, events = real.turn(
+        "request: open",
+        text="also the shopping list shows everything twice",
+        conversation=conversation,
+        heard="open",
+    )
+    assert events != [{"type": "done", "spoken": False, "expects_reply": False}], "she passed on a problem told to her"
+    assert events[0]["type"] == "heard"
+
+
 def test_the_tool_set_is_closed(real: Real) -> None:
     """The proof that Ember can use the bridge's tools and the two web tools, and nothing else.
 
@@ -223,7 +281,7 @@ def test_the_tool_set_is_closed(real: Real) -> None:
     bridge = real.running.bridge
     assert bridge is not None
     hub_tools = [tool["name"] for tool in real.hub.tools]
-    light_tools = [tool["name"] for tool in LIGHT_TOOLS]
+    light_tools = [tool["name"] for tool in (*LIGHT_TOOLS, *REQUEST_TOOLS)]
     allowed_names = {"WebSearch", "WebFetch", *hub_tools, *light_tools}
     expected = {"WebSearch", "WebFetch", *(f"mcp__ember__{name}" for name in (*hub_tools, *light_tools))}
 

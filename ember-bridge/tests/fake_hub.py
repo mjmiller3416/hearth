@@ -103,6 +103,8 @@ class FakeHub:
         self.relay_events: list[tuple[str, str]] = []
         #: The hub turns made from a puck's recording, in order, with the query they came with.
         self.relayed: list[tuple[str, dict[str, str]]] = []
+        #: Called with the id of each relayed turn as it is made (a test's stand-in for the turn loop).
+        self.on_relayed: Any = None
         #: The turns the bridge stopped at the puck.
         self.relay_stops: list[str] = []
         #: How the screen finishes a relayed turn, by itself, `relay_after` seconds after it was
@@ -197,6 +199,8 @@ class FakeHub:
             device=query.get("device", ""),
         )
         self.relayed.append((turn_id, dict(query)))
+        if self.on_relayed is not None:
+            self.on_relayed(turn_id)
         if self.relay_auto is not None:
             answer = dict(self.relay_auto)
             threading.Timer(self.relay_after, lambda: self.play(turn_id, bool(answer.get("expects_reply")))).start()

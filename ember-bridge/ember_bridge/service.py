@@ -119,6 +119,9 @@ class Bridge:
         self.turns_taken = 0
         #: True once the bridge has its tools and is asking the hub for turns.
         self.ready = False
+        #: Turns that ended in a pass (`Parts.passed`): one set, shared by the turn loop that
+        #: answers a relayed turn and the puck's run that waits for it.
+        self.passed: set[str] = set()
         #: The Voice PE pucks (docs/ember-satellite.md). None unless `satellites` is configured.
         self.satellites: Any = None
         #: Makes the connection to a puck; tests hand in a fake. None: the real ESPHome client.
@@ -192,7 +195,7 @@ class Bridge:
             from .satellite import SatelliteManager
             from .satellite_audio import speech_detectors
 
-            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices)
+            parts = Parts(self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices, passed=self.passed)
             # Real pucks hear with the speech detector; tests' fake pucks send tones, so a test
             # that hands in its own links (`satellite_links`) hears by loudness alone.
             speech = speech_detectors(self.log) if self._satellite_links is None else None
@@ -302,6 +305,7 @@ class Bridge:
             parts = Parts(
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 hush_pucks=self.satellites.hush if self.satellites is not None else None,
+                passed=self.passed,
             )  # fmt: skip
             await TurnRunner(parts, turn).run()
         finally:
