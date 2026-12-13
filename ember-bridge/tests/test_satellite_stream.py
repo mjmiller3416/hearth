@@ -871,3 +871,29 @@ def test_the_wall_is_told_its_volume_is_the_rooms_one_knob(hub: FakeHub, voice: 
 
     asyncio.run(scenario())
     assert hub.relay_one_volume == [True], "the wall's music player keeps to its usual level"
+
+
+def test_the_heard_you_sound_is_only_for_a_name_that_is_in_the_words(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    """A name the detector is sure of begins the run at once. The wall plays its sound for it
+    only when her name is in the words: a TV scored 4.23 with "What else? She loves you"."""
+    hub.relay_screens = 1
+    usage = UsageLog(str(tmp_path / "usage"), 30, EmberLogger("ember-test", "error"))
+
+    async def scenario(*script: str) -> tuple[Any, list[bool]]:
+        puck = FakePuck()
+        hub.relay_sounds.clear()
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), QuickStt(*script), usage=usage) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await until(lambda: len(hub.relay_sounds) == 1, what="the wall was never woken")
+            await puck.say(quiet(8.5))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run, list(hub.relay_sounds)
+
+    tv, sounds = asyncio.run(scenario("What else? She loves you."))
+    assert sounds == [False] and tv.name_confirmed is False, "she listens, but the room's speaker stays quiet"
+    family, sounds = asyncio.run(scenario("Penelope."))
+    assert sounds == [True] and family.name_confirmed is True
+    (day,) = list((tmp_path / "usage").iterdir())
+    kept = [json.loads(line) for line in (day / "log.jsonl").read_text().splitlines()]
+    assert [line["name_in_words"] for line in kept] == [False, True]

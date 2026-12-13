@@ -160,6 +160,11 @@ ROOM_LOOK_SECONDS = 1.5
 #: check would take longer than the name.
 SURE_NAME_SCORE = 3.6
 NAME_CHECK_SECONDS = 2.0
+#: A name the detector was sure of begins the run at once, and its words are checked
+#: alongside: the wall's "heard you" sound waits this long for the answer and is left out
+#: when her name is not in them. A TV scored 4.23 with "What else? She loves you": the ring
+#: lights for that, but the room's speaker stays quiet.
+NAME_SOUND_WAIT_SECONDS = 0.5
 #: After the dial stops turning, the puck's own volume number is set to the wall's.
 DIAL_SETTLE_SECONDS = 1.5
 #: The wall's volume is read again this often, so the puck's dial starts from where it is.
@@ -551,6 +556,11 @@ class PuckRun:
         self.heard = ""
         #: The name detector's score, for a run it started (the record of use).
         self.name_score = 0.0
+        #: The words check of the name that began this run, still being made or done:
+        #: (her name is in the words, or None when the check couldn't be made; the words).
+        self.name_said: asyncio.Task[tuple[bool | None, str]] | None = None
+        #: What that check found, once the wall was woken (None: not known).
+        self.name_confirmed: bool | None = None
 
     # ------------------------------------------------------------------ from the puck
 
@@ -784,6 +794,8 @@ class PuckRun:
         }
         if self.name_score:
             fields["name_score"] = round(self.name_score, 2)
+        if self.name_confirmed is not None:
+            fields["name_in_words"] = self.name_confirmed
         audio = pcm_to_wav(bytes(self._pcm)) if self.relay_id is None and self._pcm else None
         usage.record("run", self.id, fields, audio)
 
@@ -950,7 +962,17 @@ class PuckRun:
             # of "turn it down" that, until then, had turned the music's own volume).
             registry = getattr(self.parts, "registry", None)
             one_volume = bool(registry is not None and registry.wall.configured)
-            screens = await self.parts.hub.relay_event(device, "wake", sound=self.wake_word == "name", one_volume=one_volume)
+            sound = self.wake_word == "name"
+            if sound and self.name_said is not None:
+                # The sound only for a name that is in the words (see NAME_SOUND_WAIT_SECONDS).
+                try:
+                    self.name_confirmed, _ = await asyncio.wait_for(asyncio.shield(self.name_said), NAME_SOUND_WAIT_SECONDS)
+                except asyncio.TimeoutError:
+                    pass  # the check is slow: the detector's word stands
+                if self.name_confirmed is False:
+                    sound = False
+                    self.log.info("satellite.name_not_in_words", run=self.id, score=round(self.name_score, 2))
+            screens = await self.parts.hub.relay_event(device, "wake", sound=sound, one_volume=one_volume)
         except (HubUnavailable, HubRefused) as exc:
             self.log.warning("satellite.relay_unavailable", device=device, why=str(exc)[:120])
             return 0
@@ -1771,22 +1793,30 @@ class Satellite:
         run = self.current
         if run is not None and not run._closed and run._listening:
             return  # already listening: the name is part of what is being said
-        if score < SURE_NAME_SCORE and self.watch is not None and getattr(self.parts.stt, "fast", False):
+        if self.watch is None or not getattr(self.parts.stt, "fast", False):
+            self._take_name(score)
+            return
+        recording = pcm_to_wav(self.watch.recent(NAME_CHECK_SECONDS))
+        if score < SURE_NAME_SCORE:
             # Not sure enough to take the detector's word: the words decide.
             if self._name_check is None or self._name_check.done():
-                heard = self.watch.recent(NAME_CHECK_SECONDS)
-                self._name_check = asyncio.create_task(self._check_name(score, heard), name="ember-satellite-name-check")
+                self._name_check = asyncio.create_task(self._check_name(score, recording), name="ember-satellite-name-check")
             return
-        self._take_name(score)
+        # Sure enough to listen at once; the words decide whether the room hears the sound.
+        self._take_name(score, said=asyncio.create_task(self._name_in(recording), name="ember-satellite-name-words"))
 
-    async def _check_name(self, score: float, heard: bytes) -> None:
-        """Begin a run for a weakly detected name only when her name is in what was said."""
-        recording = pcm_to_wav(heard)
+    async def _name_in(self, recording: bytes) -> tuple[bool | None, str]:
+        """Whether her name is in a recording's words (None: the check couldn't be made)."""
         try:
             words = await self.parts.stt.transcribe(recording)
         except SttError:
-            words = None  # the check can't be made: the detector's word stands
-        if words is not None and not has_name(words):
+            return None, ""
+        return has_name(words), words
+
+    async def _check_name(self, score: float, recording: bytes) -> None:
+        """Begin a run for a weakly detected name only when her name is in what was said."""
+        said, words = await self._name_in(recording)
+        if said is False:
             self.log.info("satellite.name_unconfirmed", score=round(score, 2), chars=len(words))
             self.log.debug("satellite.name_unconfirmed_words", text=words)
             usage = self.parts.usage
@@ -1797,22 +1827,32 @@ class Satellite:
                     recording,
                 )  # fmt: skip
             return
-        self._take_name(score, words or "")
+        self._take_name(score, confirmed=said)
 
-    def _take_name(self, score: float, words: str = "") -> None:
+    def _take_name(
+        self, score: float, confirmed: bool | None = None, said: asyncio.Task[tuple[bool | None, str]] | None = None
+    ) -> None:
         """The name was said: begin listening (and interrupt her if she is talking)."""
-        if self.hushed or not self.stream_mode:
-            return
         run = self.current
+        if self.hushed or not self.stream_mode or (run is not None and not run._closed and run._listening):
+            if said is not None:
+                said.cancel()
+            return
         if run is not None and not run._closed:
-            if run._listening:
-                return
             # She is thinking or talking: the name interrupts her, as "Alexa" does Alexa.
             run.stop("the name was said")
-        self.log.info("satellite.name_heard", score=round(score, 2), confirmed=bool(words))
-        self._begin("name", score=score)
+        self.log.info("satellite.name_heard", score=round(score, 2), confirmed=bool(confirmed))
+        self._begin("name", score=score, said=said, confirmed=confirmed)
 
-    def _begin(self, cause: str, conversation: str = "", asked: bool = False, score: float = 0.0) -> None:
+    def _begin(
+        self,
+        cause: str,
+        conversation: str = "",
+        asked: bool = False,
+        score: float = 0.0,
+        said: asyncio.Task[tuple[bool | None, str]] | None = None,
+        confirmed: bool | None = None,
+    ) -> None:
         """Begin a run of the bridge's own making."""
         previous = self.current
         if previous is not None:
@@ -1841,6 +1881,7 @@ class Satellite:
             conversation = known[0] if known is not None and time.monotonic() < known[1] else ""
         run = StreamRun(self, conversation, cause, preroll, asked, talker, talker_after)
         run.name_score = score
+        run.name_said, run.name_confirmed = said, confirmed
         self.current = run
         self.runs += 1
         try:

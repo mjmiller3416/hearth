@@ -401,7 +401,12 @@ Run from PowerShell, or from WSL as
     on the graphics card, the run begins only if her name is in them; kept in
     the record as "not her name" with its audio), and a recording the name
     started whose words don't hold her name goes to Claude as `heard:
-    "unsure"`, where she may `PASS` and then nothing is shown or said. Don't
+    "unsure"`, where she may `PASS` and then nothing is shown or said. A
+    third, for the detections the first lets through (a TV scored 4.23 with
+    "What else? She loves you"): the run begins at once, the same words check
+    runs alongside, and the wall's "heard you" sound is left out when her name
+    isn't in the words (`NAME_SOUND_WAIT_SECONDS`), so the ring lights but the
+    room's speaker stays quiet. Don't
     widen the words check: with music or talk 5 to 10 dB under the voice the
     family's real "Penelope" is written as her name only about half the time
     (66 in 68 in a quiet room). The cure is retraining `penelope-ear.npz`

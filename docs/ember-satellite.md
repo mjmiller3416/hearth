@@ -695,6 +695,12 @@ the family's own (TV: 3.06 to 4.28; real wakes that evening: 3.34 to 5.13). Two 
   she answers when the words are plainly a request and otherwise answers `PASS`, and then
   nothing is shown or said and the puck doesn't listen on.
 
+- A detection scored 3.6 or over begins the run at once (no waiting), and the same words
+  check runs alongside. The wake relayed to the wall waits up to half a second for it
+  (`NAME_SOUND_WAIT_SECONDS`) and leaves `sound` out when her name is not in the words: she
+  listens and the ring lights, but the room's speaker stays quiet. The record of use keeps
+  `name_in_words` for the run. A TV scored 4.23 with "What else? She loves you".
+
 The words check is deliberately narrow. Measured on the family's own "Penelope" recordings:
 written as her name 66 times in 68 in a quiet room, but 52 in 70 with music 10 dB under the
 voice, 39 in 70 at 5 dB under, and 35 in 70 with other talk 10 dB under. Applied to every
