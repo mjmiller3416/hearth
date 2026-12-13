@@ -27,6 +27,7 @@ import { Avatar, FamilyAvatar } from "@/components/ui/Avatar";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { Backdrop, useScene } from "./Backdrop";
 import { useHousehold } from "./Household";
+import { UsageTracker } from "./UsageTracker";
 
 // The frame around every screen: the scene, the page, and one bar at the
 // bottom. There is no header and no side rail, so the page gets the whole
@@ -359,6 +360,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <TabBar />
         </div>
         <EmberMount />
+        <UsageTracker />
       </MusicProvider>
     </TimersProvider>
   );

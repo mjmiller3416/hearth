@@ -51,7 +51,8 @@ export function Keypad({
 
   const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", decimal ? "." : "", "0", "back"];
   return (
-    <div className="mx-auto grid w-full max-w-[18rem] grid-cols-3 gap-2">
+    // data-no-usage: a PIN is never recorded (src/lib/usage).
+    <div data-no-usage className="mx-auto grid w-full max-w-[18rem] grid-cols-3 gap-2">
       {keys.map((key, i) =>
         key === "" ? (
           <span key={`blank-${i}`} />

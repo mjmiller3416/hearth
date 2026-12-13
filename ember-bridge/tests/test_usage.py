@@ -77,3 +77,22 @@ def test_showing_and_trying_again(tmp_path: Path, capsys: object) -> None:
 
     assert replay(tmp_path, None, transcribe, lambda transcript, how: transcript.split(", ", 1)[1]) == (1, 1)
     assert heard == [b"clip-one"], "only questions are tried again, not runs that came to nothing"
+
+
+def test_the_screens_record_is_kept_owner_only_and_summarized(tmp_path: Path) -> None:
+    from ember_bridge.usage import keep_screens, summarize_screens
+
+    events = [
+        {"at": "2026-12-13T21:00:00Z", "kind": "page", "path": "/", "screen": "a1", "device": "wall"},
+        {"at": "2026-12-13T21:02:00Z", "kind": "page", "path": "/kitchen", "from": "/", "ms": 120000, "screen": "a1", "device": "wall"},
+        {"at": "2026-12-13T21:02:05Z", "kind": "tap", "path": "/kitchen", "label": "Recipe", "screen": "a1", "device": "wall"},
+        {"at": "2026-12-13T21:02:09Z", "kind": "tap", "path": "/kitchen", "label": "Recipe", "screen": "a1", "device": "wall"},
+        {"at": "2026-12-13T21:03:00Z", "kind": "error", "path": "/kitchen", "label": "boom", "screen": "a1", "device": "wall"},
+        {"at": "2026-12-13T22:00:00Z", "kind": "schedule", "path": "/", "label": "lights relax everywhere", "screen": "server", "device": "server"},
+    ]
+    path = keep_screens(tmp_path, "2026-12-13", events)
+    assert oct(path.stat().st_mode & 0o777) == "0o600" and len(path.read_text().splitlines()) == 6
+    text = "\n".join(summarize_screens(events))
+    assert "1 screen(s): wall a1 (5)" in text
+    assert "/          " in text and "2.0" in text, "two minutes on Home"
+    assert "   2  /kitchen  Recipe" in text and "boom" in text and "lights relax everywhere" in text

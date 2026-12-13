@@ -98,7 +98,8 @@ export function OnScreenKeyboard({
   const accent = "bg-fill-2 text-fg-soft";
 
   return (
-    <div className="paper flex flex-col gap-2 px-4 pb-5 pt-3">
+    // data-no-usage: keys are never recorded (src/lib/usage), so nothing typed is.
+    <div data-no-usage className="paper flex flex-col gap-2 px-4 pb-5 pt-3">
       {rows.map((row, i) => (
         <div key={i} className="flex justify-center gap-1.5">
           {/* Shift sits at the left of the last letter row. */}

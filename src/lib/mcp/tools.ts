@@ -123,6 +123,8 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "POST /api/volume": "Setting the room's volume from Settings. ChatGPT has no house controls.",
   "GET /api/ember/bridge/volume": "The bridge waiting for volume work; its own token, never a tool.",
   "POST /api/ember/bridge/volume": "The bridge reporting the wall's volume; its own token, never a tool.",
+  "POST /api/usage": "The screens recording how they are used; nothing for ChatGPT to do.",
+  "GET /api/ember/bridge/usage": "The bridge collecting the screens' record of use; its own token, never a tool.",
   "POST /api/allowance/pin":
     "The parent PIN guards the wall's screens; the connector is already limited to a parent by its connect password.",
 };

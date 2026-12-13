@@ -160,12 +160,14 @@ def _usage(config: Config, log: EmberLogger, what: str, days: list[str], last: i
         sys.stderr.write("Nothing is kept: set usage_dir in the config.\n")
         return 2
     folder = Path(config.usage_dir).expanduser()
-    if what not in ("", "replay"):
-        sys.stderr.write("usage, or usage replay\n")
+    if what not in ("", "replay", "screens"):
+        sys.stderr.write("usage, usage replay or usage screens\n")
         return 2
     if what == "":
         usage.show(folder, days or None, last)
         return 0
+    if what == "screens":
+        return asyncio.run(_usage_screens(config, log, folder, days))
     from .stt import Transcriber
 
     stt = Transcriber(
@@ -178,6 +180,38 @@ def _usage(config: Config, log: EmberLogger, what: str, days: list[str], last: i
         return stt.transcribe_wav(data)
 
     usage.replay(folder, days or None, transcribe, lambda words, heard: after_name(words) if heard == "named" else strip_wake(words))
+    return 0
+
+
+async def _usage_screens(config: Config, log: EmberLogger, folder: Path, days: list[str]) -> int:
+    """`usage screens`: fetch the screens' record of use from Hearth (today, or `--day`s),
+    keep it beside the voice record and print a summary."""
+    from . import usage
+    from .hub import HubClient, HubRefused, HubUnavailable
+
+    hub = HubClient(config.hub_url, config.bridge_token, log)
+    try:
+        for day in days or [""]:
+            try:
+                response = await hub._request("GET", "/api/ember/bridge/usage", params={"day": day} if day else {}, timeout=60.0)
+            except HubUnavailable as exc:
+                sys.stderr.write(f"Hearth can't be reached: {exc}\n")
+                return 1
+            if response.status_code != 200:
+                sys.stderr.write(f"Hearth said {response.status_code}\n")
+                return 1
+            body = response.json()
+            events = [e for e in body.get("events", []) if isinstance(e, dict)]
+            path = usage.keep_screens(folder, str(body.get("day")), events)
+            print(f"{body.get('day')}: kept in {path}")
+            print("\n".join(usage.summarize_screens(events)))
+            if not days:
+                print(f"Days Hearth has: {', '.join(body.get('days', []))}")
+    except HubRefused as exc:
+        sys.stderr.write(f"Hearth refused: {exc}\n")
+        return 1
+    finally:
+        await hub.aclose()
     return 0
 
 
@@ -216,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
     parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "face-model", "usage", "tv-pair", "tv-pin"))
-    parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config. For usage: `replay`. For tv-pair: the TV's address; for tv-pin: its PIN")
+    parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config. For usage: `replay` or `screens`. For tv-pair: the TV's address; for tv-pin: its PIN")
     parser.add_argument("--day", action="append", default=[], help="for usage: a day (YYYY-MM-DD); may be given more than once")
     parser.add_argument("--last", type=int, default=0, help="for usage: only the last N lines")
     args = parser.parse_args(argv)

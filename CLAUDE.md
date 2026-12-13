@@ -530,6 +530,24 @@ Run from PowerShell, or from WSL as
   state folder (`volume.json`), so a restart doesn't undo a turn of the dial.
   A change to the current period's level applies at once.
 
+## The screens' record of use (2026-12-13)
+
+- The family's ask ("full usage needs tracked... to improve the app"). Voice
+  is the bridge's record (`usage.py`); the screens' half is
+  `src/components/app/UsageTracker.tsx` (in `AppShell`): page views with the
+  time on the page before, taps with the control's label (aria-label, title
+  or first line of text), page errors, posted in batches to `POST /api/usage`
+  (sendBeacon when hidden). Stored by `src/lib/usage/store.ts` as JSON lines
+  in `<data dir>/usage/<household date>.jsonl`, kept 60 days; light schedule
+  runs are written there too (`recordServerEvent`).
+- Never what was typed: anything inside `data-no-usage` (the on-screen
+  keyboard, the PIN `Keypad`) and text fields are skipped. Put
+  `data-no-usage` on any new control whose label would carry private input.
+- Reading it: `python -m ember_bridge usage screens [--day D]` fetches a day
+  through `GET /api/ember/bridge/usage` (bridge token) into
+  `<usage_dir>/<day>/screens.jsonl` and prints pages, minutes, the most-used
+  controls and errors.
+
 ## Lights (Govee, spec D17)
 
 - A **Lights** tab in the WIDE dock, after Kitchen (`WIDE_ONLY` in `AppShell.tsx`,

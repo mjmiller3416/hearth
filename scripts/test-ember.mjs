@@ -658,6 +658,30 @@ async function run() {
     await put({ fixed: { chime: null }, schedule: { enabled: false, dayAt: "07:00", nightAt: "21:00" } });
   }
 
+  console.log("The screens' record of use");
+  {
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+    check("a screen without the device cookie can't record", (await fetch(`${BASE}/api/usage`, json({ events: [] }))).status === 401);
+    const sent = await (await asDevice("/api/usage", json({
+      screen: "uitest01",
+      device: "wall",
+      events: [
+        { at: new Date().toISOString(), kind: "page", path: "/kitchen", from: "/", ms: 61000 },
+        { at: new Date().toISOString(), kind: "tap", path: "/kitchen", label: "Recipe   " + "x".repeat(200) },
+        { at: new Date().toISOString(), kind: "keystroke", path: "/kitchen", label: "secret" },
+        { at: new Date().toISOString(), kind: "tap", path: "not a path" },
+      ],
+    }))).json();
+    check("only real events are kept", sent.kept === 2, JSON.stringify(sent));
+    check("only the bridge may read it", (await asDevice(`/api/ember/bridge/usage?day=${day}`)).status === 401);
+    const read = await (await asBridge(`/api/ember/bridge/usage?day=${day}`)).json();
+    const mine = (read.events ?? []).filter((e) => e.screen === "uitest01");
+    check("the bridge reads the day back", read.day === day && read.days.includes(day) && mine.length === 2, JSON.stringify(read).slice(0, 300));
+    check("a label is cut short and the unknown kind is gone",
+      mine[1]?.label?.length === 80 && mine[1].label.startsWith("Recipe x") && !mine.some((e) => e.kind === "keystroke"), JSON.stringify(mine));
+    check("a bad day is refused", (await asBridge("/api/ember/bridge/usage?day=yesterday")).status === 400);
+  }
+
   console.log("A turn nobody takes");
   {
     // The bridge was just seen, so the turn is accepted; then it goes quiet.

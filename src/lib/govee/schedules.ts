@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fail, ok, type ActionResult } from "@/lib/action";
 import { readDataFile, writeDataFile } from "@/lib/settings/dataDir";
+import { recordServerEvent } from "@/lib/usage/store";
 import { runLightAction } from "./actions";
 import { isLightAction, type LightSchedule, type LightSchedulesPayload } from "./types";
 
@@ -150,6 +151,7 @@ export async function runDueLightSchedules(now = new Date()): Promise<void> {
     const result = await runLightAction(schedule.action, schedule.rooms);
     const error = result.status >= 400 ? (result.body as { error?: string } | null)?.error : null;
     console.log(`[lights] schedule ${schedule.id} (${schedule.at} ${schedule.action}) ${error ? `failed: ${error}` : "ran"}`);
+    await recordServerEvent("schedule", `lights ${schedule.action} ${schedule.rooms === "all" ? "everywhere" : schedule.rooms.join(", ")}${error ? ` failed: ${error}` : ""}`);
   }
 }
 

@@ -177,3 +177,59 @@ def replay(folder: Path, days: list[str] | None, transcribe: Any, strip: Any) ->
             print(f"{day.name} {_clock(entry)}  [{entry['audio']}]\n    then: “{then}”\n    now:  “{now}”")
     print(f"{tried} recordings transcribed again, {changed} came out differently.")
     return tried, changed
+
+
+# ---------------------------------------------------------------------- the screens' half
+# Hearth records how its screens are used (pages, taps, page errors; src/lib/usage there).
+# `python -m ember_bridge usage screens [--day D]` fetches a day of it into
+# `<usage_dir>/<day>/screens.jsonl` (owner-only, deleted with the day) and prints a summary.
+
+
+def keep_screens(folder: Path, day: str, events: list[dict[str, Any]]) -> Path:
+    """Write a day of the screens' record beside the voice record. Returns the file."""
+    target = folder / day
+    target.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    os.chmod(target, 0o700)
+    path = target / "screens.jsonl"
+    path.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
+
+
+def summarize_screens(events: list[dict[str, Any]]) -> list[str]:
+    """The day in a few lines: screens, time per page, the most-used controls, errors."""
+    from collections import Counter, defaultdict
+
+    screens = Counter(f"{e.get('device', '?')} {e.get('screen', '?')}" for e in events if e.get("screen") != "server")
+    views: Counter[str] = Counter()
+    seconds: defaultdict[str, float] = defaultdict(float)
+    taps: Counter[str] = Counter()
+    errors: Counter[str] = Counter()
+    server: list[str] = []
+    for e in events:
+        kind = e.get("kind")
+        if kind == "page":
+            views[str(e.get("path"))] += 1
+            if isinstance(e.get("ms"), (int, float)) and e.get("from"):
+                seconds[str(e["from"])] += float(e["ms"]) / 1000
+        elif kind == "tap":
+            taps[f"{e.get('path')}  {e.get('label', '')}"] += 1
+        elif kind == "error":
+            errors[str(e.get("label", ""))] += 1
+        elif e.get("screen") == "server":
+            server.append(f"{_clock(e)} {e.get('label', '')}")
+    lines = [f"{len(events)} events from {len(screens)} screen(s): " + ", ".join(f"{k} ({n})" for k, n in screens.most_common())]
+    if views:
+        lines.append("Pages (views, minutes on them):")
+        lines += [f"  {path:<12} {n:>4}  {seconds.get(path, 0) / 60:6.1f}" for path, n in views.most_common()]
+    if taps:
+        lines.append("Most-used controls:")
+        lines += [f"  {n:>4}  {what}" for what, n in taps.most_common(25)]
+    if errors:
+        lines.append("Page errors:")
+        lines += [f"  {n:>4}  {what}" for what, n in errors.most_common(10)]
+    if server:
+        lines.append("Done by Hearth itself:")
+        lines += [f"  {line}" for line in server[-20:]]
+    return lines
