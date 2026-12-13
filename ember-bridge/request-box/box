@@ -1,0 +1,3 @@
+#!/bin/bash
+# Penelope's request box (box.py; standard library only). README.md beside this file.
+exec /usr/bin/python3 -I /mnt/d/Dev/hearth/ember-bridge/request-box/box.py "$@"

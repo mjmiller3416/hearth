@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ember_bridge.wake import WAKE_MISHEARINGS, WAKE_WORD, match_wake, strip_wake
+from ember_bridge.wake import WAKE_MISHEARINGS, WAKE_WORD, after_name, match_wake, strip_wake
 
 
 def test_the_wake_word_is_one_constant() -> None:
@@ -83,3 +83,21 @@ def test_strip_wake_takes_only_the_real_name() -> None:
     assert strip_wake("Hey Penelope, what's for dinner?") == "what's for dinner?"
     assert strip_wake("Penny is coming over on Friday.") == "Penny is coming over on Friday."
     assert strip_wake("what   is two\nplus two") == "what is two plus two"
+
+
+def test_after_name_takes_everything_up_to_a_name_near_the_start() -> None:
+    # A recording the home server started on hearing the name (docs/ember-satellite.md).
+    assert after_name("Penelope, what time is it?") == "what time is it?"
+    assert after_name("Hey Penelopy what's the weather") == "what's the weather"
+    assert after_name("dinner. Penelope, what time is it") == "what time is it"
+    assert after_name("so then Penelope what time is it") == "what time is it"
+    assert after_name("Penelope.") == ""
+
+
+def test_after_name_keeps_words_it_cannot_find_the_name_in() -> None:
+    # Speech to text wrote the name some other way: the detector already decided it was said.
+    assert after_name("Parnelope what time is it") == "Parnelope what time is it"
+    # "Penelope's" is not her being called, and a name far into a long sentence is part of it.
+    assert after_name("Penelope's sister is here") == "Penelope's sister is here"
+    late = "I told you to ask your sister about the big game later tonight Penelope okay"
+    assert after_name(late) == late

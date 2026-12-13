@@ -70,6 +70,19 @@ NO_SPEECH_SECONDS = 8.0
 FOLLOW_UP_NO_SPEECH_SECONDS = 5.0
 #: The longest command listened to (the speech model takes 30 seconds at most).
 MAX_SPEECH_SECONDS = 30.0
+#: Patient listening (a puck whose microphone the server hears, ember_bridge/ear.py). The
+#: stock rule ends at 0.7 s of quiet whatever was being said, which cut people off in the
+#: middle of "what's the weather in ... um ... Denver". A patient endpointer says "pause" at
+#: each of these lengths of quiet instead, so the run can ask the end-of-turn model whether
+#: the person has finished, and ends by itself only at `PATIENT_END_SILENCE_SECONDS`.
+PAUSE_LOOK_SECONDS = (0.5, 1.0)
+PATIENT_END_SILENCE_SECONDS = 1.6
+#: Once someone is talking, sound much quieter than they are is the room (a TV, people in
+#: the next room), not them: a frame counts only at this share of the talker's own level.
+#: Without it a TV kept a run listening until the 30 second limit.
+TALKER_SHARE = 0.25
+#: How much talking sets the talker's level.
+TALKER_FRAMES = 15
 
 # --- serving speech ---
 #: The rate the stock firmware's announcement pipeline declares (its resampler takes others).
@@ -192,8 +205,20 @@ class Endpointer:
         max_seconds: float = MAX_SPEECH_SECONDS,
         min_speech_seconds: float = MIN_SPEECH_SECONDS,
         speech: SpeechDetector | None = None,
+        patient: bool = False,
+        min_loud_rms: float = MIN_LOUD_RMS,
     ) -> None:
         self.no_speech_frames = int(no_speech_seconds * 1000 / FRAME_MS)
+        #: Patient: "pause" at each look, and the end only after the long quiet.
+        self.patient = patient
+        if patient:
+            end_silence_seconds = max(end_silence_seconds, PATIENT_END_SILENCE_SECONDS)
+        self.look_frames = tuple(int(seconds * 1000 / FRAME_MS) for seconds in PAUSE_LOOK_SECONDS) if patient else ()
+        self.min_loud_rms = min_loud_rms
+        #: The talker's own level (RMS), once they have said enough to know it; 0 until then.
+        #: A run that heard the name first sets it from the name.
+        self.talker = 0.0
+        self._talker_frames = 0
         self.end_silence_frames = max(1, int(end_silence_seconds * 1000 / FRAME_MS))
         self.max_frames = int(max_seconds * 1000 / FRAME_MS)
         self.min_speech_frames = max(1, int(min_speech_seconds * 1000 / FRAME_MS))
@@ -216,8 +241,19 @@ class Endpointer:
         """How much audio has been judged."""
         return self._frames * FRAME_MS / 1000
 
+    def knows_talker(self, level: float) -> None:
+        """The talker's level is already known (from their saying the name)."""
+        if level > 0:
+            self.talker = level
+            self._talker_frames = TALKER_FRAMES
+
+    @property
+    def quiet_seconds(self) -> float:
+        """How long it has been quiet since the last of the talking."""
+        return self._quiet_run * FRAME_MS / 1000
+
     def feed(self, pcm: bytes) -> str | None:
-        """Judge more of the microphone. Returns "speech", "end", "empty" or None."""
+        """Judge more of the microphone. Returns "speech", "pause" (patient only), "end", "empty" or None."""
         if self.verdict is not None:
             return None
         data = self._carry + pcm
@@ -239,7 +275,7 @@ class Endpointer:
         level = _rms(frame)
         if self.quiet is None:
             self.quiet = min(level, MAX_QUIET_RMS)
-        loud = level >= max(MIN_LOUD_RMS, self.quiet * LOUD_RATIO)
+        loud = level >= max(self.min_loud_rms, self.quiet * LOUD_RATIO, self.talker * TALKER_SHARE if self.patient else 0.0)
         if self.speech is not None:
             # Fed every frame, loud or not, so its memory of the room stays whole.
             chance = self.speech.feed(frame)
@@ -253,6 +289,10 @@ class Endpointer:
             self._quiet_run = 0
             if self.talking:
                 self._loud_frames += 1
+                if self._talker_frames < TALKER_FRAMES:
+                    # The first third of a second of talking says how loud this person is.
+                    self._talker_frames += 1
+                    self.talker += (level - self.talker) / self._talker_frames
             elif self._loud_run >= START_FRAMES:
                 self.talking = True
                 self._loud_frames = self._loud_run
@@ -266,6 +306,8 @@ class Endpointer:
                 # A blip, not a command: keep waiting for one.
                 self.talking = False
                 self._loud_frames = 0
+            elif self.talking and self._quiet_run in self.look_frames and self._loud_frames >= self.min_speech_frames:
+                change = "pause"
         if self._frames >= self.max_frames:
             return "end" if self.talking and self._loud_frames >= self.min_speech_frames else "empty"
         if not self.talking and self._frames >= self.no_speech_frames:

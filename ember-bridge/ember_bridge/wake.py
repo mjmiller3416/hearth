@@ -82,6 +82,35 @@ def match_wake(transcript: str, *, allow_mishearings: bool = True) -> WakeMatch:
     return WakeMatch(True, text[found.end():].strip())
 
 
+#: Her name (or a mishearing of it) anywhere, with the punctuation after it.
+_ANYWHERE = re.compile(
+    rf"\b(?:{'|'.join(re.escape(n) for n in (WAKE_WORD.lower(), *WAKE_MISHEARINGS))})\b(?!['’]\w)[\s,.:;!?…\-–—]*",
+    re.IGNORECASE,
+)
+#: How many words may come before the name in a recording that was started by it.
+WORDS_BEFORE_NAME = 6
+
+
+def after_name(transcript: str) -> str:
+    """What was said after her name, in a recording the home server started because it heard
+    the name (a puck with `"hearing": "server"`).
+
+    The recording opens about a second and a half before the moment the name was heard, so
+    the end of whatever came before it ("... dinner. Penelope, what time is it") can be in
+    it: everything up to the name goes, when the name is within the first few words. A
+    transcript without the name (speech to text wrote it some other way) is kept whole; the
+    detector already decided it was said.
+    """
+    text = tidy(transcript)
+    found = _LOOSE.match(text)
+    if found:
+        return text[found.end():].strip()
+    hit = _ANYWHERE.search(text)
+    if hit and len(text[: hit.start()].split()) <= WORDS_BEFORE_NAME:
+        return text[hit.end():].strip()
+    return text
+
+
 def strip_wake(transcript: str) -> str:
     """A transcript with a leading "Penelope" / "Hey Penelope" removed (real name only)."""
     return match_wake(transcript, allow_mishearings=False).rest

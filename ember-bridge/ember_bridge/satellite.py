@@ -28,6 +28,11 @@ turn id (its tool calls carry `turn_id: null`).
 One connection per puck, kept for ever: when a puck is off or unreachable the bridge tries
 again, 2 seconds doubling to 60, and everything else carries on.
 
+A puck with `"hearing": "server"` works the other way round (`StreamRun`, and
+"Hearing on the server" in the docs): its microphone is sent all the time, the bridge
+listens for the name itself (ember_bridge/ear.py) and begins the runs, and the firmware is
+only told what its ring should show.
+
 `aioesphomeapi` is imported only when a puck is configured (`EsphomeLink`), so a bridge
 without pucks never needs it.
 """
@@ -45,11 +50,14 @@ from enum import IntEnum
 from typing import Any, Awaitable, Callable, Protocol
 
 from .config import SatelliteConfig
+from .ear import Ear, NameWatch, TurnJudge
 from .hub import HubRefused, HubUnavailable
 from .log import EmberLogger
+from .prompt import is_pass, may_be_pass
 from .satellite_audio import (
     FOLLOW_UP_NO_SPEECH_SECONDS,
     NO_SPEECH_SECONDS,
+    PAUSE_LOOK_SECONDS,
     AudioServer,
     AudioStream,
     Endpointer,
@@ -62,7 +70,7 @@ from .stt import SttError
 from .tools import TurnContext
 from .tts import Speaker
 from .turn import SORRY_BROKEN, SORRY_HEARING, SORRY_THINKING, Parts, identify_speaker, speaker_from_voice
-from .wake import strip_wake
+from .wake import after_name, strip_wake
 
 #: Waits between tries while a puck can't be reached.
 RECONNECT_FIRST_SECONDS = 2.0
@@ -93,6 +101,35 @@ RELAY_PLAYED_WAIT_SECONDS = 60
 #: Silence the puck plays at the end of a relayed answer that asked a question, so it
 #: listens for the reply by itself (the firmware listens again only after playing something).
 RELAY_CUE_SECONDS = 0.3
+
+# --- hearing on the server (a puck with `"hearing": "server"`) ---
+#: The ring phases of the stock firmware (its voice_assist_*_phase_id values), as the
+#: firmware's `ember_phase` action takes them.
+PHASE_IDLE = 1
+PHASE_WAITING = 2
+PHASE_LISTENING = 3
+PHASE_THINKING = 4
+PHASE_ERROR = 11
+#: The firmware actions server hearing needs (ember-bridge/firmware/penelope-voice.yaml).
+STREAM_ACTIONS = frozenset({"ember_listen", "ember_phase"})
+#: A microphone silent this long has stopped streaming; it is asked for again this often.
+STREAM_GAP_SECONDS = 1.5
+STREAM_RETRY_SECONDS = 2.0
+#: How much of the microphone from before the name was heard goes into the recording: the
+#: name itself (so speech to text hears a whole sentence) and no more than a word before it.
+PREROLL_SECONDS = 1.6
+#: How long after the screen finished an answer the puck starts listening again. The wall's
+#: speaker is Bluetooth: its last word reaches the room a moment after the screen says so.
+SETTLE_SECONDS = 0.6
+#: A new question joins the last conversation for this long after it (the stock firmware
+#: hands the conversation id back for five minutes; here the bridge remembers it).
+CONVERSATION_SECONDS = 300.0
+#: How sure the end-of-turn model must be that the person has finished, at the first look
+#: (half a second of quiet) and at the second (a second of quiet).
+FINISHED_CHANCES = (0.6, 0.4)
+#: Without the end-of-turn model a server-heard run ends at this much quiet (the stock 0.7 s
+#: cut people off).
+PLAIN_END_SILENCE_SECONDS = 1.0
 
 #: Tasks started and not awaited (asyncio keeps only a weak reference to a running task).
 _BACKGROUND: set[asyncio.Task[Any]] = set()
@@ -204,6 +241,15 @@ class Link(Protocol):
         firmware keeps the choice across restarts (`wake_words` sets it back at connect)."""
         ...
 
+    async def actions(self) -> frozenset[str]:
+        """The names of the actions the puck's firmware offers. The firmware in
+        ember-bridge/firmware adds `ember_listen`, `ember_hush`, `ember_phase`, `ember_chime`."""
+        ...
+
+    async def call(self, action: str, **values: int) -> None:
+        """Run one of the firmware's actions (after `actions`)."""
+        ...
+
     async def disconnect(self) -> None: ...
 
 
@@ -227,6 +273,8 @@ class EsphomeLink:
             client_info="ember-bridge",
             noise_psk=(settings.encryption_key if noise_psk is None else noise_psk) or None,
         )
+        #: The firmware's actions by name (`actions`).
+        self._services: dict[str, Any] = {}
 
     def _error(self, exc: BaseException) -> LinkError:
         """The library's error as one of ours."""
@@ -309,6 +357,27 @@ class EsphomeLink:
         except Exception as exc:
             raise self._error(exc) from exc
 
+    async def actions(self) -> frozenset[str]:
+        try:
+            _entities, services = await self._client.list_entities_services()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise self._error(exc) from exc
+        self._services = {str(service.name): service for service in services}
+        return frozenset(self._services)
+
+    async def call(self, action: str, **values: int) -> None:
+        service = self._services.get(action)
+        if service is None:
+            raise LinkError("failed", f"the puck's firmware has no action called {action}")
+        try:
+            await self._client.execute_service(service, values)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise self._error(exc) from exc
+
     async def set_key(self, key_b64: str) -> bool:
         """Give the puck its encryption key (base64 of 32 bytes). True when it kept it."""
         try:
@@ -354,6 +423,7 @@ class PuckRun:
             "speaker": {"name": settings.speaker} if settings.speaker else None,
             "household": None,
         }
+        self.context.turn = self.turn
         self.endpointer = Endpointer(
             no_speech_seconds=FOLLOW_UP_NO_SPEECH_SECONDS if follow_up else NO_SPEECH_SECONDS,
             speech=satellite.speech() if satellite.speech else None,
@@ -391,6 +461,9 @@ class PuckRun:
         self._screen_wake: asyncio.Task[int] | None = None
         #: The hub turn a screen is saying (relayed runs only).
         self.relay_id: str | None = None
+        #: How the recording came about, for the hub's turn ("named", "open" or ""): only a
+        #: run the bridge began itself says (`StreamRun`).
+        self.heard = ""
 
     # ------------------------------------------------------------------ from the puck
 
@@ -418,6 +491,8 @@ class PuckRun:
             self._vad_started = True
             self._mark("speech_start")
             self._send(Event.STT_VAD_START)
+        elif change == "pause":
+            self._paused()
         elif change in ("end", "empty"):
             self._settle(change)
 
@@ -443,6 +518,9 @@ class PuckRun:
         if self.relay_id is not None:
             # The screen is saying the answer: it stops too.
             keep_running(self._stop_screen(self.relay_id))
+        elif self._screen_wake is not None:
+            # The screen was only showing that the puck is listening: it stops showing it.
+            keep_running(self._screen_idle())
         self._halt()
 
     def drop(self) -> None:
@@ -463,6 +541,33 @@ class PuckRun:
         self._listening = False
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+    # ------------------------------------------------------------------ what a StreamRun does differently
+
+    def _paused(self) -> None:
+        """The person went quiet mid-run (a patient endpointer only)."""
+
+    def _heard_all(self) -> None:
+        """The talking is over: the ring goes to "thinking" and the puck closes its microphone."""
+        self._send(Event.STT_VAD_END)
+
+    def _answer_here(self) -> None:
+        """No screen took the question: the puck says the answer itself."""
+
+    def _after_screen(self, conversation: str, played: bool, asks: bool) -> str:
+        """The screen has finished with a relayed question. Returns how the run went."""
+        assert self.stream is not None
+        if asks and self.satellite.current is self:
+            # The firmware listens again only after playing a reply: a moment of silence is it.
+            self.satellite.expecting_reply = conversation
+            self._send(Event.INTENT_END, {"conversation_id": conversation, "continue_conversation": "1"})
+            self.stream.pad(RELAY_CUE_SECONDS)
+            self.stream.finish()
+            self._reply_made = True
+            self._send(Event.TTS_END, {"url": self.stream.url})
+            return "answered on screen, listening"
+        self._send(Event.INTENT_END, {"conversation_id": conversation, "continue_conversation": "0"})
+        return "answered on screen" if played else "ended on screen"
 
     # ------------------------------------------------------------------ small pieces
 
@@ -560,6 +665,7 @@ class PuckRun:
                 satellite.audio.close(self.stream)
             if satellite.current is self:
                 satellite.current = None
+            satellite.after_run(self)
             self.log.info(
                 "satellite.run_end", outcome=self.outcome, tools=self.context.calls,
                 **{f"t_{name}": seconds for name, seconds in self.marks.items()},
@@ -602,11 +708,12 @@ class PuckRun:
             self.log.info("satellite.nothing_said", seconds=round(self.endpointer.seconds, 1))
             await self._screen_idle()
             return "nothing said"
-        self._send(Event.STT_VAD_END)
+        self._heard_all()
         recording = pcm_to_wav(bytes(self._pcm))
         relayed = await self._relay(recording)
         if relayed is not None:
             return relayed
+        self._answer_here()
         # Who is talking, worked out while the words are (ember_bridge/voices.py).
         who = asyncio.create_task(identify_speaker(parts, recording, self.log), name="ember-satellite-who")
         try:
@@ -620,7 +727,7 @@ class PuckRun:
         self._mark("transcript")
         # The wake word was heard by the puck and is not in the recording, but a person who
         # says the name again ("Okay Nabu ... Ember, what's for dinner") shouldn't confuse Claude.
-        words = strip_wake(transcript)
+        words = after_name(transcript) if self.heard == "named" else strip_wake(transcript)
         self.log.info("satellite.heard", chars=len(words), seconds=round(self.endpointer.seconds, 1))
         self.log.debug("satellite.heard_words", text=words)
         if not words:
@@ -653,6 +760,13 @@ class PuckRun:
                     assert self.speaker is not None
                     self.speaker.say(text)
 
+        # Words heard in the listening after an answer may not be for her: Claude is told so
+        # (`prompt.turn_note`), and the start of the reply is held back until it is known not
+        # to be the pass word.
+        held: list[str] | None = None
+        if self.heard == "open":
+            self.turn["heard"] = "open"
+            held = []
         self._answering = True
         try:
             async with aclosing(parts.brain.ask(self.turn, words, self.context)) as events:
@@ -664,16 +778,32 @@ class PuckRun:
                         new_stretch = False
                         self._mark("first_text")
                         reply.append(text)
+                        if held is not None:
+                            held.append(text)
+                            if may_be_pass("".join(held)):
+                                continue
+                            text, held = "".join(held), None
                         speak(splitter.feed(text))
                     elif event.kind == "break":
+                        if held is not None:
+                            continue
                         speak(splitter.flush())
                         new_stretch = True
                     elif event.kind == "done":
                         ok, error = event.ok, event.error
         finally:
             self._answering = False
-        speak(splitter.flush())
         said = "".join(reply).strip()
+        if held is not None:
+            if is_pass(said) or not said or not ok:
+                # Not for her (or nothing came of it): the run ends without a sound. The code
+                # is the one the ring does not flash red for.
+                self.log.info("satellite.passed", chars=len(words), ok=ok)
+                self.speaker.cancel()
+                self._fail("stt-no-text-recognized", "Not meant for her.")
+                return "passed"
+            speak(splitter.feed("".join(held)))  # a short answer that only began like the pass word
+        speak(splitter.flush())
         self.log.debug("satellite.reply_words", text=said)
 
         if not ok or not said:
@@ -750,7 +880,7 @@ class PuckRun:
         # The hub keeps a conversation only under its own ids; the puck hands back the last one it was given.
         known = self.conversation if self.conversation.startswith("c_") else None
         handing = asyncio.create_task(
-            hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None),
+            hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None, self.heard),
             name="ember-satellite-relay-turn",
         )  # fmt: skip
         try:
@@ -782,18 +912,7 @@ class PuckRun:
         self._mark("played_on_screen")
         played = answer.get("played") is True
         asks = played and answer.get("expects_reply") is True
-        assert self.stream is not None
-        if asks and self.satellite.current is self:
-            # The firmware listens again only after playing a reply: a moment of silence is it.
-            self.satellite.expecting_reply = conversation
-            self._send(Event.INTENT_END, {"conversation_id": conversation, "continue_conversation": "1"})
-            self.stream.pad(RELAY_CUE_SECONDS)
-            self.stream.finish()
-            self._reply_made = True
-            self._send(Event.TTS_END, {"url": self.stream.url})
-            return "answered on screen, listening"
-        self._send(Event.INTENT_END, {"conversation_id": conversation, "continue_conversation": "0"})
-        return "answered on screen" if played else "ended on screen"
+        return self._after_screen(conversation, played, asks)
 
     async def _read_household(self) -> dict[str, Any] | None:
         """The family's clock and members from the hub, or None when it can't be had in time.
@@ -875,6 +994,146 @@ class PuckRun:
         self._mark("reply_fetched")
 
 
+class StreamRun(PuckRun):
+    """A run the bridge began itself, on a puck whose microphone it hears all the time.
+
+    Begun by the name (`NameWatch` heard it), by the puck's button, or as the listening after
+    an answer. The firmware is in one long run of its own, the stream, and must not be sent
+    anything that closes its microphone (STT_VAD_END, RUN_END, ERROR): the ring is moved with
+    the firmware's `ember_phase` action instead. Only when no screen takes the question does
+    the run use the firmware's own run to say the answer from the puck (`_answer_here`); the
+    stream is asked for again once that has played (`Satellite._keep_streaming`).
+    """
+
+    def __init__(
+        self,
+        satellite: "Satellite",
+        conversation: str,
+        cause: str,
+        preroll: bytes = b"",
+        asked: bool = False,
+        talker: float = 0.0,
+    ) -> None:
+        """`cause`: "name", "button" or "follow-up". `preroll`: the microphone from just
+        before the name was heard, the name included. `asked`: the answer this follows asked
+        a question (a follow-up only). `talker`: how loud the name was said (RMS)."""
+        super().__init__(satellite, conversation, cause == "follow-up", cause)
+        self.cause = cause
+        self.asked = asked
+        if cause == "name":
+            self.heard = "named"
+        elif cause == "follow-up" and not asked:
+            # Nobody was asked anything: what is heard now may not be meant for her.
+            self.heard = "open"
+        if cause != "follow-up":
+            wait = NO_SPEECH_SECONDS
+        else:
+            wait = FOLLOW_UP_NO_SPEECH_SECONDS if asked else self.parts.config.follow_up_seconds
+        judge = satellite.judge
+        self._judge: TurnJudge | None = judge if judge is not None and judge.ready else None
+        self.endpointer = Endpointer(
+            no_speech_seconds=wait,
+            end_silence_seconds=PLAIN_END_SILENCE_SECONDS,
+            speech=satellite.speech() if satellite.speech else None,
+            patient=self._judge is not None,
+        )
+        self.endpointer.knows_talker(talker)
+        if preroll:
+            self._pcm.extend(preroll)
+            if self.endpointer.speech is not None:
+                # The voice detector carries a memory: it should know the name was speech.
+                self.endpointer.speech.feed(preroll)
+        #: True once the firmware's own run is saying the answer (no screen took it).
+        self._engaged = False
+        self._judging: asyncio.Task[None] | None = None
+        #: Set when the screen has said the answer and the puck should listen again:
+        #: (the conversation, whether the answer asked a question).
+        self.listen_next: tuple[str, bool] | None = None
+
+    def start(self) -> None:
+        self.stream = self.satellite.audio.open()
+        self.satellite.ring(PHASE_WAITING)
+        if self.cause == "name":
+            self.satellite.chime()
+        self.task = asyncio.create_task(self._main(), name=f"ember-satellite-run-{self.satellite.settings.name}")
+
+    def _send(self, event: Event, data: dict[str, str] | None = None) -> bool:
+        if self._engaged:
+            return super()._send(event, data)
+        if self._closed or self._silent:
+            return False
+        if event == Event.STT_VAD_START:
+            self.satellite.ring(PHASE_LISTENING)
+        # Nothing else may reach a puck that is streaming: most events close its microphone.
+        return True
+
+    def _paused(self) -> None:
+        """Quiet for a moment: ask whether the person has finished or is only pausing."""
+        if self._judge is None or (self._judging is not None and not self._judging.done()):
+            return
+        later = self.endpointer.quiet_seconds >= PAUSE_LOOK_SECONDS[-1] - 0.05
+        self._judging = asyncio.create_task(self._ask(bytes(self._pcm), FINISHED_CHANCES[1 if later else 0]))
+
+    async def _ask(self, pcm: bytes, bar: float) -> None:
+        assert self._judge is not None
+        chance = await self._judge.finished(pcm)
+        if chance is None or not self._listening:
+            return
+        quiet = self.endpointer.quiet_seconds
+        self.log.debug("satellite.pause", finished=round(chance, 2), needed=bar, quiet=round(quiet, 2))
+        # Still quiet (they didn't start again while the model was asked) and it says done.
+        if chance >= bar and self.endpointer.talking and quiet >= PAUSE_LOOK_SECONDS[0] - 0.1:
+            self._mark("judged_finished")
+            self._settle("end")
+
+    def _halt(self) -> None:
+        if self._judging is not None:
+            self._judging.cancel()
+        super()._halt()
+
+    def _heard_all(self) -> None:
+        self.satellite.ring(PHASE_THINKING)
+
+    def _answer_here(self) -> None:
+        assert self.stream is not None
+        self.log.info("satellite.answering_here", why="no screen took the question")
+        # From here it is the firmware's own run: the reply's address first, then the news
+        # that the talking is over, which closes the microphone until the reply has played.
+        self._engaged = True
+        self._send(Event.RUN_START, {"url": self.stream.url})
+        self._send(Event.STT_VAD_END)
+
+    def _after_screen(self, conversation: str, played: bool, asks: bool) -> str:
+        satellite = self.satellite
+        satellite.remember(conversation)
+        if not played:
+            return "ended on screen"
+        if satellite.current is self and not self._stopped and (asks or self.parts.config.follow_up_seconds > 0):
+            self.listen_next = (conversation, asks)
+            return "answered on screen, listening"
+        return "answered on screen"
+
+    def _end(self) -> None:
+        if self._engaged:
+            super()._end()
+            return
+        if self._closed:
+            return
+        self._closed = True
+        if not self._silent and self.satellite.current is self and self.listen_next is None:
+            self.satellite.ring(PHASE_IDLE)
+
+
+@dataclass
+class ServerHearing:
+    """What the bridge hears with itself, shared by every puck set to `"hearing": "server"`
+    (ember_bridge/ear.py). `ear` None: it couldn't be loaded, and such pucks are served
+    the stock way."""
+
+    ear: Ear | None = None
+    judge: TurnJudge | None = None
+
+
 class Satellite:
     """One puck: the connection, kept for ever, and the run it is serving."""
 
@@ -886,12 +1145,30 @@ class Satellite:
         link_factory: LinkFactory,
         log: EmberLogger,
         speech: Callable[[], SpeechDetector] | None = None,
+        hearing: ServerHearing | None = None,
     ) -> None:
         self.settings = settings
         self.parts = parts
         self.audio = audio
         #: Makes each run's speech detector (see `Endpointer`); None: loudness alone.
         self.speech = speech
+        #: The bridge's own hearing (`"hearing": "server"`); None: not set up.
+        self.hearing = hearing
+        #: True while this connection hears on the server: the puck streams its microphone
+        #: and the bridge listens for the name.
+        self.stream_mode = False
+        #: The stream, watched for the name (stream mode only).
+        self.watch: NameWatch | None = None
+        #: True while the microphone is arriving.
+        self.streaming = False
+        self._last_audio = 0.0
+        #: The button was pressed while nothing was going on: listen when the stream is back.
+        self._button = False
+        self._stream_keeper: asyncio.Task[None] | None = None
+        #: The firmware has the "heard you" sound action.
+        self._can_chime = False
+        #: The last conversation and until when (monotonic) the next question joins it.
+        self._conversation: tuple[str, float] | None = None
         self.log = log.child(satellite=settings.name)
         self._link_factory = link_factory
         self.link: Link | None = None
@@ -937,6 +1214,8 @@ class Satellite:
 
     async def _mute(self) -> None:
         link = self.link
+        if self.stream_mode:
+            return  # the bridge is the one listening for the name, and `_on_name` minds the hush
         if link is None or not self.connected or self._hushed_from is not None:
             return  # not connected: `_session` mutes it when it connects, if still hushed
         before = self.wake_words.active if self.wake_words else ()
@@ -953,7 +1232,7 @@ class Satellite:
     async def _unmute(self) -> None:
         before, self._hushed_from = self._hushed_from, None
         link = self.link
-        if before is None or link is None or not self.connected:
+        if before is None or link is None or not self.connected or self.stream_mode:
             return  # a reconnect sets the wake word again anyway (`_wake_words`)
         wanted = (self.settings.wake_word,) if self.settings.wake_word else before
         try:
@@ -1021,6 +1300,7 @@ class Satellite:
             if not self.settings.encryption_key:
                 self.log.warning("satellite.unencrypted", hint="run `python -m ember_bridge adopt " + self.settings.name + "`")
             await self._wake_words(link)
+            self.stream_mode = await self._hear_here(link)
             if self.hushed:
                 self._hushed_from = None
                 await self._mute()
@@ -1036,6 +1316,19 @@ class Satellite:
             self.log.error("satellite.session_crashed", why=type(exc).__name__, detail=str(exc)[:200])
             return "crashed"
         finally:
+            if self._stream_keeper is not None:
+                self._stream_keeper.cancel()
+                self._stream_keeper = None
+            if self.stream_mode and link is not None and not lost.is_set():
+                # The bridge is stopping: give the puck its own wake word back, so it isn't
+                # left streaming to nobody with nothing listening.
+                try:
+                    await asyncio.wait_for(self._hear_there(link), 3.0)
+                except (Exception, asyncio.CancelledError):
+                    pass
+            self.stream_mode = False
+            self.streaming = False
+            self.watch = None
             if self._hushed_from is not None and link is not None and not lost.is_set():
                 # The bridge is stopping mid-hush: don't leave the puck deaf until it's back.
                 wanted = (self.settings.wake_word,) if self.settings.wake_word else self._hushed_from
@@ -1085,6 +1378,8 @@ class Satellite:
 
     async def _on_start(self, conversation_id: str, flags: int, audio_settings: Any, wake_word_phrase: str | None) -> int | None:
         """The puck wants a run: the wake word, its button, or the follow-up it was asked for."""
+        if self.stream_mode:
+            return self._stream_started(conversation_id)
         previous = self.current
         if previous is not None:
             previous.drop()
@@ -1104,13 +1399,26 @@ class Satellite:
         return 0  # 0 = send the microphone over this connection (no UDP)
 
     async def _on_audio(self, data: bytes, data2: bytes | None = None) -> None:
-        """A piece of the microphone (the second channel, less processed, is not used)."""
+        """A piece of the microphone. The second channel (no noise suppression: the one the
+        puck's own wake word model hears) is used only to listen for the name."""
+        if self.stream_mode:
+            self._last_audio = time.monotonic()
+            self.streaming = True
+            if self.watch is not None:
+                self.watch.feed(data, data2)
         run = self.current
         if run is not None:
             run.hear(data)
 
     async def _on_stop(self, abort: bool) -> None:
         run = self.current
+        if self.stream_mode:
+            # The stream ended: the button (`abort`), or the firmware's own run closing the
+            # microphone to say an answer. `_keep_streaming` asks for it again.
+            self.streaming = False
+            self._last_audio = 0.0
+            if abort and (run is None or run._closed):
+                self._button = True  # pressed while idle: listen, as the stock button does
         if run is not None:
             run.device_stopped(abort)
 
@@ -1119,6 +1427,180 @@ class Satellite:
         run = self.current
         if run is not None:
             run.played()
+
+
+    # ------------------------------------------------------------------ hearing on the server
+    # docs/ember-satellite.md, "Hearing on the server". The puck's microphone arrives all
+    # the time; `NameWatch` listens for the name; the runs are begun here.
+
+    @property
+    def judge(self) -> TurnJudge | None:
+        return self.hearing.judge if self.hearing is not None else None
+
+    async def _hear_here(self, link: Link) -> bool:
+        """Switch a `"hearing": "server"` puck over: its own wake word off, its microphone
+        on. False (and the puck is served the stock way) when that can't be done."""
+        if self.settings.hearing != "server":
+            return False
+        ear = self.hearing.ear if self.hearing is not None else None
+        if ear is None:
+            self.log.error("satellite.hearing_unavailable", why="the name detector isn't loaded", serving="the puck's own wake word")
+            return False
+        try:
+            actions = await asyncio.wait_for(link.actions(), INFO_TIMEOUT_SECONDS)
+            if not STREAM_ACTIONS <= actions:
+                self.log.error(
+                    "satellite.hearing_unavailable", why="the puck's firmware has no ember_listen action",
+                    hint="flash ember-bridge/firmware (firmware/build.sh --upload <ip>)", serving="the puck's own wake word",
+                )  # fmt: skip
+                return False
+            # The puck's own wake word off: it would stop the stream every time it fired.
+            await asyncio.wait_for(link.listen_for(()), INFO_TIMEOUT_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.log.error("satellite.hearing_unavailable", why=type(exc).__name__, serving="the puck's own wake word")
+            return False
+        self._can_chime = "ember_chime" in actions
+        self.watch = NameWatch(ear, self._on_name, self.log)
+        self._last_audio = 0.0
+        self._button = False
+        self._stream_keeper = asyncio.create_task(self._keep_streaming(link), name=f"ember-satellite-stream-{self.settings.name}")
+        self.log.info(
+            "satellite.hearing", by="the home server", threshold=round(ear.threshold, 2),
+            end_of_turn="model" if self.judge is not None and self.judge.ready else "quiet",
+            follow_up_seconds=self.parts.config.follow_up_seconds,
+        )  # fmt: skip
+        return True
+
+    async def _hear_there(self, link: Link) -> None:
+        """Hand the listening back to the puck (the bridge is stopping)."""
+        if "ember_hush" in await link.actions():
+            await link.call("ember_hush")
+        words = self.wake_words
+        wanted = (self.settings.wake_word,) if self.settings.wake_word else (words.active if words else ())
+        if wanted:
+            await link.listen_for(wanted)
+
+    async def _keep_streaming(self, link: Link) -> None:
+        """Ask the puck for its microphone whenever it isn't arriving.
+
+        The stream stops when the button is pressed, when the puck says an answer itself, and
+        when the firmware restarts. The firmware's `ember_listen` does nothing while its
+        voice assistant is busy, so asking again while a reply plays is harmless.
+        """
+        asked = 0.0
+        failed = False
+        while True:
+            now = time.monotonic()
+            if now - self._last_audio > STREAM_GAP_SECONDS and now - asked >= STREAM_RETRY_SECONDS:
+                if self.streaming:
+                    self.streaming = False
+                    self.log.debug("satellite.stream_quiet")
+                asked = now
+                try:
+                    await asyncio.wait_for(link.call("ember_listen"), 5.0)
+                    failed = False
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    if not failed:
+                        self.log.warning("satellite.listen_failed", why=type(exc).__name__)
+                    failed = True
+            await asyncio.sleep(0.5)
+
+    def _stream_started(self, conversation_id: str) -> int:
+        """The puck began sending its microphone (it was asked to, or it is listening for
+        the reply to a question it asked itself)."""
+        self._last_audio = time.monotonic()
+        if not self.streaming:
+            self.streaming = True
+            self.log.info("satellite.stream_start")
+        follow_up = bool(conversation_id) and conversation_id == self.expecting_reply
+        self.expecting_reply = None
+        button, self._button = self._button, False
+        if follow_up:
+            self._begin("follow-up", conversation_id, asked=True)
+        elif button:
+            self._begin("button")
+        return 0  # the microphone comes over this connection
+
+    def _on_name(self, score: float) -> None:
+        """`NameWatch` heard the name."""
+        if self.hushed or not self.stream_mode:
+            return
+        run = self.current
+        if run is not None and not run._closed:
+            if run._listening:
+                return  # already listening: the name is part of what is being said
+            # She is thinking or talking: the name interrupts her, as "Alexa" does Alexa.
+            run.stop("the name was said")
+        self.log.info("satellite.name_heard", score=round(score, 2))
+        self._begin("name")
+
+    def _begin(self, cause: str, conversation: str = "", asked: bool = False) -> None:
+        """Begin a run of the bridge's own making."""
+        previous = self.current
+        if previous is not None:
+            previous.drop()
+        preroll, talker = b"", 0.0
+        if cause == "name" and self.watch is not None:
+            preroll = self.watch.recent(PREROLL_SECONDS)
+            talker = self.watch.loudest(PREROLL_SECONDS)
+        if not conversation:
+            known = self._conversation
+            conversation = known[0] if known is not None and time.monotonic() < known[1] else ""
+        run = StreamRun(self, conversation, cause, preroll, asked, talker)
+        self.current = run
+        self.runs += 1
+        try:
+            run.start()
+        except Exception as exc:
+            self.current = None
+            self.log.error("satellite.run_refused", why=type(exc).__name__, detail=str(exc)[:200])
+            self.ring(PHASE_IDLE)
+
+    def remember(self, conversation: str) -> None:
+        """The next question within five minutes carries on this conversation."""
+        self._conversation = (conversation, time.monotonic() + CONVERSATION_SECONDS)
+
+    def after_run(self, run: PuckRun) -> None:
+        """A run is over: listen again when the screen has just said an answer."""
+        if not self.stream_mode or not isinstance(run, StreamRun) or run.listen_next is None:
+            return
+        keep_running(self._listen_again(*run.listen_next))
+
+    async def _listen_again(self, conversation: str, asked: bool) -> None:
+        if self.watch is not None:
+            self.watch.rest(SETTLE_SECONDS)
+        await asyncio.sleep(SETTLE_SECONDS)
+        if self.current is None and self.connected and self.stream_mode and not self.hushed:
+            self._begin("follow-up", conversation, asked=asked)
+        elif self.current is None:
+            self.ring(PHASE_IDLE)
+
+    def ring(self, phase: int) -> None:
+        """Show a phase on the puck's ring (stream mode: the firmware isn't told by events)."""
+        self._act("ember_phase", phase=phase)
+
+    def chime(self) -> None:
+        """The puck's own "heard you" sound, when its firmware and its switch allow."""
+        if self._can_chime:
+            self._act("ember_chime")
+
+    def _act(self, action: str, **values: int) -> None:
+        link = self.link
+        if link is None or not self.connected:
+            return
+        keep_running(self._call(link, action, values))
+
+    async def _call(self, link: Link, action: str, values: dict[str, int]) -> None:
+        try:
+            await asyncio.wait_for(link.call(action, **values), 5.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.log.warning("satellite.action_failed", action=action, why=type(exc).__name__)
 
 
 class SatelliteManager:
@@ -1134,8 +1616,11 @@ class SatelliteManager:
         link_factory: LinkFactory | None = None,
         audio: AudioServer | None = None,
         speech: Callable[[], SpeechDetector] | None = None,
+        hearing: ServerHearing | None = None,
     ) -> None:
-        """`speech` makes each run's speech detector (`speech_detectors`); None hears by loudness alone."""
+        """`speech` makes each run's speech detector (`speech_detectors`); None hears by loudness
+        alone. `hearing` is the bridge's own ear for pucks with `"hearing": "server"`; None
+        builds the real one when a puck asks for it (tests hand in a fake)."""
         config = parts.config
         self.parts = parts
         self.log = parts.log
@@ -1147,7 +1632,15 @@ class SatelliteManager:
             parts.log,
         )
         factory: LinkFactory = link_factory or EsphomeLink
-        self.satellites = [Satellite(settings, parts, self.audio, factory, parts.log, speech) for settings in config.satellites]
+        if hearing is None and any(settings.hearing == "server" for settings in config.satellites):
+            from .ear import DEFAULT_EAR_MODEL, NameEar
+
+            hearing = ServerHearing(
+                NameEar(config.ear_model or DEFAULT_EAR_MODEL, parts.log, threads=config.ear_threads, threshold=config.ear_threshold or None, looks=config.ear_looks or None),
+                TurnJudge(parts.log),
+            )  # fmt: skip
+        self.hearing = hearing
+        self.satellites = [Satellite(settings, parts, self.audio, factory, parts.log, speech, hearing) for settings in config.satellites]
         self.log.info("satellites.hearing", end_of_speech="loudness and voice" if speech else "loudness")
 
     def hush(self, seconds: float = TEACHING_HUSH_SECONDS) -> None:
@@ -1167,6 +1660,7 @@ class SatelliteManager:
         """Serve every puck until cancelled."""
         tasks: list[asyncio.Task[None]] = []
         try:
+            await self._load_hearing()
             await self._start_audio()
             tasks = [
                 asyncio.create_task(self._keep(satellite), name=f"ember-satellite-{satellite.settings.name}")
@@ -1183,6 +1677,25 @@ class SatelliteManager:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await self.audio.stop()
+
+    async def _load_hearing(self) -> None:
+        """Load the name detector and the end-of-turn model before any puck connects. One
+        that can't be loaded is done without: the pucks fall back (`Satellite._hear_here`)."""
+        hearing = self.hearing
+        if hearing is None:
+            return
+        for name in ("ear", "judge"):
+            thing = getattr(hearing, name)
+            load = getattr(thing, "load", None)
+            if thing is None or load is None:
+                continue
+            try:
+                await asyncio.to_thread(load)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.log.error(f"{name}.unavailable", why=type(exc).__name__, detail=str(exc)[:200])
+                setattr(hearing, name, None)
 
     async def _start_audio(self) -> None:
         """Open the speech server, trying again while its port is taken."""

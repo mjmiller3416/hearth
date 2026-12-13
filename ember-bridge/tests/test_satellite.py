@@ -832,6 +832,9 @@ def test_the_real_client_still_has_the_calls_this_module_makes() -> None:
     connect = inspect.signature(api.APIClient.connect).parameters
     assert {"on_stop", "login", "log_errors"} <= set(connect)
     assert hasattr(api.APIClient, "noise_encryption_set_key") and hasattr(api.APIClient, "send_voice_assistant_event")
+    # Hearing on the server: the firmware's own actions are listed and run.
+    assert hasattr(api.APIClient, "list_entities_services")
+    assert {"service", "data"} <= set(inspect.signature(api.APIClient.execute_service).parameters)
     for name in ("APIConnectionError", "InvalidEncryptionKeyAPIError", "RequiresEncryptionAPIError"):
         assert issubclass(getattr(api.core, name), Exception)
     # The link builds without connecting (so the client still takes these arguments), and

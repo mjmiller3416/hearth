@@ -84,6 +84,14 @@ in the last 90 seconds).
   bridge learns the recording (or forgets the person) instead of answering, and
   ends the turn with `done` (`spoken: false`) or an `error` sentence. `speaker`
   and `conversation` are null on these, and `forget` has no audio.
+- `heard` is present only on a puck's turn that the home server heard
+  (`docs/ember-satellite.md` 9.2; the bridge sets it with `heard=` on the relay
+  route). `"named"`: the recording opens with her name, which the bridge takes
+  off the words. `"open"`: it was said in the few seconds she keeps listening
+  after an answer, without her name, so it may not be meant for her. Claude is
+  told so and answers only `PASS` in that case; the bridge then ends the turn
+  with `done` (`spoken: false`) and no `heard` or `say` event, so overheard
+  talk never shows on a screen.
 
 A turn is handed out once. If the bridge dies mid-turn the hub ends it with an
 error after 90 seconds without an event.
@@ -192,6 +200,10 @@ an MCP tool: voice data never goes to ChatGPT.
    color, color temperature. Needs `govee_api_key` in the bridge's config;
    without it the tools answer that the lights aren't set up.
 3. **The web**: Claude Code's own `WebSearch` and `WebFetch`.
+4. **The request box** (in the bridge, only when `requests_dir` is set):
+   `send_request` writes a problem or an idea someone told her into a folder on
+   the home server. It starts nothing and reaches nothing. A separate job picks
+   the file up (`ember-bridge/request-box/README.md`).
 
 Nothing else. The bridge starts `claude` with a strict tool list and no
 settings, so the account's other connectors (mail, the business's books) are

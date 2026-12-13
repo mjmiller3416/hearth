@@ -263,9 +263,8 @@ Never yet tried with the family's real voices: if someone is often missed, lower
 
 ## Satellites (Voice PE)
 
-**Never run on a real puck.** This part was written from ESPHome's source code and is tested
-against a fake device only. The plan, the sources, the firmware and network steps and the
-arrival-day checklist are in `docs/ember-satellite.md` in the repo root. Read that first.
+One puck is live since 2026-12-11 (`nabu`, the living room). The plan, the sources, the
+firmware and network steps are in `docs/ember-satellite.md` in the repo root. Read that first.
 
 A Home Assistant Voice Preview Edition puck can talk to the bridge directly, with no Home
 Assistant. The bridge connects out to each puck over the ESPHome native API (port 6053),
@@ -280,7 +279,10 @@ Config keys (none of them are in `config.example.json`):
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `satellites` | `[]` | A list of pucks. Each is an object: `name` (for the logs and commands), `host` (the puck's IP address), and optionally `port` (6053), `encryption_key` (written by `adopt`, never by hand), `room` (words Claude can use, such as "kitchen speaker"), `speaker` (a household member's first name, when the puck is one person's) `wake_word` (the id of a wake word built into the firmware, such as `hey_jarvis`, or `penelope` on the build in `firmware/`) and `speak_on` (`wall`: that Hearth screen shows the puck's turns and says the answers through its own speaker; the puck answers itself when no wall is open; docs/ember-satellite.md 9.1). |
+| `satellites` | `[]` | A list of pucks. Each is an object: `name` (for the logs and commands), `host` (the puck's IP address), and optionally `port` (6053), `encryption_key` (written by `adopt`, never by hand), `room` (words Claude can use, such as "kitchen speaker"), `speaker` (a household member's first name, when the puck is one person's) `wake_word` (the id of a wake word built into the firmware, such as `hey_jarvis`, or `penelope` on the build in `firmware/`) and `speak_on` (`wall`: that Hearth screen shows the puck's turns and says the answers through its own speaker; the puck answers itself when no wall is open; docs/ember-satellite.md 9.1), and `hearing` (`server`: the puck streams its microphone and the bridge listens for the name, see below). |
+| `follow_up_seconds` | `6` | For a puck with `hearing: server`: how long she keeps listening after an answer, so the next thing needs no name. `0`: only after she asked a question. |
+| `ear_threshold`, `ear_looks` | from the model file (3.0, 2) | The name detector's bar, and how many looks in a row must agree. Raise either for fewer false wakes; `ear_looks: 1` hears more in a loud room. |
+| `ear_model`, `ear_threads` | `wake-word/penelope-ear.npz`, `2` | The detector's weights and CPU threads. |
 | `satellite_audio_url` | none | The address a puck fetches speech from, as the puck sees it: `http://<this PC's LAN address>:8455`. Without it a puck hears nothing. |
 | `satellite_audio_bind` | `127.0.0.1` | Where the bridge listens for those fetches inside WSL. Windows forwards the LAN port to it. |
 | `satellite_audio_port` | `8455` | The port for both. |
@@ -297,11 +299,34 @@ cd /mnt/d/Dev/hearth/ember-bridge
 `adopt` makes a random key, saves it in the config, hands it to the puck and connects once
 more with it. It prints no key. A puck keeps its key until it is factory reset.
 
+### Hearing on the server
+
+With `"hearing": "server"` on a puck (and the firmware in `firmware/`), the puck's own wake
+word is switched off and the puck streams its microphone to the bridge all the time. The
+bridge listens for "Penelope" itself (`ember_bridge/ear.py`: Whisper base.en's encoder plus
+a small network, `wake-word/penelope-ear.npz`), starts the recording a moment BEFORE the
+name so nothing is clipped, waits out a pause in the middle of a sentence (an end-of-turn
+model, `pipecat-ai/smart-turn-v3`, fetched from Hugging Face on first use), and keeps
+listening a few seconds after each answer. `docs/ember-satellite.md` 9.2 has the whole
+design; `wake-word/README.md` has the detector's recipe and numbers.
+
+It costs one or two CPU threads while there is sound in the room and nothing while it is
+silent. The room's sound goes to this machine only, about six seconds of it is held in
+memory, and none is written down. If the detector can't load, or the puck runs firmware
+without the `ember_*` actions, the puck keeps its own wake word.
+
 In the log, `satellite.connected` and `satellite.offline` say how each puck is,
 `satellite.wake_words` what it listens for, `satellite.run_end` how each question went, and
 `satellite.audio_not_fetched` means the puck could not reach `satellite_audio_url` (the
 Windows port forward or firewall rule is missing). A puck that is off is retried for ever,
 2 seconds apart at first and up to a minute, and never stops the bridge.
+
+## The request box
+
+"Penelope, the shopping list shows milk twice." With `requests_dir` set in the config,
+Penelope has one more tool, `send_request`, which writes what was said into that folder. A
+job on this machine then works on it, ships it and emails the parents.
+`request-box/README.md` has all of it. Unset (the default), she has no such tool.
 
 ## Troubleshooting
 

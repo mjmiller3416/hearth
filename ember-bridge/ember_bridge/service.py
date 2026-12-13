@@ -23,6 +23,7 @@ from .hub import DEFAULT_WAIT_SECONDS, HubClient, HubRefused, HubUnavailable
 from .log import EmberLogger
 from .mcp_server import McpServer
 from .stt import Transcriber
+from .requests import RequestBox
 from .tools import ToolRegistry
 from .tts import VoiceClient
 from .turn import Hearing, Parts, TurnRunner
@@ -102,7 +103,7 @@ class Bridge:
         self.stt = stt or Transcriber(config.stt_model, log, threads=config.stt_threads)
         self.voice = voice or VoiceClient(config.voice_url, config.voice_token_file, config.voice, log)
         self.govee = govee or GoveeClient(config.govee_api_key, log)
-        self.registry = ToolRegistry(self.hub, self.govee, log)
+        self.registry = ToolRegistry(self.hub, self.govee, log, RequestBox(config.requests_dir, log))
         self.mcp = McpServer(self.registry.call, log)
         self.brain = brain or Brain(config, self.mcp, self.registry, log)
         self.voices = voices or VoiceBook(

@@ -5,6 +5,8 @@ Two families (docs/ember.md, "Tools Claude gets"):
 * Hearth's own, fetched from the hub (`GET /api/ember/bridge/tools`) and run there
   (`POST`, with the turn's id). The hub's answer, refusals included, is handed to Claude as is.
 * The lights (Govee), run in the bridge.
+* The request box (requests.py), when it is set up: one tool that writes a problem or an idea
+  down for the home server to work on.
 
 The web tools are Claude Code's own built-ins and never pass through here.
 """
@@ -20,6 +22,7 @@ from .govee import GoveeClient, GoveeError
 from .hub import HubClient, HubRefused, HubUnavailable
 from .log import EmberLogger
 from .mcp_server import McpSession, ToolResult
+from .requests import REQUEST_TOOL_NAMES, RequestBox
 
 #: A turn may make this many tool calls before the rest are refused (a runaway loop guard).
 MAX_TOOL_CALLS_PER_TURN = 12
@@ -97,6 +100,8 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
 ]
 
 _LIGHT_NAMES = frozenset(tool["name"] for tool in LIGHT_TOOLS)
+#: Names the bridge runs itself: a tool from the hub with one of these names is left out.
+_OWN_NAMES = _LIGHT_NAMES | REQUEST_TOOL_NAMES
 
 
 @dataclass
@@ -114,6 +119,9 @@ class TurnContext:
     refused: list[str] = field(default_factory=list)
     #: Where a turn without a hub id came from (the puck's label), for the hub's records.
     device: str | None = None
+    #: The turn itself as the bridge holds it (who is speaking, which screen), read when a
+    #: tool needs it. None in tests that don't have one.
+    turn: dict[str, Any] | None = None
 
 
 def hub_tool_to_mcp(tool: dict[str, Any]) -> dict[str, Any]:
@@ -140,18 +148,21 @@ def _as_text(value: Any) -> str:
 class ToolRegistry:
     """Knows every tool Claude may call through the bridge and runs them."""
 
-    def __init__(self, hub: HubClient, govee: GoveeClient, log: EmberLogger) -> None:
+    def __init__(self, hub: HubClient, govee: GoveeClient, log: EmberLogger, requests: RequestBox | None = None) -> None:
         self.hub = hub
         self.govee = govee
         self.log = log
+        #: The request box. Not set up (the default): its tool isn't offered.
+        self.requests = requests or RequestBox("", log)
         self._hub_tools: list[dict[str, Any]] = []
         #: True once the hub's list has been fetched at least once.
         self.loaded = False
 
     def descriptors(self) -> list[dict[str, Any]]:
-        """Every tool in MCP's shape: Hearth's, then the lights. A Hearth tool can't shadow a light tool."""
-        hearth = [hub_tool_to_mcp(t) for t in self._hub_tools if t["name"] not in _LIGHT_NAMES]
-        return hearth + [dict(tool) for tool in LIGHT_TOOLS]
+        """Every tool in MCP's shape: Hearth's, then the lights, then the request box when it is
+        set up. A Hearth tool can't shadow one of the bridge's own."""
+        hearth = [hub_tool_to_mcp(t) for t in self._hub_tools if t["name"] not in _OWN_NAMES]
+        return hearth + [dict(tool) for tool in LIGHT_TOOLS] + self.requests.tools()
 
     def version(self) -> str:
         """Changes whenever the list does (a Claude process started on an older list is replaced)."""
@@ -186,6 +197,8 @@ class ToolRegistry:
             return ToolResult("That is too many steps for one request. Stop and tell the person what you have so far.", True)
         if name in _LIGHT_NAMES:
             result = await self._light(name, arguments)
+        elif name in REQUEST_TOOL_NAMES:
+            result = self.requests.add(arguments, turn.turn, turn.device)
         else:
             result = await self._hearth(turn, name, arguments)
         if result.is_error:

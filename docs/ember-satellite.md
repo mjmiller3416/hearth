@@ -220,6 +220,7 @@ constants at the top of `ember_bridge/satellite_audio.py`, marked for tuning on 
 | `ember_bridge/satellite.py` | The connection to each puck (kept for ever, retried 2 s apart at first and up to 60 s), one run from "start" to `RUN_END`, and the only import of `aioesphomeapi`. |
 | `ember_bridge/satellite_audio.py` | Hearing the end of a command by loudness, the FLAC encoder, and the small HTTP server the puck fetches replies from. |
 | `ember_bridge/satellite_setup.py` | `python -m ember_bridge adopt <name>` and the pucks' lines in `check`. |
+| `ember_bridge/ear.py` | Hearing on the server (section 9.2): the name detector, the watcher that runs it over a puck's stream, and the end-of-turn model. Loaded only when a puck has `"hearing": "server"`. |
 | `tests/fake_puck.py` | A fake puck that plays the firmware's side: it stores the address, fetches when told, reports "announce finished" and starts a follow-up. |
 
 With no `satellites` in the config, none of this is loaded. The bridge does not import
@@ -252,6 +253,11 @@ Added to `~/.config/hearth-ember/config.json`:
 | `satellites[].speaker` | none | A household member's first name, when the puck is one person's. |
 | `satellites[].wake_word` | none | The id of a wake word in the firmware (`hey_jarvis`). Unset leaves the puck as it is. |
 | `satellites[].speak_on` | none | `wall` (or `phone`, `personal`): that kind of Hearth screen shows the puck's turns and says the answers through its own speaker (section 9.1). Unset, or no such screen open: the puck answers itself. |
+| `satellites[].hearing` | none | `server`: the puck streams its microphone and the bridge listens for the name (section 9.2; needs the firmware in `ember-bridge/firmware/`). Unset or `puck`: the puck's own wake word. |
+| `follow_up_seconds` | 6 | With `hearing: server`: how long she keeps listening after an answer that asked nothing. 0 turns it off. |
+| `ear_threshold` | from the model file | The detector's bar (a score; 3.0 as trained). Higher = fewer false wakes, more misses. |
+| `ear_looks` | from the model file | How many looks in a row must agree (2 as trained). 1 hears more in loud rooms and wakes by mistake more. |
+| `ear_model`, `ear_threads` | the file in the repo, 2 | The detector's weights and its CPU threads. |
 | `satellite_audio_url` | none | The address the puck fetches speech from, as the puck sees it. Without it a puck hears nothing. |
 | `satellite_audio_bind` | `127.0.0.1` | Where the bridge listens inside WSL. |
 | `satellite_audio_port` | 8455 | The port for both. |
@@ -579,6 +585,80 @@ Routes: `GET /api/ember/relay?device=wall` (the wall's stream, device cookie) an
 `POST /api/ember/turns/[id]/played` (device cookie); the three bridge routes use the bridge
 token. All five are in `UNCOVERED_ROUTES`. The wall opens its stream in `EmberMount` when
 `useDeviceClass()` is `wall` (`watchRelay` in `src/lib/ember/client.ts`).
+
+### 9.2 Hearing on the server (`hearing`)
+
+Built 2026-12-12. The puck's own wake word model missed too often with any noise in the
+room (measured: about one name in three at ordinary noise levels, three in four when it is
+loud), and its run cut people off: 0.7 seconds of quiet ended the recording, and the
+microphone closed the moment the answer ended. With `"hearing": "server"` on a puck the
+puck is only a microphone and a ring; the home server does the listening.
+
+**What the puck does.** The firmware in `ember-bridge/firmware/` adds four actions to its
+API. The bridge calls them; nothing else can (the API is encrypted with the puck's key).
+
+| Action | What it does |
+| --- | --- |
+| `ember_listen` | Starts the voice assistant, which streams the microphone to the bridge and never stops by itself (the firmware has no timeout while streaming). |
+| `ember_hush` | Stops it. |
+| `ember_phase(phase)` | Shows a phase on the ring: 1 idle, 2 waiting for the command, 3 hearing it, 4 thinking, 11 error. |
+| `ember_chime` | Plays the "heard you" sound from the puck's own speaker, when its "Wake sound" switch is on. |
+
+At connect the bridge switches the puck's own wake words off (`listen_for(())`), calls
+`ember_listen`, and keeps the stream alive: no audio for 1.5 seconds means it asks again.
+Both microphone channels arrive (the one with noise suppression, and the one without that
+the puck's own model listens to). On shutdown the bridge calls `ember_hush` and gives the
+puck its wake word back, so a puck is never left deaf.
+
+**Hearing the name** (`ember_bridge/ear.py`). `NameWatch` keeps the last 6 seconds of the
+stream in memory. While there is any sound, it looks four times a second at the last
+2 seconds of both channels: Whisper base.en's encoder (the bridge already has
+faster-whisper) turns them into features, and a small network trained for this
+(`wake-word/penelope-ear.npz`) scores them. The name counts when two looks in a row score
+at or above the bar. One look takes about 5 ms of one core. A silent room is not looked
+at. `ember-bridge/wake-word/README.md` has how it was trained and how it measures against
+the puck's own model.
+
+**The run** (`StreamRun` in `satellite.py`). The bridge makes the run itself; the firmware
+is not in one, so no event is sent to the puck except through the actions above.
+
+1. The recording starts 1.6 seconds before the name was heard, so "Penelope, what time is
+   it" said in one breath is whole. The ring shows "waiting" and the chime plays. The wall
+   is told (`{event: "wake"}`) and turns its music down.
+2. End of speech is patient. Talking is loudness and Silero's voice detector as before,
+   plus a floor from the talker: sound a quarter as loud as the person who said the name
+   is the room (a TV, the kids), not more talking. At 0.5 and 1.0 seconds of quiet the
+   end-of-turn model (pipecat's smart-turn v3, about 27 ms a call) is asked whether the
+   sentence sounded finished; it ends there when the model says so (0.6 at the first look,
+   0.4 at the second) and at 1.6 seconds whatever it says. Without the model: 1.0 second.
+3. The recording goes to the wall as in 9.1, with `heard=named`, and the bridge's turn
+   loop takes the name off the words (`wake.after_name`). The ring shows "thinking" until
+   the wall has played the answer.
+4. Then she listens again, without the name: `follow_up_seconds` (6) after an answer that
+   asked nothing, 5 seconds after one that asked a question. What is heard after a
+   question is the answer to it. What is heard after anything else goes out with
+   `heard=open`, and Claude is told it may not be meant for her: when it isn't, she answers
+   only `PASS`, and the bridge ends the turn without showing or saying anything.
+5. Her name while she is talking stops her and starts a new run. The button stops her, or
+   starts listening when nothing is going on.
+6. No wall open: the bridge hands the run to the firmware (`RUN_START` with the reply's
+   address, `STT_VAD_END`, and so on as in section 4), the puck says the answer itself,
+   and the stream is asked for again afterwards.
+
+**Fallbacks.** Firmware without the actions, a detector that fails to load, or
+`hearing` unset: the puck keeps its own wake word and everything in sections 3 to 9.1
+applies unchanged. Voice training hushes the watcher instead of the wake words.
+
+**Privacy.** The living room's sound now leaves the puck all the time, to the home server,
+over the home network, inside the encrypted API connection. The bridge holds about six
+seconds of it in memory and writes none of it down; only a question (from just before the
+name to the end of the sentence) is transcribed and sent on, as before. The puck's mute
+switch cuts the microphone in hardware and still works. Nothing in this goes to the hub or
+outside the house.
+
+**In the log:** `satellites.hearing` (the detector and the end-of-turn model loaded),
+`satellite.stream_start`, `satellite.name_heard` (with the score), `satellite.pause` (the
+end-of-turn model's answers, at debug), `satellite.listening_again`, `turn.passed`.
 
 Still missing, and not built on either side:
 

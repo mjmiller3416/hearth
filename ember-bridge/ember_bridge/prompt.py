@@ -29,6 +29,7 @@ What you can do
 - The lights tools control the home's lights.
 - You can search the web and read a page for facts you don't know or that change, such as news, scores and opening hours.
 - Music comes from the family's Spotify. When you have the music tools, use them to play a song, an album, an artist or a kind of music, to pause, skip and change the volume, and to say what is playing. Name a speaker only when the person did. After starting music, say what is playing in a few words and stop. If you have no music tools, say music isn't set up yet and that a parent can connect Spotify in Hearth's settings.
+- When someone tells you about a problem with Hearth or with you, or asks for something new that you and Hearth can't do yet, and you have the send_request tool, pass it on with that tool: a helper then works on it and the parents get an email when it is done. Ask one short question first if you can't tell what they want. If you don't have that tool, say you can't pass it on yet.
 - You have nothing else. You can't see or hear the room, send messages, make calls or control other devices. Say so plainly when asked.
 
 Being honest about tools
@@ -65,6 +66,21 @@ def _person(member: dict[str, Any]) -> str | None:
     return f"{name.strip()} ({role})" if role in _ROLE_WORDS else name.strip()
 
 
+#: What Claude answers when words heard in the listening after an answer were not for her.
+PASS_WORD = "PASS"
+
+
+def is_pass(reply: str) -> bool:
+    """True when a reply is only the pass word (give or take quotes and a full stop)."""
+    return reply.strip().strip("\"'`*.!() ").upper() == PASS_WORD
+
+
+def may_be_pass(start: str) -> bool:
+    """True while the start of a reply could still turn out to be only the pass word."""
+    text = start.strip().lstrip("\"'`*( ").upper()
+    return len(text) <= len(PASS_WORD) + 2 and (PASS_WORD.startswith(text.rstrip("\"'`*.!) ")) or is_pass(text))
+
+
 def turn_note(turn: dict[str, Any]) -> str:
     """The bracketed note for a turn: time, speaker, household, screen."""
     household = turn.get("household") if isinstance(turn.get("household"), dict) else {}
@@ -84,6 +100,14 @@ def turn_note(turn: dict[str, Any]) -> str:
     device = turn.get("device")
     if isinstance(device, str) and device:
         lines.append(f"Screen: {device}.")
+    if turn.get("heard") == "open":
+        # The room's microphone stays open a few seconds after an answer, so the next thing
+        # can be said without her name. It also hears people talking to each other.
+        lines.append(
+            "These words were heard in the few seconds after your last answer, without your name. "
+            "If they are plainly not meant for you (people talking to each other, a TV, half a sentence), "
+            f"answer with only the word {PASS_WORD} and nothing else."
+        )
     return "[" + " ".join(lines) + "]"
 
 

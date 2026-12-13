@@ -22,6 +22,47 @@ api:
   encryption:
     # Must equal the satellite's encryption_key in the bridge's config (adopt set it).
     key: !secret api_key
+  # What the bridge calls when it hears for the puck itself (a satellite with
+  # `"hearing": "server"`, docs/ember-satellite.md section 9.2). The stock firmware only sends
+  # its microphone after its own small wake word model fires, and that model is what missed
+  # "Penelope" whenever the room wasn't quiet. With these the bridge asks for the microphone
+  # and keeps it, listens for the name on the home server, and moves the ring itself.
+  actions:
+    # Start sending the microphone (the same start the center button makes). A no-op while
+    # it is already being sent.
+    - action: ember_listen
+      then:
+        - if:
+            condition:
+              not:
+                voice_assistant.is_running:
+            then:
+              - voice_assistant.start:
+    # Stop sending the microphone.
+    - action: ember_hush
+      then:
+        - voice_assistant.stop:
+    # Show a phase on the ring: 1 idle, 2 waiting for the command, 3 hearing it, 4 thinking,
+    # 5 replying, 11 error (the stock YAML's voice_assist_*_phase_id values).
+    - action: ember_phase
+      variables:
+        phase: int
+      then:
+        - lambda: |-
+            id(voice_assistant_phase) = phase;
+        - script.execute: control_leds
+    # The stock "heard you" sound, from the puck's own speaker, when the puck's own
+    # "Wake sound" switch is on (as the stock firmware does at its own wake word).
+    - action: ember_chime
+      then:
+        - if:
+            condition:
+              switch.is_on: wake_sound
+            then:
+              - script.execute:
+                  id: play_sound
+                  priority: true
+                  sound_file: "wake_word_triggered_sound"
 
 micro_wake_word:
   models:

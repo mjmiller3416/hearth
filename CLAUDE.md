@@ -236,7 +236,8 @@ Run from PowerShell, or from WSL as
   alarm), server time used for the countdown.
 - Ember must never get the account's claude.ai connectors, an API key, the
   allowance or the photos. Its tool set is closed: Hearth's tools, the lights,
-  web search.
+  web search, and `send_request` (2026-12-12), which only writes a request
+  down for the request box below.
 - The bridge is `ember-bridge/` (Python, runs in WSL on headless-server; its
   README has install, config and service). Not part of the Next app or the
   Docker image (`.dockerignore`), and every file in it is LF (its own
@@ -273,6 +274,44 @@ Run from PowerShell, or from WSL as
   `POST /api/ember/turns/[id]/played`. The puck holds "thinking" until then and
   listens again after a 0.3 s silent reply if the answer asked something. With
   no wall open the puck answers by itself. See `docs/ember-satellite.md` 9.1.
+- **The home server hears for the puck** (`"hearing": "server"` on a
+  satellite, 2026-12-12; Mitchell: "I want the interaction to feel like
+  Alexa". The puck's own wake word missed a third of the time in ordinary
+  noise and the run cut people off). The puck streams its microphone to the
+  bridge all the time (firmware action `ember_listen`; its own wake words are
+  off) and `ember_bridge/ear.py` listens: `NameEar` is Whisper base.en's
+  encoder over the last 2 s, four looks a second while there is sound, plus a
+  small network trained here (`wake-word/penelope-ear.npz`; recipe and
+  numbers in that README), and the name counts when two looks in a row agree.
+  The bridge then makes the run itself (`StreamRun` in `satellite.py`): the
+  recording starts 1.6 s BEFORE the name was heard, so "Penelope what time is
+  it" in one breath arrives whole (`after_name` takes the name off); the end
+  of speech is patient (pipecat's smart-turn model is asked at 0.5 s and 1 s
+  of quiet whether the sentence sounded finished, hard end at 1.6 s, and sound
+  much quieter than the talker counts as the room); the ring is moved with
+  `ember_phase`; after every answer the wall plays she listens
+  `follow_up_seconds` (6) more without her name. Words heard then go out as
+  `heard: "open"`: Claude answers only `PASS` when they weren't for her, and
+  then nothing is shown or said (`turn.py`). Her name while she talks
+  interrupts her; the button stops her, or listens when idle. No wall open:
+  the firmware's own run answers on the puck. Firmware without the `ember_*`
+  actions, or a detector that won't load, leaves the puck on its own wake
+  word. The microphone audio goes to the home server over the LAN only, about
+  6 s is held in memory and nothing is stored; the mute switch still cuts it
+  at the puck. `docs/ember-satellite.md` 9.2.
+- **The request box** (2026-12-12, Mitchell): a problem or an idea told to
+  Penelope is worked on and shipped by itself, and both parents get a plain
+  email. Her tool `send_request` (`ember_bridge/requests.py`, offered only
+  when `requests_dir` is set) writes one JSON file into
+  `~/.local/share/penelope-requests/inbox`. A systemd path unit starts
+  `ember-bridge/request-box/box run`: each request becomes a Claude Code
+  session in Mission Control. `request-box/PROMPT.md` is that job's authority
+  (Hearth and Penelope only; a kid's wish for something new, and anything
+  about lost data, access, money, new reach for Penelope, the firmware or how
+  she hears, waits for Mitchell). It ships by this file's git workflow and
+  sends ONE email with `box email`, which refuses technical words. Addresses
+  and the sender are in `~/.config/penelope-requests/config.json`, never in
+  the repo. `request-box/README.md` has the rest.
 - **Hearing a puck over music** (2026-12-11): the puck's echo cancelling only
   knows its own speaker, not the WONDERBOOM. End of speech is loudness AND
   Silero's voice detector (`SileroSpeech` in `satellite_audio.py`, the model

@@ -264,3 +264,77 @@ def test_the_voice_is_not_warmed_for_a_wake_recording_when_that_is_switched_off(
         addressed = hub.add_turn(audio_b64=recording("Penelope, what is two plus two?"), wake=True)
         hub.wait_done(addressed)
         assert voice.warms == 1
+
+
+# ---------------------------------------------------------------------------- a puck the home server hears
+# docs/ember-satellite.md, "Hearing on the server": such a puck's question arrives as a turn
+# with `heard`: "named" (the recording opens with her name) or "open" (said in the few
+# seconds she keeps listening after an answer, so it may not be meant for her).
+
+
+def test_a_question_the_server_heard_by_name_has_the_name_taken_off(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        plain = hub.add_turn(audio_b64=recording("Penelope, what time is it?"), heard="named")
+        hub.wait_done(plain)
+        # The recording opens a moment before the name: the end of what came before can be in it.
+        tail = hub.add_turn(audio_b64=recording("dinner. Penelopy, turn the lights off"), heard="named")
+        hub.wait_done(tail)
+        # Speech to text wrote the name some other way: the words are kept whole and still answered.
+        odd = hub.add_turn(audio_b64=recording("Parnelope what time is it"), heard="named")
+        hub.wait_done(odd)
+        # Only the name: nothing to answer, and no "Yes?" either (the puck is already listening).
+        bare = hub.add_turn(audio_b64=recording("Penelope."), heard="named")
+        events = hub.wait_done(bare)
+
+    assert [words for _c, words in brain.asked] == ["what time is it?", "turn the lights off", "Parnelope what time is it"]
+    assert hub.events(plain)[0] == {"type": "heard", "text": "what time is it?"}
+    assert events == [{"type": "done", "spoken": False, "expects_reply": False}]
+
+
+def test_words_overheard_after_an_answer_get_no_reply_when_she_passes(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("PA", "SS") if "homework" in words else reply("Sure. ", "It is sunny."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        chatter = hub.add_turn(audio_b64=recording("did you finish your homework"), heard="open")
+        events = hub.wait_done(chatter)
+        meant = hub.add_turn(audio_b64=recording("and what about tomorrow"), heard="open")
+        hub.wait_done(meant)
+
+    # Not for her: nothing is shown, said or spoken.
+    assert events == [{"type": "done", "spoken": False, "expects_reply": False}]
+    assert hub.events(meant)[0] == {"type": "heard", "text": "and what about tomorrow"}
+    assert hub.said(meant) == "Sure. It is sunny."
+    assert hub.events(meant)[-1] == {"type": "done", "spoken": True, "expects_reply": False}
+    assert " ".join(s["text"] for s in voice.speaks) == "Sure. It is sunny."
+
+
+def test_a_short_answer_that_only_starts_like_the_pass_word_is_still_said(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    brain = FakeBrain(lambda words: reply("Pa", "ss") if "word" in words else reply("Pasta."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        dinner = hub.add_turn(audio_b64=recording("what's for dinner"), heard="open")
+        hub.wait_done(dinner)
+        # Without `heard: open` nothing is held back or swallowed, whatever the reply is.
+        named = hub.add_turn(audio_b64=recording("Penelope, say the word pass"), heard="named")
+        hub.wait_done(named)
+
+    assert hub.said(dinner) == "Pasta." and hub.events(dinner)[-1]["spoken"] is True
+    assert hub.said(named) == "Pass" and hub.events(named)[-1]["spoken"] is True
+
+
+def test_overheard_words_that_come_to_nothing_end_quietly(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    def brain_script(words: str) -> list[Any]:
+        if "broken" in words:
+            return [BrainEvent("done", ok=False, error="boom")]
+        return [BrainEvent("tool", tool="mcp__hearth__get_calendar"), text("You have swim at four."), DONE]
+
+    brain = FakeBrain(brain_script)
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        failed = hub.add_turn(audio_b64=recording("something broken here"), heard="open")
+        events = hub.wait_done(failed)
+        acted = hub.add_turn(audio_b64=recording("what's on today"), heard="open")
+        hub.wait_done(acted)
+
+    # A failure on words nobody may have meant for her: no "sorry", nothing at all.
+    assert events == [{"type": "done", "spoken": False, "expects_reply": False}]
+    # A tool call means she took it as hers: the words show before the "thinking" line.
+    assert hub.kinds(acted)[:2] == ["heard", "thinking"] and hub.said(acted) == "You have swim at four."

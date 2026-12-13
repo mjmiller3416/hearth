@@ -66,6 +66,13 @@ class SatelliteConfig:
     #: and that screen shows the turn and says the answer through its own speaker (the
     #: wall's Bluetooth speaker). Empty, or no such screen open: the puck answers itself.
     speak_on: str = ""
+    #: Who listens for the name. "" or "puck": the puck's own small wake word model (stock
+    #: behavior). "server": the puck sends its microphone all the time and the bridge listens
+    #: (ember_bridge/ear.py): it hears the name through noise the puck's model can't, waits
+    #: through a pause, and listens again for a few seconds after every answer. Needs the
+    #: firmware in ember-bridge/firmware (its `ember_listen` action); without it, or without
+    #: the detector's model file, the puck is served the stock way.
+    hearing: str = ""
 
     def label(self) -> str:
         """What a turn from this puck calls its device."""
@@ -131,6 +138,26 @@ class Config:
     #: flac (what the stock firmware decodes) or wav (needs firmware built with the WAV decoder).
     satellite_audio_format: str = "flac"
 
+    # --- hearing on the server (ember_bridge/ear.py), for pucks with `"hearing": "server"` ---
+    #: The name detector's weights. Empty: the file in the repo (wake-word/penelope-ear.npz).
+    ear_model: str = ""
+    #: The score at or above which the name was said. 0: what the model file says. Higher =
+    #: fewer false wakes and more misses.
+    ear_threshold: float = 0.0
+    #: How many looks in a row (a quarter second apart) must agree. 0: what the model file
+    #: says. 1 = quickest and hears the most in loud rooms; 2 = far fewer false wakes.
+    ear_looks: int = 0
+    #: CPU threads for the detector (it looks four times a second while there is sound).
+    ear_threads: int = 2
+    #: How long such a puck keeps listening after an answer that asked nothing, so the next
+    #: thing can be said without the name. 0: only after a question (the stock behavior).
+    follow_up_seconds: float = 6.0
+
+    # --- the request box (ember_bridge/requests.py, request-box/README.md) ---
+    #: The folder a problem or an idea told to Penelope is written into, for the home server's
+    #: job to work on. Empty: she has no such tool.
+    requests_dir: str = ""
+
     def claude_path(self) -> str:
         """The CLI's path with `~` expanded."""
         return str(Path(self.claude_command).expanduser())
@@ -168,6 +195,10 @@ def read_raw(path: Path | None = None) -> dict[str, Any]:
 SCREEN_KINDS = frozenset({"", "wall", "phone", "personal"})
 
 
+#: Who listens for a puck's wake word: the puck itself ("" or "puck"), or the bridge ("server").
+HEARING_KINDS = frozenset({"", "puck", "server"})
+
+
 def _satellites(value: Any) -> tuple[SatelliteConfig, ...]:
     """The `satellites` list from the settings file, checked entry by entry."""
     if not isinstance(value, list):
@@ -178,7 +209,7 @@ def _satellites(value: Any) -> tuple[SatelliteConfig, ...]:
         if not isinstance(entry, dict):
             raise ConfigError(f"{where} must be an object with `name` and `host`.")
         texts: dict[str, str] = {}
-        for key in ("name", "host", "encryption_key", "room", "speaker", "wake_word", "speak_on"):
+        for key in ("name", "host", "encryption_key", "room", "speaker", "wake_word", "speak_on", "hearing"):
             item = entry.get(key)
             if item is None:
                 item = ""
@@ -189,6 +220,8 @@ def _satellites(value: Any) -> tuple[SatelliteConfig, ...]:
             raise ConfigError(f"{where} needs a `name` and a `host`.")
         if texts["speak_on"] not in SCREEN_KINDS:
             raise ConfigError(f"{where}: `speak_on` must be one of {', '.join(sorted(k for k in SCREEN_KINDS if k))}, or empty.")
+        if texts["hearing"] not in HEARING_KINDS:
+            raise ConfigError(f"{where}: `hearing` must be puck or server, or empty.")
         port = entry.get("port", DEFAULT_SATELLITE_PORT)
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ConfigError(f"{where}: `port` must be a whole number from 1 to 65535.")
@@ -231,6 +264,12 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError("`satellite_audio_url` must start with http:// or https://.")
     if config.satellite_audio_format not in SATELLITE_AUDIO_FORMATS:
         raise ConfigError(f"`satellite_audio_format` must be one of: {', '.join(SATELLITE_AUDIO_FORMATS)}.")
+    if not 0 <= config.follow_up_seconds <= 30:
+        raise ConfigError("`follow_up_seconds` must be from 0 to 30.")
+    if not 1 <= config.ear_threads <= 16:
+        raise ConfigError("`ear_threads` must be a whole number from 1 to 16.")
+    if not 0 <= config.ear_looks <= 4:
+        raise ConfigError("`ear_looks` must be a whole number from 0 to 4.")
     if not 0 <= config.satellite_audio_port <= 65535:
         raise ConfigError("`satellite_audio_port` must be a whole number from 0 to 65535.")
     return Config(**{**values, "hub_url": config.hub_url.rstrip("/"), "satellite_audio_url": config.satellite_audio_url.rstrip("/")})

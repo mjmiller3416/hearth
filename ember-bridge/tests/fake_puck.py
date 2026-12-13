@@ -35,6 +35,61 @@ def talking(seconds: float, level: int = 9000) -> bytes:
     return b"".join(struct.pack("<h", int(level * math.sin(2 * math.pi * 220 * i / MIC_RATE))) for i in range(count))
 
 
+#: How loud the stand-in for the name is: louder than `talking`, which is how `FakeEar` knows it.
+NAME_LEVEL = 15000
+
+
+def name(seconds: float = 0.7) -> bytes:
+    """Microphone audio of someone saying the name, as `FakeEar` hears it: a louder, higher tone."""
+    count = int(MIC_RATE * seconds)
+    return b"".join(struct.pack("<h", int(NAME_LEVEL * math.sin(2 * math.pi * 440 * i / MIC_RATE))) for i in range(count))
+
+
+class FakeEar:
+    """Stands in for the name detector (ember_bridge.ear.NameEar): the name is "there" when the
+    last second of a window holds something as loud as `name()` and it has ended (the real
+    detector wants the whole word)."""
+
+    #: One look is enough for the stand-in (tests of the "in a row" rule set it higher).
+    agree = 1
+
+    def __init__(self, threshold: float = 2.0) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.threshold = threshold
+        self.ready = True
+        self.looks = 0
+        self._pool = ThreadPoolExecutor(max_workers=1)
+
+    def _score(self, windows: list[bytes]) -> list[float]:
+        self.looks += 1
+        scores = []
+        for pcm in windows:
+            tail = pcm[-MIC_RATE * 2 :]
+            levels = [abs(sample) for (sample,) in struct.iter_unpack("<h", tail[: len(tail) // 2 * 2])]
+            said = max(levels, default=0) >= NAME_LEVEL * 0.8
+            ended = max(levels[-MIC_RATE // 20 :], default=0) < NAME_LEVEL * 0.8
+            scores.append(9.0 if said and ended else -9.0)
+        return scores
+
+    def submit(self, windows: list[bytes]) -> Any:
+        return self._pool.submit(self._score, windows)
+
+
+class FakeJudge:
+    """Stands in for the end-of-turn model: answers from a list (the last answer repeats)."""
+
+    def __init__(self, *chances: float) -> None:
+        self.ready = True
+        self.chances = list(chances) or [1.0]
+        #: How long each recording it was asked about was, in seconds.
+        self.asked: list[float] = []
+
+    async def finished(self, pcm: bytes) -> float | None:
+        self.asked.append(len(pcm) / (MIC_RATE * 2))
+        return self.chances.pop(0) if len(self.chances) > 1 else self.chances[0]
+
+
 def quiet(seconds: float, level: int = 20) -> bytes:
     """Microphone audio of a quiet room: a faint hum."""
     count = int(MIC_RATE * seconds)
@@ -140,6 +195,15 @@ class FakePuck:
         self._streaming = False
         self._conversation = ""
         self._continue = False
+        # The firmware in ember-bridge/firmware: its actions, and what they did.
+        #: The actions this puck's firmware has (the stock firmware: none).
+        self.action_names: set[str] = {"ember_listen", "ember_hush", "ember_phase", "ember_chime"}
+        #: Every action the bridge ran, in order: (name, values).
+        self.calls: list[tuple[str, dict[str, int]]] = []
+        #: True while the microphone is being sent (the firmware's voice assistant is running).
+        self.mic_open = False
+        #: True while a reply is playing (the voice assistant is busy: `ember_listen` does nothing).
+        self.playing = False
 
     # ------------------------------------------------------------------ the connection
 
@@ -184,6 +248,23 @@ class FakePuck:
         self._news.set()
         self._firmware(event, data or {})
 
+    async def actions(self) -> frozenset[str]:
+        return frozenset(self.action_names)
+
+    async def call(self, action: str, **values: int) -> None:
+        if action not in self.action_names:
+            raise LinkError("failed", f"no action {action}")
+        self.calls.append((action, dict(values)))
+        self._news.set()
+        if action == "ember_listen":
+            # voice_assistant.start, unless it is running already.
+            if not self.mic_open and not self.playing and self._handlers:
+                self.mic_open = True
+                self._spawn(self._handlers["on_start"]("", 0, None, None))
+        elif action == "ember_hush" and self.mic_open:
+            self.mic_open = False
+            self._spawn(self._handlers["on_stop"](True))
+
     async def disconnect(self) -> None:
         self.disconnects += 1
         self.connected.clear()
@@ -197,6 +278,11 @@ class FakePuck:
 
     def _firmware(self, event: Event, data: dict[str, str]) -> None:
         """What the real firmware does with an event, as far as the bridge depends on it."""
+        if event in (Event.STT_VAD_END, Event.RUN_END, Event.ERROR) and self.mic_open:
+            # These close the microphone; the firmware says so with an empty last piece of audio.
+            self.mic_open = False
+            if event == Event.STT_VAD_END and self._handlers:
+                self._spawn(self._handlers["on_stop"](False))
         if event == Event.RUN_START:
             self._url = data.get("url", "")
             self._streaming = False
@@ -217,7 +303,11 @@ class FakePuck:
         self._spawn(self._played(result))
 
     async def _played(self, result: Fetch) -> None:
-        await fetch(result.url, self.hang_up_after, into=result)
+        self.playing = True
+        try:
+            await fetch(result.url, self.hang_up_after, into=result)
+        finally:
+            self.playing = False
         self._news.set()
         if result.complete:
             finished = self._handlers.get("on_announce_finished")
@@ -231,17 +321,27 @@ class FakePuck:
 
     async def wake(self, conversation_id: str = "", phrase: str | None = "okay nabu") -> int | None:
         """The wake word (or the button, or a follow-up): the puck asks for a run."""
+        self.mic_open = True
         return await self._handlers["on_start"](conversation_id, 0, None, phrase)
 
-    async def say(self, pcm: bytes) -> None:
-        """Send microphone audio, in the firmware's 32 ms pieces, in order."""
+    async def say(self, pcm: bytes, pace: float | None = None) -> None:
+        """Send microphone audio, in the firmware's 32 ms pieces, in order.
+
+        `pace`: seconds to wait after each piece, for tests where what the bridge works out
+        on another thread (the name detector) must keep up with the sound. A real puck sends
+        a piece every 32 ms; 0 only lets the event loop turn between pieces.
+        """
         on_audio = self._handlers["on_audio"]
         for start in range(0, len(pcm), MIC_CHUNK_BYTES):
             await on_audio(pcm[start : start + MIC_CHUNK_BYTES], None)
+            if pace is not None:
+                await asyncio.sleep(pace)
         await asyncio.sleep(0)
 
     async def press_stop(self) -> None:
-        """The center button, a wake word or "stop" while a run is going."""
+        """The center button, a wake word or "stop" while a run is going (or, on a puck that
+        streams its microphone all the time, while nothing is)."""
+        self.mic_open = False
         await self._handlers["on_stop"](True)
 
     async def lose_connection(self) -> None:
@@ -251,6 +351,40 @@ class FakePuck:
             await self._on_lost(False)
 
     # ------------------------------------------------------------------ for the tests
+
+    def phases(self) -> list[int]:
+        """The ring phases the bridge asked for (`ember_phase`), in order."""
+        return [values["phase"] for action, values in self.calls if action == "ember_phase"]
+
+    def called(self, action: str) -> int:
+        """How many times the bridge ran one action."""
+        return sum(1 for name, _values in self.calls if name == action)
+
+    async def wait_called(self, action: str, count: int = 1, timeout: float = 5.0) -> None:
+        """Wait until the bridge has run one action `count` times."""
+
+        async def arrived() -> None:
+            while self.called(action) < count:
+                self._news.clear()
+                await self._news.wait()
+
+        try:
+            await asyncio.wait_for(arrived(), timeout)
+        except asyncio.TimeoutError:
+            raise AssertionError(f"{action} wasn't run {count} times within {timeout} s; calls so far: {self.calls}") from None
+
+    async def wait_phase(self, phase: int, count: int = 1, timeout: float = 5.0) -> None:
+        """Wait until the ring has been set to `phase` `count` times."""
+
+        async def arrived() -> None:
+            while self.phases().count(phase) < count:
+                self._news.clear()
+                await self._news.wait()
+
+        try:
+            await asyncio.wait_for(arrived(), timeout)
+        except asyncio.TimeoutError:
+            raise AssertionError(f"the ring never showed phase {phase} (x{count}) within {timeout} s; phases so far: {self.phases()}") from None
 
     def names(self) -> list[str]:
         """The events so far, by name."""

@@ -195,19 +195,23 @@ class HubClient:
         return screens if isinstance(screens, int) else 0
 
     async def relay_turn(
-        self, device: str, wav: bytes, conversation: str | None, speaker: str | None
+        self, device: str, wav: bytes, conversation: str | None, speaker: str | None, heard: str = ""
     ) -> dict[str, Any] | None:
         """Hand what a puck heard to a screen of kind `device`, as a turn it follows.
 
         Returns `{id, conversation, screens}`, or None when no such screen is open (409) or
         this Hearth has no relay (404): the puck then answers by itself. The turn itself comes
-        back to the bridge through `next_turn`, like a screen's.
+        back to the bridge through `next_turn`, like a screen's. `heard` says how a puck whose
+        microphone the bridge hears came by it: "named" (the recording opens with her name)
+        or "open" (said in the listening after an answer); it comes back on the turn.
         """
         params: dict[str, str] = {"device": device}
         if conversation:
             params["conversation"] = conversation
         if speaker:
             params["speaker"] = speaker
+        if heard:
+            params["heard"] = heard
         response = await self._request(
             "POST", "/api/ember/bridge/relay", params=params, content=wav,
             headers_extra={"content-type": "audio/wav"}, timeout=10.0,

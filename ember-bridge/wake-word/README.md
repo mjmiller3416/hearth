@@ -15,6 +15,8 @@ Penelope. It has never been on a device. The first model, "Hey Ember"
 | `penelope.json` | ESPHome model manifest, schema version 2. Id `penelope`. |
 | `hey_ember.tflite`, `hey_ember.json` | The first model, kept for history. Not the one to build with. |
 | `train/` | The scripts and configuration that produced both, numbered in the order they ran. No data, no checkpoints. |
+| `penelope-ear.npz` | A second, bigger listener for the same word that runs on the home server, not on the puck (2026-12-12). Its own section below. |
+| `train-ear/` | The scripts that produced and measured it. |
 
 ## In short
 
@@ -43,6 +45,96 @@ Penelope. It has never been on a device. The first model, "Hey Ember"
   nothing like "Hey Amber", which woke that model one time in three. A
   four-syllable name with no common word inside it is an easier target than
   "ember" (see [Would a bare "Ember" work?](#would-a-bare-ember-work)).
+
+## The listener on the home server (`penelope-ear.npz`, 2026-12-12)
+
+The model above runs on the puck's own chip, and in the living room it was not good enough:
+measured on the family's real recordings of the name, it heard 98 % of them in quiet but
+only 64 to 88 % under ordinary household noise, 50 to 92 % over music, and 18 to 58 % while
+someone else was talking. So since 2026-12-12 a puck can stream its microphone to the home
+server instead (`"hearing": "server"`, `docs/ember-satellite.md` 9.2), where a much larger
+model listens. This file is that model's trained part.
+
+**What it is.** Whisper base.en's encoder (already on the server for speech to text) reads
+the last 2 seconds of sound and gives 100 feature vectors, averaged in pairs to 50. A small
+network (one dense layer, three dilated 1-D convolutions, a max over time, two dense layers;
+about 270,000 weights, stored as half-precision arrays, 0.5 MB) turns those into one score.
+The bridge runs it with numpy (`ember_bridge/ear.py`, `name_logit`); there is no TensorFlow
+at run time. A look takes about 5 ms of one core, and it looks four times a second while
+there is sound. The file's `meta` entry holds the settings it was measured at: score at or
+above 3.0, in two looks in a row.
+
+**How it was trained** (`train-ear/`, working folder `~/hearth-wake-training/ear`, about
+7 GB):
+
+1. `mk_train.py` builds 2-second windows as a puck might hear them: a name, a sound-alike
+   word, part of the name, or none, placed in a simulated room under household sounds,
+   music or other people talking. 38,500 for training and 4,300 for validation, from the
+   synthetic "Penelope" clips and sound-alike words made for the puck's model
+   (`~/hearth-wake-training/samples`), LibriSpeech, AudioSet household clips, FMA music and
+   MIT room responses; validation uses voices and noises the training never sees. A third
+   set of 1,800 comes from the family's own recordings (Settings → Voices), which count
+   double.
+2. `feats.py` runs Whisper's encoder over every window once and saves the features.
+3. `train.py data base.en ear_a.npz` trains a first network (Keras, on the CPU, a few
+   minutes).
+4. `mine_dump.py` then `mine.py ear_a.npz -2.0 house music speech` run that first network
+   over 17 hours of training-side audio with no name in it and keep every window it scored
+   too high (about 1,500).
+5. `train.py data base.en ear_c.npz fam 4` trains again with those added four times over,
+   and the family's recordings. `save_ear.py ear_c.npz penelope-ear.npz 3.0 2 "<note>"`
+   writes this file.
+
+**How it measures.** The test set (`gen_testset.py`) is the family's 50 real recordings of
+the name, each alone and under held-out household sounds, music and other speech at four
+loudness ratios, with room echo, plus 1,180 trials in which nobody says it. Everything is
+scored as a live stream, a look every quarter second (`eval_ear.py`, `eval_series.py`;
+`eval_mww.py` scores the puck's model on the same files).
+
+Share of names heard. "15 dB" is noise well under the voice, "0 dB" is noise as loud as it.
+
+| | quiet | household 15 / 10 / 5 / 0 dB | music 15 / 10 / 5 / 0 dB | other speech 15 / 10 / 5 / 0 dB |
+| --- | --- | --- | --- | --- |
+| The puck's own model (cutoff 0.93) | 98 % | 88 / 68 / 64 / 26 | 92 / 76 / 50 / 26 | 58 / 18 / 18 / 0 |
+| Server, first network, never heard the family, one look | 98 % | 98 / 96 / 92 / 82 | 98 / 98 / 92 / 80 | 94 / 82 / 74 / 32 |
+| Server, as shipped (two looks in a row) | 98 % | 98 / 94 / 88 / 72 | 98 / 98 / 92 / 70 | 96 / 80 / 70 / 30 |
+| Server, as shipped but one look (`ear_looks: 1`) | 98 % | 98 / 96 / 94 / 82 | 98 / 98 / 94 / 80 | 96 / 82 / 82 / 48 |
+
+False wakes on long audio with no name in it (none of it used in training):
+
+| | 57 min of speech | 60 min of household sounds | 12 min of music | 13 min of sound-alike words, back to back |
+| --- | --- | --- | --- | --- |
+| Server, first network, one look | 0 | 14 | 0 | 2 |
+| Server, as shipped (two looks in a row) | 0 | 0 | 0 | 0 |
+| Server, as shipped but one look | 0 | 2 | 0 | 2 |
+
+And none of the 1,180 no-name trials fired with the shipped settings.
+
+**Read these with care.**
+
+- The shipped network was trained on the same 50 family recordings the "names heard" test
+  uses (under different noise), so its rows in the first table are not an independent
+  test. The independent row is the first network's, which had never heard anyone in the
+  family, and it is about the same. The false-wake counts are independent for every row.
+- All of it is recordings mixed by program. None of it is the puck's microphones in the
+  real living room, and the second microphone channel (which the bridge also looks at, and
+  takes the better score of) has not been measured at all.
+- Two looks in a row costs about a quarter second and some of the loudest cases (the 5 and
+  0 dB columns). It was chosen because a false wake makes her light up, chime and perhaps
+  answer people who were not talking to her. `ear_looks: 1` in the bridge's settings is
+  the other choice; `ear_threshold` moves the bar (the scores of real names sit between
+  about 3.6 and 4.2, so anything above 3.5 starts to cost).
+- A second round of mining found almost nothing new (40 windows in 17 hours), so the
+  household false wakes that remain with one look are sounds unlike anything in the
+  training audio. More and different household recordings would be the way to go further.
+
+**To retrain** (for a new name, or with more of the family's recordings): the steps above,
+run from `~/hearth-wake-training/ear`. `mk_train.py`, `train.py`, the two `*_dump.py`
+scripts, `gen_testset.py` and `eval_mww.py` want `~/hearth-wake-training/venv-mww`
+(soundfile, TensorFlow); `feats.py`, `mine.py`, `fa_ear.py` and the two `eval_*.py` scripts
+want the bridge's venv (faster-whisper). The test set
+and the family features in that folder are made from the recordings in
+`~/.local/share/hearth-ember/voices` and, like them, never leave this machine.
 
 ## What is not verified
 

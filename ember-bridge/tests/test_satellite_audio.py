@@ -56,6 +56,44 @@ def test_a_pause_between_words_does_not_end_the_command() -> None:
     assert seen[1][0] >= 2.2
 
 
+def test_a_patient_endpointer_says_pause_twice_and_ends_late() -> None:
+    # For a puck the home server hears: the run asks the end-of-turn model at each "pause".
+    seen = verdicts(Endpointer(patient=True), quiet(0.5) + talking(1.5) + quiet(3.0))
+    assert [change for _at, change in seen] == ["speech", "pause", "pause", "end"]
+    pauses = [at for at, change in seen if change == "pause"]
+    assert 2.4 <= pauses[0] <= 2.6 and 2.9 <= pauses[1] <= 3.1, "half a second and a second after the last word"
+    assert 3.5 <= seen[-1][0] <= 3.7, "and the end 1.6 seconds after it, whatever the model said"
+
+
+def test_a_patient_endpointer_starts_over_when_the_talking_does() -> None:
+    seen = verdicts(Endpointer(patient=True), talking(1.0) + quiet(0.7) + talking(1.0) + quiet(3.0))
+    assert [change for _at, change in seen] == ["speech", "pause", "pause", "pause", "end"]
+    assert seen[-1][0] >= 1.0 + 0.7 + 1.0 + 1.55
+
+
+def test_a_patient_endpointer_ignores_a_short_noise() -> None:
+    seen = verdicts(Endpointer(patient=True, no_speech_seconds=4.0), quiet(0.5) + talking(0.1) + quiet(4.0))
+    assert [change for _at, change in seen] == ["speech", "empty"], "a clink is not a command, and is not asked about"
+
+
+def test_sound_much_quieter_than_the_talker_is_the_room() -> None:
+    # A TV at a sixth of the talker's level carries on after the question: the stock rule
+    # hears it as more talking (it is far above the room's quiet), the patient one does not.
+    tv = talking(6.0, level=1500)
+    question = quiet(0.5) + talking(1.5, level=9000) + tv
+    assert [change for _at, change in verdicts(Endpointer(), question)] == ["speech"]
+    seen = verdicts(Endpointer(patient=True), question)
+    assert [change for _at, change in seen] == ["speech", "pause", "pause", "end"]
+    assert seen[-1][0] <= 0.5 + 1.5 + 1.7
+
+
+def test_a_talker_known_from_the_name_sets_the_bar_from_the_first_word() -> None:
+    endpointer = Endpointer(patient=True, no_speech_seconds=3.0)
+    endpointer.knows_talker(6400.0)
+    # Only the TV after the name: nothing loud enough to be the person who said it.
+    assert [change for _at, change in verdicts(endpointer, talking(3.5, level=1500))] == ["empty"]
+
+
 def test_nothing_said_ends_empty_after_the_wait() -> None:
     assert verdicts(Endpointer(), quiet(9.0)) == [(8.0, "empty")]
     assert verdicts(Endpointer(no_speech_seconds=5.0), quiet(9.0)) == [(5.0, "empty")]
@@ -372,8 +410,26 @@ def test_satellites_are_read_from_the_settings(tmp_path: Path) -> None:
     assert (den.port, den.speaker, den.label(), kitchen.label()) == (6054, "Lincoln", "den", "kitchen speaker")
     assert (den.wake_word, kitchen.wake_word) == ("hey_jarvis", "")
     assert (den.speak_on, kitchen.speak_on) == ("wall", "")
+    assert (den.hearing, kitchen.hearing) == ("", "")
     assert config.satellite_audio_url == "http://192.168.1.55:8455"
     assert (config.satellite_audio_bind, config.satellite_audio_port, config.satellite_audio_format) == ("127.0.0.1", 8455, "wav")
+
+
+def test_hearing_on_the_server_is_read_from_the_settings(tmp_path: Path) -> None:
+    config = load_config(
+        write(
+            tmp_path,
+            {
+                "satellites": [{"name": "living", "host": "192.168.1.3", "hearing": "server", "speak_on": "wall"}, {"name": "den", "host": "192.168.1.4", "hearing": "puck"}],
+                "follow_up_seconds": 4,
+                "ear_threshold": 3.5,
+                "ear_threads": 3,
+            },
+        )
+    )  # fmt: skip
+    assert [puck.hearing for puck in config.satellites] == ["server", "puck"]
+    assert (config.follow_up_seconds, config.ear_threshold, config.ear_threads, config.ear_model) == (4.0, 3.5, 3, "")
+    assert (Config().follow_up_seconds, Config().ear_threshold, Config().ear_threads) == (6.0, 0.0, 2)
 
 
 def test_no_satellites_is_the_default_and_a_key_never_shows_in_a_repr(tmp_path: Path) -> None:
@@ -395,6 +451,11 @@ def test_no_satellites_is_the_default_and_a_key_never_shows_in_a_repr(tmp_path: 
         {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "port": 0}]},
         {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "wake_word": ["hey_jarvis"]}]},
         {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "speak_on": "kitchen tv"}]},
+        {"satellites": [{"name": "kitchen", "host": "192.168.1.60", "hearing": "cloud"}]},
+        {"follow_up_seconds": 45},
+        {"follow_up_seconds": "6"},
+        {"ear_threads": 0},
+        {"ear_looks": 9},
         {"satellites": [{"name": "kitchen", "host": "a"}, {"name": "Kitchen", "host": "b"}]},
         {"satellite_audio_url": "192.168.1.55:8455"},
         {"satellite_audio_format": "mp3"},

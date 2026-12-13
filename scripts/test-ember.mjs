@@ -347,15 +347,30 @@ async function run() {
     // Stopped at the puck: the wall is told, and the bridge's wait ends.
     const waiting2 = next(10);
     await sleep(200);
-    const second = await (await handOver(`&conversation=${made.conversation}`)).json();
+    const second = await (await handOver(`&conversation=${made.conversation}&heard=open`)).json();
     const turn2 = await waiting2;
     check("the reply stays in the conversation", second.conversation === made.conversation && turn2?.conversation === made.conversation);
+    // A puck the home server hears says how it came by the recording.
+    check("the bridge is told the words may not be for her", turn2?.heard === "open" && !("heard" in turn), JSON.stringify(turn2?.heard));
     const stopped = await asBridge(`/api/ember/bridge/relay/${second.id}`, { method: "DELETE" });
     check("stopping it at the puck → 204", stopped.status === 204);
     check("the wall is told to stop", await until(() => wall.got.some((m) => m.type === "stop" && m.id === second.id)));
     const ended = await (await asBridge(`/api/ember/bridge/relay/${second.id}?wait=5`)).json();
     check("the bridge's wait says it ended unplayed", ended.played === false && ended.ended === true);
     check("the bridge learns it was stopped", (await post(turn2.id, [{ type: "thinking" }])).body?.cancelled === true);
+
+    const waiting3 = next(10);
+    await sleep(200);
+    const third = await handOver("&heard=named");
+    const turn3 = await waiting3;
+    check("a recording that opens with her name says so", third.status === 201 && turn3?.heard === "named");
+    if (turn3) await post(turn3.id, [{ type: "done", spoken: false, expects_reply: false }]);
+    const waiting4 = next(10);
+    await sleep(200);
+    await handOver("&heard=loudly");
+    const turn4 = await waiting4;
+    check("any other value is dropped", turn4 !== null && !("heard" in turn4));
+    if (turn4) await post(turn4.id, [{ type: "done", spoken: false, expects_reply: false }]);
 
     wall.close();
     await wall.done;

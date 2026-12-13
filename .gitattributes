@@ -1,2 +1,4 @@
 # Shell scripts run inside the Linux container: always LF, even in a Windows checkout.
 *.sh text eol=lf
+# The request box launcher is a shell script without the extension.
+ember-bridge/request-box/box text eol=lf

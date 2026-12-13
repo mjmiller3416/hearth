@@ -72,6 +72,14 @@ export interface Turn {
   played: { expectsReply: boolean } | null;
   /** True for a puck's turn spoken by a screen. */
   relayed: boolean;
+  /**
+   * How a puck whose microphone the home server hears came by the recording
+   * (docs/ember-satellite.md, "Hearing on the server"): `named` when it opens
+   * with her name, `open` when it was said in the few seconds she keeps
+   * listening after an answer that asked nothing, so it may not be meant for
+   * her. Null for everything else.
+   */
+  heard: "named" | "open" | null;
 }
 
 /**
@@ -203,6 +211,7 @@ export function createTurn(input: {
     listeners: new Set(),
     played: null,
     relayed: false,
+    heard: null,
   };
   hub.turns.set(turn.id, turn);
 
@@ -283,11 +292,18 @@ export function tellRelay(device: string, message: RelayMessage): number {
  * speak. Refused (409) when no such screen is listening: the puck then answers
  * by itself. The turn goes to the bridge like a screen's own.
  */
-export function relayTurn(input: { audio: Buffer; device: string; conversation: string | null; speaker: TurnSpeaker | null }): CreateResult {
+export function relayTurn(input: {
+  audio: Buffer;
+  device: string;
+  conversation: string | null;
+  speaker: TurnSpeaker | null;
+  heard?: "named" | "open" | null;
+}): CreateResult {
   if (relayScreens(input.device) === 0) return { ok: false, status: 409, error: "No screen is speaking for the puck." };
   const created = createTurn({ kind: "audio", audio: input.audio, text: null, wake: false, device: input.device, speaker: input.speaker, conversation: input.conversation });
   if (!created.ok) return created;
   created.turn.relayed = true;
+  created.turn.heard = input.heard ?? null;
   tellRelay(input.device, { type: "turn", id: created.turn.id, conversation: created.turn.conversation });
   return created;
 }
