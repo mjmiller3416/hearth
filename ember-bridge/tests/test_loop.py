@@ -447,11 +447,14 @@ def test_a_command_that_cannot_be_done_at_once_goes_to_claude(hub: FakeHub, voic
         # No lights are set up on this bridge: she says so, in Claude's words.
         lights = hub.add_turn(audio_b64=recording("Penelope, turn the kitchen lights off"), heard="named")
         hub.wait_done(lights)
+        # Nor is the TV paired.
+        tv = hub.add_turn(audio_b64=recording("Penelope, turn on the TV"), heard="named")
+        hub.wait_done(tv)
         # "Pause" with nothing playing is "stop talking": no answer at all.
         pause = hub.add_turn(audio_b64=recording("Penelope, stop"), heard="named")
         events = hub.wait_done(pause)
 
-    assert [words for _c, words in brain.asked] == ["next song", "turn the kitchen lights off"]
+    assert [words for _c, words in brain.asked] == ["next song", "turn the kitchen lights off", "turn on the TV"]
     assert hub.said(skip) == "Nothing is playing right now."
     assert events == [{"type": "heard", "text": "stop"}, {"type": "done", "spoken": False, "expects_reply": False}]
 

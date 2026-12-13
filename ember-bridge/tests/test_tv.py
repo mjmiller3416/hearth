@@ -1,0 +1,217 @@
+"""The living room TV (ember_bridge/tv.py), against a stand-in for its SmartCast API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from ember_bridge.log import EmberLogger
+from ember_bridge.tools import ToolRegistry, TurnContext
+from ember_bridge.tv import Television, TvError, magic_packet, network_from, pair_finish, pair_start, read_tv_file
+
+TOKEN = "Zmake-believe-token"
+PIN = "4821"
+
+
+#: What the household's TV answered for its network information (addresses changed).
+NETWORK_ITEMS = [
+    {"CNAME": "connection_type", "VALUE": "WiFi 5GHz"},
+    {"CNAME": "subnet_mask", "VALUE": "255.255.255.0"},
+    {"CNAME": "rj45_mac", "VALUE": "24:EE:5D:00:00:01"},
+    {"CNAME": "wlan_mac", "VALUE": "24:EE:5D:00:00:02"},
+    {"CNAME": "rssi", "VALUE": "Excellent"},
+]
+
+
+class FakeTv:
+    """A VIZIO SmartCast TV as far as power and pairing go, answering the way the household's
+    VQM65C-1004 did on 2026-12-13."""
+
+    def __init__(self, on: bool = False, wakes_after: int = 1) -> None:
+        self.on = on
+        #: Power reads after a key press before the panel reports the change.
+        self.wakes_after = wakes_after
+        self._pending: tuple[bool, int] | None = None
+        self.asleep = False  # Eco mode: off the network
+        self.keys: list[int] = []
+        self.woken: list[tuple[tuple[str, ...], str, str]] = []
+        self.requests: list[httpx.Request] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.asleep:
+            raise httpx.ConnectError("no route")
+        self.requests.append(request)
+        path = request.url.path
+        if path == "/state/device/power_mode":
+            if self._pending is not None:
+                wanted, left = self._pending
+                if left <= 1:
+                    self.on, self._pending = wanted, None
+                else:
+                    self._pending = (wanted, left - 1)
+            return self._ok({"ITEMS": [{"CNAME": "power_mode", "TYPE": "T_VALUE_V1", "VALUE": 1 if self.on else 0}]})
+        if path == "/key_command/":
+            if request.headers.get("AUTH") != TOKEN:
+                return httpx.Response(200, json={"STATUS": {"RESULT": "REQUIRES_PAIRING", "DETAIL": "Authentication token required"}})
+            key = json.loads(request.content)["KEYLIST"][0]
+            assert key["CODESET"] == 11 and key["ACTION"] == "KEYPRESS"
+            self.keys.append(key["CODE"])
+            self._pending = (key["CODE"] == 1, self.wakes_after)
+            return self._ok({})
+        if path == "/pairing/start":
+            body = json.loads(request.content)
+            assert body["DEVICE_NAME"] == "Penelope" and body["DEVICE_ID"]
+            return self._ok({"ITEM": {"CHALLENGE_TYPE": 1, "PAIRING_REQ_TOKEN": 777}})
+        if path == "/pairing/pair":
+            body = json.loads(request.content)
+            if body["RESPONSE_VALUE"] != PIN or body["PAIRING_REQ_TOKEN"] != 777:
+                return httpx.Response(200, json={"STATUS": {"RESULT": "INVALID_PIN"}})
+            return self._ok({"ITEM": {"AUTH_TOKEN": TOKEN}})
+        if path == "/menu_native/dynamic/tv_settings/network/network_information":
+            return self._ok({"ITEMS": NETWORK_ITEMS})
+        return httpx.Response(404)
+
+    @staticmethod
+    def _ok(extra: dict[str, Any]) -> httpx.Response:
+        return httpx.Response(200, json={"STATUS": {"RESULT": "SUCCESS", "DETAIL": "Success"}, **extra})
+
+
+class FakeClock:
+    """Time that passes only when the code under test sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def tv_for(fake: FakeTv, tmp_path: Path, token: str = TOKEN, macs: list[str] | None = None, wakes: bool = True) -> Television:
+    settings = tmp_path / "tv.json"
+    data: dict[str, Any] = {"host": "192.0.2.30", "auth_token": token, "device_id": "penelope-x", "name": "the living room TV"}
+    if macs is not None:
+        data.update(macs=macs, broadcast="192.0.2.255")
+    settings.write_text(json.dumps(data))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
+    clock = FakeClock()
+
+    def wake(wanted: list[str], host: str, broadcast: str) -> int:
+        fake.woken.append((tuple(wanted), host, broadcast))
+        if wakes:  # the household's TV comes back on, picture and all
+            fake.asleep, fake.on = False, True
+        return len(wanted) * 4
+
+    return Television(str(settings), EmberLogger("ember-test", "error"), client=client, sleep=clock.sleep, clock=clock, wake=wake)
+
+
+def test_not_paired_says_how(tmp_path: Path) -> None:
+    tv = Television("", EmberLogger("ember-test", "error"))
+    assert not tv.configured
+    with pytest.raises(TvError, match="tv-pair"):
+        asyncio.run(tv.set_power(True))
+    (tmp_path / "half.json").write_text(json.dumps({"host": "192.0.2.30", "pending": {"pairing_req_token": 1}}))
+    assert not Television(str(tmp_path / "half.json"), EmberLogger("ember-test", "error")).configured
+
+
+def test_turning_it_on_presses_power_on_and_waits_to_see_it(tmp_path: Path) -> None:
+    fake = FakeTv(on=False, wakes_after=3)
+    tv = tv_for(fake, tmp_path)
+    assert asyncio.run(tv.status()) == {"tv": "the living room TV", "on": False}
+    assert asyncio.run(tv.set_power(True)) == {"tv": "the living room TV", "on": True, "changed": True}
+    assert fake.keys == [1] and fake.on
+    # Every request carries the token in the AUTH header, and only there.
+    assert all(r.headers["AUTH"] == TOKEN and TOKEN not in str(r.url) for r in fake.requests)
+
+
+def test_turning_it_off(tmp_path: Path) -> None:
+    fake = FakeTv(on=True)
+    assert asyncio.run(tv_for(fake, tmp_path).set_power(False))["changed"] is True
+    assert fake.keys == [0] and not fake.on
+
+
+def test_already_that_way_presses_nothing(tmp_path: Path) -> None:
+    fake = FakeTv(on=True)
+    result = asyncio.run(tv_for(fake, tmp_path).set_power(True))
+    assert result["changed"] is False and "already on" in result["note"] and fake.keys == []
+
+
+def test_a_change_not_seen_is_reported_as_such(tmp_path: Path) -> None:
+    fake = FakeTv(on=False, wakes_after=1000)
+    result = asyncio.run(tv_for(fake, tmp_path).set_power(True))
+    assert result["changed"] is True and "hasn't shown" in result["note"]
+
+
+def test_asleep_it_is_woken_over_the_network(tmp_path: Path) -> None:
+    fake = FakeTv(on=False)
+    fake.asleep = True
+    tv = tv_for(fake, tmp_path, macs=["24:EE:5D:00:00:02", "24:EE:5D:00:00:01"])
+    # Off is already true of a TV that isn't answering.
+    assert asyncio.run(tv.set_power(False))["changed"] is False
+    assert asyncio.run(tv.status())["answering"] is False
+    assert asyncio.run(tv.set_power(True)) == {"tv": "the living room TV", "on": True, "changed": True}
+    assert fake.woken == [(("24:EE:5D:00:00:02", "24:EE:5D:00:00:01"), "192.0.2.30", "192.0.2.255")]
+    assert fake.keys == []  # waking turned it on; no key needed
+
+
+def test_asleep_and_not_waking(tmp_path: Path) -> None:
+    fake = FakeTv(on=False)
+    fake.asleep = True
+    with pytest.raises(TvError, match="didn't wake up"):
+        asyncio.run(tv_for(fake, tmp_path, macs=["24:EE:5D:00:00:02"], wakes=False).set_power(True))
+    # Paired without its MAC: it can't be woken, and she says how to fix that.
+    with pytest.raises(TvError, match="pairing it again"):
+        asyncio.run(tv_for(fake, tmp_path).set_power(True))
+
+
+def test_the_magic_packet_and_the_network_information() -> None:
+    packet = magic_packet("24:ee:5d:19:c1:aa")
+    assert len(packet) == 102 and packet[:6] == b"\xff" * 6 and packet[6:12] == bytes.fromhex("24ee5d19c1aa")
+    assert network_from({"ITEMS": NETWORK_ITEMS}, "192.168.1.209") == {
+        "macs": ["24:EE:5D:00:00:02", "24:EE:5D:00:00:01"], "broadcast": "192.168.1.255",
+    }  # fmt: skip
+    wired = [dict(i, VALUE="Ethernet") if i["CNAME"] == "connection_type" else i for i in NETWORK_ITEMS]
+    assert network_from({"ITEMS": wired}, "192.168.1.209")["macs"][0] == "24:EE:5D:00:00:01"
+    assert network_from({"STATUS": {"RESULT": "SUCCESS"}}, "192.168.1.209") == {}
+
+
+def test_a_token_the_tv_no_longer_knows(tmp_path: Path) -> None:
+    fake = FakeTv(on=False)
+    with pytest.raises(TvError, match="pair it again"):
+        asyncio.run(tv_for(fake, tmp_path, token="forgotten").set_power(True))
+    assert fake.keys == []
+
+
+def test_pairing_keeps_the_token_in_an_owner_only_file(tmp_path: Path) -> None:
+    fake = FakeTv()
+    client = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
+    path = tmp_path / "cfg" / "tv.json"
+    asyncio.run(pair_start("192.0.2.30", path, client))
+    assert read_tv_file(path)["pending"]["pairing_req_token"] == 777
+    with pytest.raises(TvError, match="PIN"):
+        asyncio.run(pair_finish("0000", path, client))
+    asyncio.run(pair_finish(PIN, path, client))
+    data = read_tv_file(path)
+    assert data["auth_token"] == TOKEN and data["host"] == "192.0.2.30" and "pending" not in data
+    assert data["macs"] == ["24:EE:5D:00:00:02", "24:EE:5D:00:00:01"] and data["broadcast"] == "192.0.2.255"
+    assert path.stat().st_mode & 0o077 == 0
+    assert Television(str(path), EmberLogger("ember-test", "error")).configured
+
+
+def test_the_tools_run_it(tmp_path: Path) -> None:
+    fake = FakeTv(on=False)
+    registry = ToolRegistry(hub=None, govee=None, log=EmberLogger("ember-test", "error"), tv=tv_for(fake, tmp_path))  # type: ignore[arg-type]
+    turn = TurnContext(turn_id=None)
+    on = asyncio.run(registry.run(turn, "tv_power", {"on": True}))
+    assert not on.is_error and json.loads(on.text)["on"] is True
+    status = asyncio.run(registry.run(turn, "tv_status", {}))
+    assert json.loads(status.text) == {"tv": "the living room TV", "on": True}
+    assert asyncio.run(registry.run(turn, "tv_power", {})).is_error
+    assert [t["name"] for t in turn.tools] == ["tv_power", "tv_status", "tv_power"]

@@ -21,7 +21,7 @@ from ember_bridge.log import EmberLogger
 from ember_bridge.mcp_server import McpSession
 from ember_bridge.prompt import SYSTEM_PROMPT
 from ember_bridge.requests import MAX_DETAILS, MAX_WAITING, REQUEST_TOOLS, RequestBox
-from ember_bridge.tools import LIGHT_TOOLS, ToolRegistry, TurnContext
+from ember_bridge.tools import LIGHT_TOOLS, TV_TOOLS, ToolRegistry, TurnContext
 
 LOG = EmberLogger("ember-test", "error")
 BOX_FILE = Path(__file__).resolve().parents[1] / "request-box" / "box.py"
@@ -50,7 +50,7 @@ ASK = {"kind": "problem", "summary": "The shopping list shows milk twice", "deta
 
 def test_the_tool_is_only_offered_when_the_box_is_set_up(tmp_path: Path) -> None:
     without = ToolRegistry(NoHub(), GoveeClient("", LOG), LOG)  # type: ignore[arg-type]
-    assert [tool["name"] for tool in without.descriptors()] == [tool["name"] for tool in LIGHT_TOOLS]
+    assert [tool["name"] for tool in without.descriptors()] == [tool["name"] for tool in (*LIGHT_TOOLS, *TV_TOOLS)]
     assert Config().requests_dir == ""
     with_box = registry_with(str(tmp_path))
     assert [tool["name"] for tool in with_box.descriptors()][-1] == "send_request"

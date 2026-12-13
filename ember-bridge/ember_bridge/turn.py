@@ -42,7 +42,7 @@ SORRY_BROKEN = "Sorry, something went wrong on my side."
 #: Said when words that were said to her (her name came first) made no sense to her.
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
 SORRY_MISSED = "Sorry, I didn't catch that."
-#: Said after a light command done without asking Claude.
+#: Said after a light or TV command done without asking Claude.
 QUICK_DONE = "Okay."
 #: A puck's recording that the home server started on hearing the name opens this long
 #: before the name (`PREROLL_SECONDS` in satellite.py is 1.6 s, and the name is the last
@@ -367,7 +367,7 @@ class TurnRunner:
 
         # ---- done at once, without asking Claude (quick.py) ----
         command = quick.match_tail(words) if stray else quick.match(words)
-        if command is not None and overheard and command.kind not in ("music", "volume", "lights"):
+        if command is not None and overheard and command.kind not in quick.DEVICE_KINDS:
             command = None  # "what time is it" between two people is theirs
         if command is not None:
             show_heard()
@@ -541,10 +541,13 @@ class TurnRunner:
             self.record["voice"] = name
             await self._say_and_end(f"This is voice {_NUMBER_WORDS.get(place, place)} of {_NUMBER_WORDS.get(total, total)}. Say change your voice to hear the next one.")
             return True
-        if command.kind == "lights":
-            result = await registry.run(context, "lights_power", {"lights": list(command.lights), "on": command.on})
+        if command.kind in ("lights", "tv"):
+            if command.kind == "tv":
+                result = await registry.run(context, "tv_power", {"on": command.on})
+            else:
+                result = await registry.run(context, "lights_power", {"lights": list(command.lights), "on": command.on})
             if result.is_error:
-                return False
+                return False  # Claude takes the words and says what went wrong
             await self._say_and_end(QUICK_DONE)
             return True
         arguments: dict[str, Any] = {"action": command.action}

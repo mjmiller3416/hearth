@@ -1,6 +1,7 @@
 """Commands that need no thinking: done at once, without asking Claude.
 
-"Pause", "next song", "turn it up", "what time is it", "turn off the kitchen lights". Asking
+"Pause", "next song", "turn it up", "what time is it", "turn off the kitchen lights", "turn
+the TV on". Asking
 Claude for these cost two to four seconds and, when speech to text or the model slipped, did
 something else ("pause" once started a new playlist). Here the words either match a pattern
 exactly, and the one thing they mean is done, or they don't match and Claude gets them as
@@ -116,14 +117,23 @@ _EVERYWHERE = frozenset({"all", "all the", "every", "house", "whole house", "hom
 _NOT_A_ROOM = re.compile(r"\b(?:and|then|but|to|at|in|when|if|timer|minutes?|hours?|percent|red|blue|green|color|bright|dim)\b")
 
 
+#: The living room TV, as speech to text writes it ("TV", "T.V.", "the telly").
+_TV = r"(?:the )?(?:living room )?(?:tv|t v|television|telly)"
+_TV_ON_OFF: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"(?:turn|switch|shut|put|power) {_ON_OFF} {_TV}"),
+    re.compile(rf"(?:turn|switch|shut|put|power) {_TV} {_ON_OFF}"),
+    re.compile(rf"{_TV} {_ON_OFF}"),
+)
+
+
 @dataclass(frozen=True)
 class Quick:
     """One thing to do at once.
 
     `kind`: "music" (`action`: pause, resume, next, previous), "volume" (`action`: louder,
     quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: the words said for
-    them, such as ("kitchen lights",), or ("all",)), "time", "date", or "nothing" (the person
-    took it back).
+    them, such as ("kitchen lights",), or ("all",)), "tv" (`on`), "time", "date", or "nothing"
+    (the person took it back).
     """
 
     kind: str
@@ -179,6 +189,10 @@ def match(words: str) -> Quick | None:
         return Quick("voice", "next")
     if _VOICE_BACK.fullmatch(text):
         return Quick("voice", "previous")
+    for pattern in _TV_ON_OFF:
+        found = pattern.fullmatch(text)
+        if found:
+            return Quick("tv", on=found.group("on") == "on")
     for pattern in _LIGHTS:
         found = pattern.fullmatch(text)
         if not found:
@@ -196,6 +210,9 @@ def match(words: str) -> Quick | None:
     return None
 
 
+#: Commands that only work a device: taken from overheard words and behind stray words too.
+DEVICE_KINDS = frozenset({"music", "volume", "lights", "tv"})
+
 #: How many words may be dropped from the front in `match_tail`.
 MAX_STRAY_WORDS = 3
 
@@ -212,7 +229,7 @@ def match_tail(words: str) -> Quick | None:
     parts = tidy(words).split()
     for drop in range(1, min(MAX_STRAY_WORDS, len(parts) - 1) + 1):
         found = match(" ".join(parts[drop:]))
-        if found is not None and found.kind in ("music", "volume", "lights"):
+        if found is not None and found.kind in DEVICE_KINDS:
             return found
     return None
 

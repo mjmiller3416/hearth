@@ -1,4 +1,4 @@
-"""Command line: `python -m ember_bridge [run | token | check | adopt <name>]`.
+"""Command line: `python -m ember_bridge [run | token | check | adopt <name> | tv-pair <ip> | tv-pin <PIN>]`.
 
 * `run` (the default): serve turns until stopped. This is what the systemd unit starts.
 * `token`: put a new random bridge token in the config file and print ONLY its SHA-256
@@ -7,6 +7,9 @@
   Voice PE pucks) and say what is ready. Prints no secrets.
 * `adopt <name>`: give the Voice PE puck called `<name>` in the config its API encryption
   key, and save the key in the config (docs/ember-satellite.md). The key is never printed.
+* `tv-pair <ip>`: ask the living room TV (VIZIO SmartCast) to show a pairing PIN.
+  `tv-pin <PIN>`: finish with the PIN it shows; the token goes into the TV's own file
+  (`tv_file`, set in the config if it wasn't) and is never printed.
 """
 
 from __future__ import annotations
@@ -98,6 +101,22 @@ async def _check(config: Config, log: EmberLogger) -> int:
         # Not an error: the first start downloads it.
         log.warning("check.stt", ready=False, detail=f"{config.stt_model} isn't downloaded yet; the first start fetches it")
 
+    from .tv import Television
+
+    tv = Television(config.tv_file, log)
+    if tv.configured:
+        from .tv import TvError
+
+        try:
+            state = await tv.status()
+            log.info("check.tv", ready=True, detail=f"paired; {'on' if state['on'] else 'off'}" + ("" if state.get("answering", True) else ", not answering (asleep in Eco mode?)"))
+        except TvError as exc:
+            log.warning("check.tv", ready=False, detail=str(exc))
+        finally:
+            await tv.aclose()
+    else:
+        log.info("check.tv", ready=False, detail="not paired: the TV tools say how (tv-pair <ip>, then tv-pin <PIN>)")
+
     log.info("check.lights", ready=bool(config.govee_api_key), detail="Govee key set" if config.govee_api_key else "no govee_api_key: the light tools will say the lights aren't set up")
 
     # Who is speaking: optional. Without it every turn simply has no recognised speaker.
@@ -162,11 +181,42 @@ def _usage(config: Config, log: EmberLogger, what: str, days: list[str], last: i
     return 0
 
 
+def _tv_file(config: Config) -> Path:
+    """The TV's pairing file: `tv_file` from the config, else tv.json beside the config."""
+    return Path(config.tv_file).expanduser() if config.tv_file else config_path().parent / "tv.json"
+
+
+def _tv_pair(config: Config, log: EmberLogger, command: str, value: str) -> int:
+    """`tv-pair <ip>` puts a PIN on the TV; `tv-pin <PIN>` finishes and turns the TV tools on."""
+    from .config import read_raw, write_raw
+    from .tv import TvError, pair_finish, pair_start
+
+    path = _tv_file(config)
+    if not value:
+        sys.stderr.write("tv-pair <the TV's address>, then tv-pin <the PIN it shows>\n")
+        return 2
+    try:
+        if command == "tv-pair":
+            asyncio.run(pair_start(value, path))
+            sys.stdout.write("The TV should now show a PIN. Finish with: python -m ember_bridge tv-pin <PIN>\n")
+            return 0
+        asyncio.run(pair_finish(value, path))
+    except TvError as exc:
+        log.error("tv.pair", detail=str(exc))
+        return 1
+    if not config.tv_file:
+        raw = read_raw()
+        raw["tv_file"] = str(path)
+        write_raw(raw)
+    sys.stdout.write(f"Paired. The token is in {path}. Restart the bridge so Penelope picks it up.\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = argparse.ArgumentParser(prog="python -m ember_bridge", description="Ember's bridge for Hearth.")
-    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "face-model", "usage"))
-    parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config. For usage: `replay`")
+    parser.add_argument("command", nargs="?", default="run", choices=("run", "token", "check", "adopt", "voice-model", "face-model", "usage", "tv-pair", "tv-pin"))
+    parser.add_argument("name", nargs="?", default="", help="for adopt: the puck's name in the config. For usage: `replay`. For tv-pair: the TV's address; for tv-pin: its PIN")
     parser.add_argument("--day", action="append", default=[], help="for usage: a day (YYYY-MM-DD); may be given more than once")
     parser.add_argument("--last", type=int, default=0, help="for usage: only the last N lines")
     args = parser.parse_args(argv)
@@ -197,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if install_face_model(Path(config.face_model), log) else 1
     if args.command == "usage":
         return _usage(config, log, args.name, args.day, args.last)
+    if args.command in ("tv-pair", "tv-pin"):
+        return _tv_pair(config, log, args.command, args.name)
     if args.command == "adopt":
         if not args.name:
             log.error("adopt.no_name", detail="say which puck: python -m ember_bridge adopt <name>")

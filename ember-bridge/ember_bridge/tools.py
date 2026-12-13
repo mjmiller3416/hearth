@@ -5,6 +5,7 @@ Two families (docs/ember.md, "Tools Claude gets"):
 * Hearth's own, fetched from the hub (`GET /api/ember/bridge/tools`) and run there
   (`POST`, with the turn's id). The hub's answer, refusals included, is handed to Claude as is.
 * The lights (Govee), run in the bridge.
+* The living room TV (tv.py), run in the bridge: whether it is on, and on or off.
 * The request box (requests.py), when it is set up: one tool that writes a problem or an idea
   down for the home server to work on.
 
@@ -23,6 +24,7 @@ from .hub import HubClient, HubRefused, HubUnavailable
 from .log import EmberLogger
 from .mcp_server import McpSession, ToolResult
 from .requests import REQUEST_TOOL_NAMES, RequestBox
+from .tv import Television, TvError
 from .wall import WallVolume
 
 #: A turn may make this many tool calls before the rest are refused (a runaway loop guard).
@@ -101,6 +103,24 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+#: The TV tools. Offered whether or not the TV is paired: without it each answers how to pair it.
+TV_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "tv_status",
+        "title": "Checking the TV",
+        "description": "Whether the living room TV is on.",
+        "inputSchema": _schema({}, []),
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "tv_power",
+        "title": "Switching the TV",
+        "description": "Turn the living room TV on or off. Nothing else about the TV (inputs, apps, its volume) can be changed.",
+        "inputSchema": _schema({"on": {"type": "boolean", "description": "true = on, false = off"}}, ["on"]),
+        "annotations": {"readOnlyHint": False},
+    },
+]
+
 #: The wall's own music player, as Hearth names it (`SCREEN_SPEAKER_NAMES.wall`).
 WALL_SPEAKER = "Hearth Wall"
 #: `control_music` actions that are about loudness: with the wall's volume set up they
@@ -112,7 +132,8 @@ SILENT_MUSIC_TOOLS = frozenset({"play_music", "control_music"})
 
 _LIGHT_NAMES = frozenset(tool["name"] for tool in LIGHT_TOOLS)
 #: Names the bridge runs itself: a tool from the hub with one of these names is left out.
-_OWN_NAMES = _LIGHT_NAMES | REQUEST_TOOL_NAMES
+_TV_NAMES = frozenset(tool["name"] for tool in TV_TOOLS)
+_OWN_NAMES = _LIGHT_NAMES | _TV_NAMES | REQUEST_TOOL_NAMES
 
 
 @dataclass
@@ -168,12 +189,15 @@ class ToolRegistry:
         log: EmberLogger,
         requests: RequestBox | None = None,
         wall: WallVolume | None = None,
+        tv: Television | None = None,
     ) -> None:
         self.hub = hub
         self.govee = govee
         self.log = log
         #: The wall tablet's volume. Not set up (the default): loudness is the music's own.
         self.wall = wall or WallVolume("", log)
+        #: The living room TV. Not set up (the default): its tools say how to pair it.
+        self.tv = tv or Television("", log)
         #: The speaker the music was last sent to, as Hearth named it (None: not known, so
         #: the wall's). Music carried to another speaker keeps its own volume control.
         self.music_speaker: str | None = None
@@ -184,10 +208,10 @@ class ToolRegistry:
         self.loaded = False
 
     def descriptors(self) -> list[dict[str, Any]]:
-        """Every tool in MCP's shape: Hearth's, then the lights, then the request box when it is
-        set up. A Hearth tool can't shadow one of the bridge's own."""
+        """Every tool in MCP's shape: Hearth's, then the lights, the TV, then the request box when
+        it is set up. A Hearth tool can't shadow one of the bridge's own."""
         hearth = [hub_tool_to_mcp(t) for t in self._hub_tools if t["name"] not in _OWN_NAMES]
-        return hearth + [dict(tool) for tool in LIGHT_TOOLS] + self.requests.tools()
+        return hearth + [dict(tool) for tool in (*LIGHT_TOOLS, *TV_TOOLS)] + self.requests.tools()
 
     def version(self) -> str:
         """Changes whenever the list does (a Claude process started on an older list is replaced)."""
@@ -227,6 +251,8 @@ class ToolRegistry:
         result: ToolResult | None = None
         if name in _LIGHT_NAMES:
             result = await self._light(name, arguments)
+        elif name in _TV_NAMES:
+            result = await self._tv(name, arguments)
         elif name in REQUEST_TOOL_NAMES:
             result = self.requests.add(arguments, turn.turn, turn.device)
         elif (
@@ -284,6 +310,17 @@ class ToolRegistry:
             "This was NOT done. Tell the person plainly; do not say it worked.",
             True,
         )
+
+    async def _tv(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Run a TV tool."""
+        try:
+            if name == "tv_status":
+                return ToolResult(_as_text(await self.tv.status()))
+            if not isinstance(arguments.get("on"), bool):
+                return ToolResult("Say whether the TV should be on (true) or off (false).", True)
+            return ToolResult(_as_text(await self.tv.set_power(arguments["on"])))
+        except TvError as exc:
+            return ToolResult(str(exc), True)
 
     async def _light(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Run a light tool."""

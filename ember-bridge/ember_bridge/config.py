@@ -174,6 +174,11 @@ class Config:
     #: (`tablet_ip`, `remote_admin_password`). With it "louder" and a puck's dial change the
     #: tablet's own volume, which is what the Bluetooth speaker follows. Empty: music's only.
     wall_file: str = ""
+
+    # --- the living room TV (ember_bridge/tv.py) ---
+    #: The JSON file the TV's pairing wrote (`python -m ember_bridge tv-pair <ip>`, then
+    #: `tv-pin <PIN>`, which also sets this). Empty: the TV tools say how to pair it.
+    tv_file: str = ""
     #: The face detector for the camera check (ember_bridge/faces.py), which also needs
     #: `wall_file`. Missing: no check, and Settings says the home server isn't watching.
     face_model: str = DEFAULT_FACE_MODEL

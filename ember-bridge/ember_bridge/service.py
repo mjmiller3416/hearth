@@ -25,6 +25,7 @@ from .mcp_server import McpServer
 from .stt import Transcriber
 from .requests import RequestBox
 from .tools import ToolRegistry
+from .tv import Television
 from .tts import VoiceClient
 from .turn import Hearing, Parts, TurnRunner
 from .usage import UsageLog
@@ -116,7 +117,9 @@ class Bridge:
         self.wall = WallVolume(config.wall_file, log)
         #: The wall's camera check (ember_bridge/faces.py); not set up without `wall_file` and its model.
         self.faces = FaceCheck(self.hub, self.wall, Path(config.face_model), log)
-        self.registry = ToolRegistry(self.hub, self.govee, log, RequestBox(config.requests_dir, log), self.wall)
+        #: The living room TV (ember_bridge/tv.py); its tools say how to pair it until `tv_file` is set.
+        self.tv = Television(config.tv_file, log)
+        self.registry = ToolRegistry(self.hub, self.govee, log, RequestBox(config.requests_dir, log), self.wall, self.tv)
         #: The record of real use (ember_bridge/usage.py); keeps nothing unless `usage_dir` is set.
         self.usage = UsageLog(config.usage_dir, config.usage_days, log)
         self.mcp = McpServer(self.registry.call, log)
@@ -199,6 +202,7 @@ class Bridge:
         await self.voice.aclose()
         await self.govee.aclose()
         await self.wall.aclose()
+        await self.tv.aclose()
         await self.hub.aclose()
         self.log.info("bridge.stop", turns=self.turns_taken)
 

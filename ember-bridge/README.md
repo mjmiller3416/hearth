@@ -120,6 +120,7 @@ keys. Every key is optional except `bridge_token`. Restart the service after a c
 | `usage_dir` | unset | Keep a record of real use here: one line per turn and per puck run, with the recording. See The record of use. Unset: nothing is kept. |
 | `usage_days` | `30` | How many days of that record are kept. |
 | `wall_file` | unset | The wall tablet's settings file (`tablet_ip`, `remote_admin_password`, as `~/.config/hearth-wall/config.json` has them). Set: "louder", "quieter", "volume five" and a puck's dial change the tablet's own volume, so there is one volume for everything its speaker plays. Unset: they change the music's volume only. |
+| `tv_file` | unset | The living room TV's pairing file, written and set by `tv-pin` (see The living room TV). Unset: the TV tools say how to pair it. |
 | `voice_choices` | unset | Voices the family can step through by saying "change your voice": names on the voice worker, separated by commas. The one chosen is kept in the state folder and wins over `voice`. |
 
 ## The record of use
@@ -194,7 +195,7 @@ piece.
 Since 2026-12-13, with `stt_device: "cuda"`, speech to text takes about 0.12 seconds instead
 of 0.65 to 1.8, a puck's run works the words out while its recording travels to the hub and
 back, and the plain commands in `ember_bridge/quick.py` (pause, skip, louder, the time, a
-room's lights, the Christmas lights) are done without Claude at all.
+room's lights, the Christmas lights, the TV on or off) are done without Claude at all.
 
 Three things keep it quick: a Claude process is started the moment a turn arrives, while
 the recording is still being transcribed, and is then kept for the conversation; the voice
@@ -212,6 +213,7 @@ Each conversation gets its own `claude` process, started with a closed set of to
 
 - Hearth's own tools, exactly as Hearth lists them, run by Hearth with the turn's id;
 - five tools for the lights;
+- two for the living room TV (`tv_status`, `tv_power`: on or off, nothing else);
 - Claude Code's built-in web search and web page reader.
 
 Nothing else: no shell, no file tools, no subagents, no skills, no user or project
@@ -239,6 +241,34 @@ has to be handed to another program.
 A conversation is kept for 10 minutes after its last turn, then dropped. At most four
 Claude processes are kept (about 150 MB each); a conversation that loses its process gets a
 new one that is told the last few exchanges.
+
+## The living room TV (VIZIO)
+
+`ember_bridge/tv.py` talks to the TV's own SmartCast API on the home network
+(`https://<tv>:7345`, self-signed). Penelope can say whether it is on and turn it on or
+off; "turn on the TV" / "TV off" are done without Claude. Nothing else about the TV
+(inputs, apps, its volume) is within reach.
+
+Pairing, once, with the TV on and someone in front of it:
+
+1. `python -m ember_bridge tv-pair 192.168.1.209` (the TV's address): the TV shows a PIN.
+2. `python -m ember_bridge tv-pin <PIN>`: the token, the TV's MACs and its broadcast
+   address go into `tv.json` beside the config (owner-only) and `tv_file` is set in the
+   config. Restart the service.
+
+Until then the TV tools answer that it isn't set up and how. `check` says whether it is
+paired and on. The TV shows "Penelope" in its paired devices; removing her there means
+pairing again.
+
+Facts (the household's TV, 2026-12-13): model VQM65C-1004, SmartCast API 3.7.3, at
+192.168.1.209 (MAC 24:ee:5d:19:c1:aa; give it a DHCP reservation, the address is in
+`tv.json`). Whether it is on (`/state/device/power_mode`) reads without pairing; the power
+keys (`/key_command/`, codeset 11, code 1 on, 0 off) need the token in the `AUTH` header.
+Turned off, the TV leaves the network about 16 to 18 seconds later (Eco power mode). "On"
+then sends a Wake-on-LAN packet to its Wi-Fi MAC (to its address and to 192.168.1.255,
+UDP 9 and 7), which turns it on, picture and all; it answers again in about 4 seconds and
+the whole command takes about 6. That goes straight out of WSL (its NAT passes it; checked
+2026-12-13). Within those first seconds after "off" the power key is used instead.
 
 ## Lights (Govee)
 

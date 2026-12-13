@@ -4,8 +4,8 @@ She is called **Penelope** (renamed from Ember on 2026-12-09 at the family's
 request; the code, routes and this contract still say "ember"). "Penelope" is
 the household's replacement for Alexa. You talk to a screen (the
 wall, or a phone), Ember answers out loud and does the thing: the calendar,
-chores, dinner, the shopping list, school, the weather, timers, the lights, a
-question from the web.
+chores, dinner, the shopping list, school, the weather, timers, the lights, the
+living room TV, a question from the web.
 
 This file is the contract between the two halves. Change both together.
 
@@ -215,8 +215,12 @@ an MCP tool: voice data never goes to ChatGPT.
    smart plug named as lights (the Christmas lights) are listed too, on and
    off only. A light's exact name picks it alone; a room picks every light
    in it.
-3. **The web**: Claude Code's own `WebSearch` and `WebFetch`.
-4. **The request box** (in the bridge, only when `requests_dir` is set):
+3. **The TV** (in the bridge, the VIZIO's own SmartCast API on the home
+   network, 2026-12-13): `tv_status` and `tv_power` (on or off, nothing
+   else). Needs a one-time pairing (`tv-pair`, `tv-pin`; ember-bridge README);
+   without it the tools say how.
+4. **The web**: Claude Code's own `WebSearch` and `WebFetch`.
+5. **The request box** (in the bridge, only when `requests_dir` is set):
    `send_request` writes a problem or an idea someone told her into a folder on
    the home server. It starts nothing and reaches nothing. A separate job picks
    the file up (`ember-bridge/request-box/README.md`).

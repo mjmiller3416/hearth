@@ -38,7 +38,7 @@ import pytest
 from ember_bridge.config import Config
 from ember_bridge.log import EmberLogger
 from ember_bridge.requests import REQUEST_TOOLS
-from ember_bridge.tools import LIGHT_TOOLS
+from ember_bridge.tools import LIGHT_TOOLS, TV_TOOLS
 from ember_bridge.tts import VoiceClient
 from conftest import BridgeThread
 from fake_hub import FakeHub
@@ -306,7 +306,7 @@ def test_the_tool_set_is_closed(real: Real) -> None:
     bridge = real.running.bridge
     assert bridge is not None
     hub_tools = [tool["name"] for tool in real.hub.tools]
-    light_tools = [tool["name"] for tool in (*LIGHT_TOOLS, *REQUEST_TOOLS)]
+    light_tools = [tool["name"] for tool in (*LIGHT_TOOLS, *TV_TOOLS, *REQUEST_TOOLS)]
     allowed_names = {"WebSearch", "WebFetch", *hub_tools, *light_tools}
     expected = {"WebSearch", "WebFetch", *(f"mcp__ember__{name}" for name in (*hub_tools, *light_tools))}
 

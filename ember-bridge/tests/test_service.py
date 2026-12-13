@@ -78,8 +78,11 @@ def test_hearths_tools_are_offered_as_they_are_and_run_through_the_hub(hub: Fake
         bridge = running.bridge
         assert bridge is not None and running.loop is not None
         offered = {tool["name"]: tool for tool in bridge.registry.descriptors()}
-        # Hearth's two (from the fake hub), then the five light tools.
-        assert list(offered) == ["get_shopping_list", "add_shopping_item", "lights_list", "lights_power", "lights_brightness", "lights_color", "lights_color_temperature"]
+        # Hearth's two (from the fake hub), then the five light tools and the two TV tools.
+        assert list(offered) == [
+            "get_shopping_list", "add_shopping_item", "lights_list", "lights_power", "lights_brightness", "lights_color",
+            "lights_color_temperature", "tv_status", "tv_power",
+        ]  # fmt: skip
         assert offered["add_shopping_item"]["inputSchema"] == hub.tools[1]["input_schema"]
         assert offered["add_shopping_item"]["description"] == hub.tools[1]["description"]
         assert offered["get_shopping_list"]["annotations"] == {"readOnlyHint": True}
@@ -113,6 +116,9 @@ def test_hearths_tools_are_offered_as_they_are_and_run_through_the_hub(hub: Fake
         # The lights with no key: a plain answer, and Govee is never called.
         lights = call("lights_power", {"lights": ["all"], "on": True}, TurnContext(turn_id="t_l"))
         assert lights.is_error and "aren't set up" in lights.text
+        # The TV not paired: how to pair it.
+        tv = call("tv_power", {"on": True}, TurnContext(turn_id="t_tv"))
+        assert tv.is_error and "isn't set up" in tv.text and "tv-pair" in tv.text
 
 
 def test_thinking_labels() -> None:
