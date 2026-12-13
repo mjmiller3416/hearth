@@ -89,12 +89,15 @@ function TodoTile({
   row,
   color,
   ink,
+  dense,
   onComplete,
 }: {
   row: ChoreRowState;
   color: string;
   /** The text color on the member color (for the picture on its colored square). */
   ink: string;
+  /** A long list: smaller tiles so a day's worth fits the wall without scrolling. */
+  dense: boolean;
   onComplete: () => void;
 }) {
   const { chore, error } = row;
@@ -104,20 +107,28 @@ function TodoTile({
         type="button"
         onClick={onComplete}
         aria-label={`Complete: ${chore.name}`}
-        className="paper group flex min-h-[4.75rem] w-full animate-rise items-center gap-3.5 rounded-[1.4rem] px-3.5 py-3 text-left shadow-[0_0.6rem_1.4rem_-0.9rem_rgba(6,10,40,0.55)] transition-transform active:scale-[0.97] wide:min-h-[6rem] wide:gap-4 wide:px-4"
+        className={`paper group flex w-full animate-rise items-center gap-3.5 rounded-[1.4rem] px-3.5 text-left shadow-[0_0.6rem_1.4rem_-0.9rem_rgba(6,10,40,0.55)] transition-transform active:scale-[0.97] wide:gap-3.5 wide:px-3.5 ${
+          dense ? "min-h-[4rem] py-2 wide:min-h-[4.25rem]" : "min-h-[4.75rem] py-3 wide:min-h-[6rem] wide:gap-4 wide:px-4"
+        }`}
       >
         <span
-          className="flex size-12 shrink-0 items-center justify-center rounded-2xl shadow-[inset_0_-0.2rem_0_rgba(0,0,0,0.12)] wide:size-14"
+          className={`flex shrink-0 items-center justify-center rounded-2xl shadow-[inset_0_-0.2rem_0_rgba(0,0,0,0.12)] ${
+            dense ? "size-11" : "size-12 wide:size-14"
+          }`}
           style={{ backgroundColor: `var(${colorVar(color)})`, color: ink }}
           aria-hidden
         >
-          <NameIcon name={chore.name} kind="chore" className="size-7 wide:size-8" />
+          <NameIcon name={chore.name} kind="chore" className={dense ? "size-6" : "size-7 wide:size-8"} />
         </span>
-        <span className="min-w-0 flex-1 text-balance font-display text-lead font-medium leading-snug text-fg">
+        <span
+          className={`min-w-0 flex-1 text-balance font-display font-medium leading-snug text-fg ${dense ? "text-body" : "text-lead"}`}
+        >
           {chore.name}
         </span>
         <span
-          className="flex size-11 shrink-0 items-center justify-center rounded-full transition-[transform,background-color] group-active:scale-90 wide:size-12"
+          className={`flex shrink-0 items-center justify-center rounded-full transition-[transform,background-color] group-active:scale-90 ${
+            dense ? "size-10" : "size-11 wide:size-12"
+          }`}
           style={{ boxShadow: `inset 0 0 0 3px ${deep(color)}` }}
           aria-hidden
         >
@@ -238,6 +249,9 @@ export function KidChoreBoard({
   const todo = chores.filter((c) => !c.done);
   const done = chores.filter((c) => c.done);
   const allDone = chores.length > 0 && todo.length === 0;
+  // Real lists run to ten or more chores a kid (2026-12-13): past six, tiles
+  // shrink so two kids' days fit the wall side by side.
+  const dense = todo.length > (roomy ? 12 : 6);
 
   const status =
     chores.length === 0
@@ -280,7 +294,7 @@ export function KidChoreBoard({
           <AllDone name={kid.name} color={kid.color} ink={ink} />
         ) : (
           <ul
-            className="grid gap-3"
+            className={`grid ${dense ? "gap-2.5" : "gap-3"}`}
             style={{
               gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${roomy ? "17rem" : "15rem"}), 1fr))`,
             }}
@@ -291,6 +305,7 @@ export function KidChoreBoard({
                 row={row}
                 color={kid.color}
                 ink={ink}
+                dense={dense}
                 onComplete={() => onComplete(row.chore)}
               />
             ))}

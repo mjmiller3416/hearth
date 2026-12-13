@@ -18,7 +18,9 @@ import { Button } from "@/components/ui/Button";
 // queue, no count, no "up next", no progress. If a change to these components
 // makes the amount of undone work visible, that change is wrong.
 
-/** "Whole house" or one room. Rooms are places, so the pills stay neutral. */
+/** "Whole house" or one room. Rooms are places, so the pills stay neutral. On a
+ * wide screen they wrap (the family has nine rooms; a strip that scrolls
+ * sideways hides most of them on the wall). */
 export function RoomPicker({
   rooms,
   activeRoomId,
@@ -35,7 +37,7 @@ export function RoomPicker({
   const bubble = (active: boolean) =>
     `flex size-8 items-center justify-center rounded-full ${active ? "bg-[rgba(20,26,51,0.08)]" : "bg-fill-2"}`;
   return (
-    <div className="scroll-strip -mx-4 flex items-center gap-2 px-4 wide:mx-0 wide:px-0" role="group" aria-label="Room">
+    <div className="scroll-strip -mx-4 flex items-center gap-2 px-4 wide:mx-0 wide:flex-wrap wide:px-0" role="group" aria-label="Room">
       <button
         type="button"
         aria-pressed={activeRoomId === null}

@@ -6,6 +6,7 @@ import {
   Bird,
   Blocks,
   BookOpen,
+  Boxes,
   BrushCleaning,
   Car,
   Cat,
@@ -17,18 +18,24 @@ import {
   Footprints,
   Home,
   Lamp,
+  Microwave,
   Music,
+  PaintBucket,
   PawPrint,
   Rabbit,
   Recycle,
   Shirt,
   Smile,
+  SoapDispenserDroplet,
   Sofa,
   Sparkles,
+  SprayCan,
   Sprout,
+  Toilet,
   Trash2,
   UtensilsCrossed,
   WashingMachine,
+  Wind,
   type LucideIcon,
 } from "lucide-react";
 
@@ -39,32 +46,43 @@ import {
 //
 // Order matters: the first rule whose words appear wins, so the specific words
 // come before the general ones ("brush teeth" is teeth, not cleaning; "feed
-// the dog" is the dog, not a generic pet).
+// the dog" is the dog, not a generic pet; "clean the toilet" is the toilet).
+// Whole words only where a prefix would mislead: "bath" is not "bathroom"
+// ("mop the bathroom floor" is the mop), "read" is not "ready". The rules
+// were checked against the family's real chore names on 2026-12-13.
 
 type Rule = [RegExp, LucideIcon];
 
 const CHORE_RULES: Rule[] = [
   [/\b(teeth|tooth|floss)/, Smile],
+  [/\btoilet/, Toilet],
+  [/\bmicrowave/, Microwave],
+  [/\b(mirror|window|glass)/, SprayCan],
+  [/\bsink\b|\bcounters?\b/, SoapDispenserDroplet],
   [/\b(dog|puppy|walk the)/, Dog],
-  [/\b(cat|kitty|litter)/, Cat],
-  [/\b(fish|aquarium|tank)/, Fish],
-  [/\b(bird|chicken|egg)/, Bird],
+  [/\b(cat|kitty|litter)\b/, Cat],
+  [/\b(fish|aquarium)\b/, Fish],
+  [/\b(bird|chicken|eggs?)\b/, Bird],
   [/\b(rabbit|bunny|hamster|guinea|gerbil)/, Rabbit],
-  [/\b(feed|pet)/, PawPrint],
-  [/\bbed\b|\bbeds\b|pillow|sheets/, BedDouble],
-  [/\b(shower|bath|wash (your )?(hair|face|hands))/, Bath],
-  [/\b(laundry|clothes|socks|shirt|hamper|pajama|dress)/, Shirt],
-  [/\b(dish|dishes|plate|table|dinner|lunch|breakfast|dishwasher|cup)/, UtensilsCrossed],
-  [/\b(recycl)/, Recycle],
-  [/\b(trash|garbage|rubbish|bin)/, Trash2],
+  [/\b(feed|pets?)\b/, PawPrint],
+  [/\bbeds?\b|pillow|sheets/, BedDouble],
+  [/\b(shower|bath|bathe|wash (your )?(hair|face|hands))\b/, Bath],
+  [/\b(laundry|clothes|socks|shirt|hamper|pajamas?|dress)\b/, Shirt],
+  [/\b(dish|dishes|plate|table|dinner|lunch|breakfast|dishwasher|cups?)\b/, UtensilsCrossed],
+  [/\brecycl/, Recycle],
+  [/\b(trash|garbage|rubbish|bins?)\b/, Trash2],
   [/\b(toy|toys|lego|blocks|games?)\b/, Blocks],
-  [/\b(homework|backpack|school|bag|lunchbox)/, Backpack],
-  [/\b(read|reading|book|books)/, BookOpen],
-  [/\b(plant|plants|water the|garden|flower|weed)/, Sprout],
-  [/\b(shoe|shoes|boots|coat)/, Footprints],
-  [/\b(piano|music|practice|guitar|violin|instrument)/, Music],
-  [/\b(exercise|stretch|run|workout|outside|play outside)/, Dumbbell],
-  [/\b(vacuum|sweep|mop|clean|tidy|wipe|dust|pick up)/, BrushCleaning],
+  [/\b(homework|backpack|school|bag|lunchbox)\b/, Backpack],
+  [/\b(read|reading|book|books)\b/, BookOpen],
+  [/\b(plants?|water the|garden|flowers?|weeds?)\b/, Sprout],
+  [/\b(shoes?|boots|coats?)\b/, Footprints],
+  [/\b(piano|music|practice|guitar|violin|instrument)\b/, Music],
+  [/\b(exercise|stretch|run|workout|play outside)\b/, Dumbbell],
+  [/\bdoors?\b|handle/, DoorOpen],
+  [/\b(organi[sz]e|sort|put away)\b/, Boxes],
+  [/\bmop/, PaintBucket],
+  [/\bvacuum/, Wind],
+  [/\b(sweep|clean|tidy|wipe|dust|pick up|scrub)\b/, BrushCleaning],
 ];
 
 const ROOM_RULES: Rule[] = [
