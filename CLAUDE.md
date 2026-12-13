@@ -62,7 +62,7 @@ Run from PowerShell, or from WSL as
   return, covered allowance) in a desktop browser, set
   `localStorage["hearth.device"]="wall"`; `hearth.theme` is `light`/`dark`,
   `hearth.lens` a member key, `hearth.screenOff` `"HH:MM-HH:MM"`,
-  `hearth.emberWake` `on`. For Ember, launch Chrome with
+  `hearth.emberWake` `on`, `hearth.speakerAwake` `off` to stop the keep-awake sound. For Ember, launch Chrome with
   `--use-fake-ui-for-media-stream --use-fake-device-for-media-stream
   --use-file-for-fake-audio-capture=<wav>` and run a stand-in bridge against the
   dev server (set `HEARTH_EMBER_BRIDGE_SHA256` to its token's digest).
@@ -580,6 +580,15 @@ them is a decision Mitchell has not made (spec D13).
 - Its touchscreen takes a pen, so the browser reports `any-pointer: fine` and
   `useDeviceClass()` guessed "personal". The wall's `hearth.device` is set to
   `wall` (2026-12-09); a reset tablet needs it again.
+- The WONDERBOOM switches itself off 15 minutes after the sound stops (its own
+  rule, no setting; seen twice in the tablet's Bluetooth log, 2026-12-11/12)
+  and only its button brings it back. So a wall-class screen never stops making
+  sound: `src/lib/speakerKeeper.ts` (a 25 Hz tone at -30 dBFS plus hiss at
+  -66 dBFS, its own AudioContext, checked every minute), mounted by
+  `SpeakerKeeper` in `ScreenKeepers.tsx`, on unless `hearth.speakerAwake` is
+  `off` (Settings, This screen). It runs through the screen's off hours too.
+  The speaker must stay plugged in. To see the link:
+  `adb shell dumpsys bluetooth_manager | grep -E "rec\[.*(CONNECTION|AUDIO)_STATE"`.
 - Sound goes to a paired WONDERBOOM 4 (Bluetooth, music profile only). An open
   microphone WITH echo cancellation puts Android in call mode and pulls every
   sound back to the built-in speaker, so on the wall the microphone opens

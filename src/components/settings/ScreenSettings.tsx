@@ -52,6 +52,7 @@ export function ScreenSettings() {
   const forced = usePref("device") ?? "auto";
   const device = useDeviceClass();
   const schedule = parseScreenSchedule(usePref("screenOff"));
+  const speakerAwake = usePref("speakerAwake") !== "off";
 
   return (
     <div className="flex flex-col gap-5">
@@ -127,6 +128,24 @@ export function ScreenSettings() {
             : "Off: this screen stays on around the clock."}
         </p>
       </div>
+
+      {device === "wall" && (
+        <div className="flex flex-col gap-2 border-t border-line pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-body text-fg">Keep the speaker awake</span>
+            <Toggle
+              label="Keep the speaker awake"
+              on={speakerAwake}
+              onChange={(on) => setPref("speakerAwake", on ? null : "off")}
+            />
+          </div>
+          <p className="text-small text-fg-faint">
+            {speakerAwake
+              ? "This screen always plays a sound too quiet and too low to hear, so a Bluetooth speaker that switches itself off after a few quiet minutes stays on and ready. Keep the speaker plugged in: staying awake uses its battery."
+              : "Off: a Bluetooth speaker that switches itself off when it is quiet will do so, and needs its own button pressed to come back."}
+          </p>
+        </div>
+      )}
     </div>
   );
 }

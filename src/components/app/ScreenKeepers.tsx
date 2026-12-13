@@ -13,6 +13,7 @@ import {
   SCREEN_SLEEP_EVENT,
   SCREEN_WAKE_EVENT,
 } from "@/lib/screenSchedule";
+import { keepSpeakerAwake } from "@/lib/speakerKeeper";
 import { useIdleReset } from "@/hooks/useIdleReset";
 import { useClock } from "@/hooks/useNow";
 import { useTimeZone } from "@/components/common/TimeZone";
@@ -97,6 +98,25 @@ export function IdleHome() {
     },
     { timeoutMs: IDLE_HOME_MS, enabled: device === "wall" },
   );
+
+  return null;
+}
+
+/**
+ * A shared screen keeps its Bluetooth speaker awake (lib/speakerKeeper): the
+ * speaker switches itself off after 15 quiet minutes and only its own button
+ * brings it back. On unless Settings turned it off for this screen. Phones and
+ * laptops never do it.
+ */
+export function SpeakerKeeper() {
+  const device = useDeviceClass();
+  const choice = usePref("speakerAwake");
+  const on = device === "wall" && choice !== "off";
+
+  useEffect(() => {
+    keepSpeakerAwake(on);
+    return () => keepSpeakerAwake(false);
+  }, [on]);
 
   return null;
 }
