@@ -250,17 +250,21 @@ Run from PowerShell, or from WSL as
   alarm), server time used for the countdown.
 - Ember must never get the account's claude.ai connectors, an API key, the
   allowance or the photos. Its tool set is closed: Hearth's tools, the lights,
-  the TV's power, web search, and `send_request` (2026-12-12), which only
+  the TV (power, buttons, apps), web search, and `send_request` (2026-12-12), which only
   writes a request down for the request box below.
 - **The TV** (2026-12-13, Mitchell: "a way for Penelope to control the tv"):
   `ember-bridge/ember_bridge/tv.py`, the living room VIZIO (VQM65C-1004,
-  192.168.1.209) through its local SmartCast API, on/off and status only
-  (`tv_status`, `tv_power`; quick commands "turn on the TV"/"TV off"). Paired
+  192.168.1.209) through its local SmartCast API: power, remote buttons, the
+  family's apps, a Netflix title (deep link on a fresh start) and a YouTube
+  video (cast to its Chromecast, signed out); the ember-bridge README says what
+  each app can and can't do. Quick commands for power, pause/play, volume, mute
+  and "open <app>". The remote's arrows don't reach Netflix. Paired
   once with `python -m ember_bridge tv-pair <ip>` + `tv-pin <PIN>` (token in
   `tv.json` beside the bridge config, `tv_file`, with its MACs). Off, it
   leaves the network after ~17 s (Eco mode), so "on" is a Wake-on-LAN packet
-  sent straight from WSL (it works through WSL's NAT), then the power key if
-  it woke still off. Hearth itself has no TV route or page.
+  sent straight from WSL (it works through WSL's NAT). Never press power-on
+  while it is still going to sleep (sound came back without a picture): wait
+  for it to drop off, then wake it. Hearth itself has no TV route or page.
 - The bridge is `ember-bridge/` (Python, runs in WSL on headless-server; its
   README has install, config and service). Not part of the Next app or the
   Docker image (`.dockerignore`), and every file in it is LF (its own

@@ -20,3 +20,6 @@ nvidia-cudnn-cu12>=9.29
 # The wall's camera check (ember_bridge/faces.py): decodes Fully's stills and finds faces
 # (YuNet). Optional: without it there is no camera check. Written against 5.1.0.
 opencv-python-headless>=4.10
+# Playing a YouTube video on the living room TV (ember_bridge/tv.py, `cast_youtube`): its
+# built-in Chromecast. Imported only when a video is asked for. Written against 14.1.1.
+pychromecast>=14

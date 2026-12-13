@@ -245,9 +245,28 @@ new one that is told the last few exchanges.
 ## The living room TV (VIZIO)
 
 `ember_bridge/tv.py` talks to the TV's own SmartCast API on the home network
-(`https://<tv>:7345`, self-signed). Penelope can say whether it is on and turn it on or
-off; "turn on the TV" / "TV off" are done without Claude. Nothing else about the TV
-(inputs, apps, its volume) is within reach.
+(`https://<tv>:7345`, self-signed). Penelope's TV tools: `tv_status` (on, and the app on
+screen), `tv_power`, `tv_button` (play, pause, skip ahead/back, volume up/down, which the
+sound bar follows, mute, home, back, OK, arrows), `tv_open_app` (Netflix, YouTube, Prime
+Video, Disney+, Paramount+, Peacock, Max; turns the TV on first) and `tv_play` (a Netflix
+title or a YouTube video). Done without Claude: "turn the TV on/off", "pause/resume the
+TV" (or "the movie", "the show"), "turn the TV up/down" (three presses), "mute the TV",
+"open Netflix" / "put on Disney Plus".
+
+What works for titles, and what doesn't (each tried on the TV, 2026-12-13):
+
+- **Netflix**: opens on a title when it starts fresh with a deep link, so a running Netflix
+  is closed first through the TV's DIAL server (port 56789). Claude finds the title's number
+  with a web search (netflix.com/title/<n>). Netflix still asks whose profile it is.
+- **YouTube**: ignores links at launch and over DIAL; a video plays by casting it to the
+  TV's Chromecast (pychromecast, port 8009, about 8 s), signed out. The bridge finds the
+  video with YouTube's own search page (only the words are sent).
+- **Prime Video, Disney+, Paramount+, Peacock, Max**: open, but take no title yet. Their
+  launch addresses (`/app/current` shows them) may take one; untried.
+- **Profiles**: the remote's arrows don't reach Netflix (OK does), so Penelope can't pick a
+  profile there. Picking the speaker's profile elsewhere is untried.
+- The fast-forward key scrubs until play is pressed (Max), so `skip_ahead` presses play after
+  two seconds a press. There is no "next episode" key.
 
 Pairing, once, with the TV on and someone in front of it:
 
@@ -268,7 +287,9 @@ Turned off, the TV leaves the network about 16 to 18 seconds later (Eco power mo
 then sends a Wake-on-LAN packet to its Wi-Fi MAC (to its address and to 192.168.1.255,
 UDP 9 and 7), which turns it on, picture and all; it answers again in about 4 seconds and
 the whole command takes about 6. That goes straight out of WSL (its NAT passes it; checked
-2026-12-13). Within those first seconds after "off" the power key is used instead.
+2026-12-13). A TV switched off moments ago still answers "off" until it goes; "on" then waits for it to
+leave the network and wakes it. Pressing power-on in that window was ignored, and the
+Wake-on-LAN that followed brought back the sound without the picture (2026-12-13).
 
 ## Lights (Govee)
 

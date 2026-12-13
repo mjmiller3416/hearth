@@ -219,9 +219,11 @@ an MCP tool: voice data never goes to ChatGPT.
    off only. A light's exact name picks it alone; a room picks every light
    in it.
 3. **The TV** (in the bridge, the VIZIO's own SmartCast API on the home
-   network, 2026-12-13): `tv_status` and `tv_power` (on or off, nothing
-   else). Needs a one-time pairing (`tv-pair`, `tv-pin`; ember-bridge README);
-   without it the tools say how.
+   network, 2026-12-13): `tv_status`, `tv_power`, `tv_button` (play, pause,
+   skipping, volume, navigation), `tv_open_app` (the family's seven apps) and
+   `tv_play` (a Netflix title; a YouTube video by casting). Needs a one-time
+   pairing (`tv-pair`, `tv-pin`; ember-bridge README); without it the tools
+   say how.
 4. **The web**: Claude Code's own `WebSearch` and `WebFetch`.
 5. **The request box** (in the bridge, only when `requests_dir` is set):
    `send_request` writes a problem or an idea someone told her into a folder on

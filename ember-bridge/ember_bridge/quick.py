@@ -124,6 +124,25 @@ _TV_ON_OFF: tuple[re.Pattern[str], ...] = (
     re.compile(rf"(?:turn|switch|shut|put|power) {_TV} {_ON_OFF}"),
     re.compile(rf"{_TV} {_ON_OFF}"),
 )
+#: What is playing on it ("pause the movie"). The music's own words ("pause", "the song")
+#: stay the music's.
+_SHOW = rf"(?:{_TV}|(?:the )?(?:show|movie|episode|video|film|cartoon))"
+_TV_BUTTONS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("pause", re.compile(rf"(?:pause|stop) {_SHOW}")),
+    ("play", re.compile(rf"(?:resume|unpause|continue|play|start) {_SHOW}(?: again)?")),
+    ("volume_up", re.compile(rf"turn {_TV}(?: volume)? up|turn up {_TV}(?: volume)?|{_TV} volume up|{_TV} louder|(?:raise|increase) {_TV} volume|make {_TV} louder")),
+    ("volume_down", re.compile(rf"turn {_TV}(?: volume)? down|turn down {_TV}(?: volume)?|{_TV} volume down|{_TV} quieter|(?:lower|decrease) {_TV} volume|make {_TV} quieter")),
+    ("mute", re.compile(rf"(?:un)?mute {_TV}|{_TV} (?:un)?mute")),
+)
+#: The TV's apps as people say them (their own names are in `tv.APPS`).
+_TV_APP = (
+    r"(?P<app>netflix|youtube|you tube|prime video|prime|amazon prime(?: video)?|amazon|disney plus|disney|"
+    r"paramount plus|paramount|peacock|hbo max|max|hbo)"
+)
+_TV_OPEN = re.compile(
+    rf"(?:open|launch|start|put on|go to|switch to|pull up|bring up|turn on)(?: up)? (?:the )?{_TV_APP}(?: app)?(?: on {_TV})?"
+    rf"|put {_TV_APP.replace('(?P<app>', '(?P<app2>')} on(?: {_TV})?"
+)
 
 
 @dataclass(frozen=True)
@@ -132,8 +151,9 @@ class Quick:
 
     `kind`: "music" (`action`: pause, resume, next, previous), "volume" (`action`: louder,
     quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: the words said for
-    them, such as ("kitchen lights",), or ("all",)), "tv" (`on`), "time", "date", or "nothing"
-    (the person took it back).
+    them, such as ("kitchen lights",), or ("all",)), "tv" (`action`: power with `on`; a
+    button of `tv.BUTTONS`; app with `target`, the app's name as said), "time", "date", or
+    "nothing" (the person took it back).
     """
 
     kind: str
@@ -141,6 +161,7 @@ class Quick:
     value: int | None = None
     lights: tuple[str, ...] = ()
     on: bool = False
+    target: str = ""
 
 
 def tidy(words: str) -> str:
@@ -192,7 +213,13 @@ def match(words: str) -> Quick | None:
     for pattern in _TV_ON_OFF:
         found = pattern.fullmatch(text)
         if found:
-            return Quick("tv", on=found.group("on") == "on")
+            return Quick("tv", "power", on=found.group("on") == "on")
+    for button, pattern in _TV_BUTTONS:
+        if pattern.fullmatch(text):
+            return Quick("tv", button)
+    found = _TV_OPEN.fullmatch(text)
+    if found:
+        return Quick("tv", "app", target=found.group("app") or found.group("app2"))
     for pattern in _LIGHTS:
         found = pattern.fullmatch(text)
         if not found:

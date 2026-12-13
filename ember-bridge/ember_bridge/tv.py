@@ -1,4 +1,5 @@
-"""The living room TV (a VIZIO SmartCast set), switched on and off over the home network.
+"""The living room TV (a VIZIO SmartCast set), over the home network: on and off, the
+remote's buttons, and the family's apps (opening them; a Netflix title; a YouTube video).
 
 Checked against the household's TV on 2026-12-13: model VQM65C-1004, SmartCast API 3.7.3,
 answering at `https://<tv>:7345` with its own self-signed certificate.
@@ -22,6 +23,16 @@ Eco). A Wake-on-LAN packet to its Wi-Fi MAC then turns it on, picture and all, w
 port 9 and 7 (checked 2026-12-13, WSL's NAT passes it). That is how "on" works from off; the
 power key is for a TV that is still answering.
 
+Apps (2026-12-13, each tried on the TV): `PUT /app/launch` `{VALUE: {NAME_SPACE, APP_ID,
+MESSAGE}}` opens one (`APPS`), `GET /app/current` says which is on screen. A Netflix title
+opens when Netflix starts fresh with MESSAGE `m=https://api-global.netflix.com/catalog/
+titles/movie/<id>&source_type=4` (movies and shows alike); a running Netflix is closed first
+through the TV's DIAL server (`DELETE http://<tv>:56789/apps/Netflix/run`). Netflix's
+profile screen still comes up and the remote's arrows don't reach it (OK does), so the
+person picks their profile. YouTube takes no such link (it lands on its profile screen,
+and DIAL's `v=` is ignored); a video plays by casting it to the TV's Chromecast (port 8009)
+instead, signed out. The other apps open but take no title.
+
 Off unless `tv_file` names the JSON file the pairing wrote (`host`, `auth_token`,
 `device_id`, `name`, `macs`, `broadcast`). The token stays in that file: nothing here logs it.
 """
@@ -37,6 +48,7 @@ import socket
 import tempfile
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -50,6 +62,24 @@ KEY_PATH = "/key_command/"
 PAIR_START_PATH = "/pairing/start"
 PAIR_FINISH_PATH = "/pairing/pair"
 NETWORK_PATH = "/menu_native/dynamic/tv_settings/network/network_information"
+LAUNCH_PATH = "/app/launch"
+CURRENT_APP_PATH = "/app/current"
+#: The TV's DIAL server (used to close Netflix, so a link to a title opens it fresh).
+DIAL_PORT = 56789
+#: The TV's built-in Chromecast.
+CAST_PORT = 8009
+YOUTUBE_SEARCH_URL = "https://www.youtube.com/results"
+#: After Netflix is closed, before it is opened again on a title.
+NETFLIX_CLOSE_SECONDS = 2.0
+#: After the TV comes on, before an app is opened on it.
+APPS_READY_SECONDS = 4.0
+#: How long a TV switched off moments ago is given to finish going to sleep (it took 16 to
+#: 18 seconds on 2026-12-13) before it is woken.
+SETTLE_SECONDS = 25.0
+#: Skipping ahead or back scrubs this long per press before play is pressed.
+SCRUB_SECONDS = 2.0
+#: Most presses of one button in one go.
+MAX_PRESSES = 10
 #: Wake-on-LAN's usual ports.
 WOL_PORTS = (9, 7)
 #: How long a woken TV is given to come back on the network.
@@ -211,11 +241,129 @@ def write_tv_file(path: Path, data: dict[str, Any]) -> None:
 
 def _http(client: httpx.AsyncClient | None) -> httpx.AsyncClient:
     # The TV's certificate is its own, self-signed: there is nothing to check it against.
-    return client or httpx.AsyncClient(verify=False, timeout=httpx.Timeout(TIMEOUT_SECONDS, connect=3.0))
+    # Connect quickly: the TV is on the same network, and a TV asleep never answers at all.
+    return client or httpx.AsyncClient(verify=False, timeout=httpx.Timeout(TIMEOUT_SECONDS, connect=1.5))
+
+
+@dataclass(frozen=True)
+class App:
+    """One app the TV can open: its name, how SmartCast launches it, and what people call it."""
+
+    key: str
+    name: str
+    name_space: int
+    app_id: str
+    #: What people say for it, after `tidy_name` ("disney plus", "disney").
+    aliases: tuple[str, ...] = ()
+
+
+#: The family's apps (Mitchell, 2026-12-13). Launch ids are Vizio's own table
+#: (scfs.vizio.com/appservice/app_availability_prod.json, Prime's MT5586 entry); every one was
+#: opened on the household's TV that evening. Add one by finding it in that table.
+APPS: dict[str, App] = {
+    "netflix": App("netflix", "Netflix", 3, "1", ("netflix",)),
+    "youtube": App("youtube", "YouTube", 5, "1", ("youtube", "you tube")),
+    "prime": App("prime", "Prime Video", 3, "3", ("prime video", "prime", "amazon prime", "amazon prime video", "amazon")),
+    "disney": App("disney", "Disney+", 2, "75", ("disney plus", "disney", "disney+")),
+    "paramount": App("paramount", "Paramount+", 2, "37", ("paramount plus", "paramount", "paramount+")),
+    "peacock": App("peacock", "Peacock", 2, "88", ("peacock",)),
+    "max": App("max", "Max", 2, "128", ("max", "hbo max", "hbo")),
+}
+
+#: How the TV reports each app on screen (`/app/current`), which is not always how it is
+#: launched (Max is launched as namespace 2 and reported as namespace 4 with a web address).
+_ON_SCREEN: dict[tuple[int, str], str] = {
+    (3, "1"): "Netflix", (5, "1"): "YouTube", (3, "3"): "Prime Video", (4, "75"): "Disney+",
+    (4, "37"): "Paramount+", (4, "88"): "Peacock", (4, "128"): "Max", (2, "75"): "Disney+",
+    (2, "37"): "Paramount+", (2, "88"): "Peacock", (2, "128"): "Max",
+}  # fmt: skip
+
+#: The remote's buttons Penelope may press: (codeset, code), from pyvizio's table. Play, pause,
+#: skipping and both volumes were tried on the household's TV (in Max; the volume reaches the
+#: sound bar). The arrows do NOT reach Netflix (tried on its profile screen); OK does.
+BUTTONS: dict[str, tuple[int, int]] = {
+    "play": (2, 3),
+    "pause": (2, 2),
+    "skip_ahead": (2, 0),
+    "skip_back": (2, 1),
+    "volume_up": (5, 1),
+    "volume_down": (5, 0),
+    "mute": (5, 4),
+    "home": (4, 15),
+    "back": (4, 0),
+    "ok": (3, 2),
+    "up": (3, 8),
+    "down": (3, 0),
+    "left": (3, 1),
+    "right": (3, 7),
+}
+
+
+def tidy_name(text: str) -> str:
+    """Lower case, "+" as "plus", no punctuation: the form app aliases are written in."""
+    text = (text or "").lower().replace("+", " plus ")
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", text)).strip()
+
+
+def find_app(wanted: Any) -> App:
+    """The app a request names ("Disney+", "amazon prime", "netflix")."""
+    said = tidy_name(wanted) if isinstance(wanted, str) else ""
+    said = re.sub(r"^(?:the )|(?: app)$", "", said).strip()
+    for app in APPS.values():
+        if said == app.key or said in app.aliases:
+            return app
+    raise TvError(f"I can't open {wanted} on the TV. I can open: {', '.join(a.name for a in APPS.values())}.")
+
+
+def app_named(value: dict[str, Any]) -> str | None:
+    """The app's name from `/app/current`'s value; "the TV's home screen" for the home page."""
+    try:
+        where = (int(value.get("NAME_SPACE")), str(value.get("APP_ID")))
+    except (TypeError, ValueError):
+        return None
+    if where == (4, "1") and "home" in str(value.get("MESSAGE") or ""):
+        return "the TV's home screen"
+    return _ON_SCREEN.get(where)
+
+
+def netflix_id(title: Any) -> str:
+    """A Netflix title's number from itself or a netflix.com/title/ or /watch/ address."""
+    text = str(title or "").strip()
+    found = re.search(r"netflix\.com/(?:[a-z-]+/)?(?:title|watch)/(\d{5,10})", text) or re.fullmatch(r"(\d{5,10})", text)
+    if not found:
+        raise TvError("Give the Netflix title's number, from its netflix.com/title/ address.")
+    return found.group(1)
+
+
+def youtube_id(video: str) -> str | None:
+    """A video id from itself or a youtube.com / youtu.be address; None for search words."""
+    text = video.strip()
+    found = re.search(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})", text)
+    if found:
+        return found.group(1)
+    return text if re.fullmatch(r"[\w-]{11}", text) and re.search(r"[0-9_-]|[A-Z].*[a-z]|[a-z].*[A-Z]", text) else None
+
+
+def cast_youtube(host: str, video_id: str) -> None:
+    """Play a video on the TV's built-in Chromecast with YouTube's own cast receiver (blocking:
+    run it in a thread). pychromecast is imported here so nothing loads it until a video is
+    asked for. Checked 2026-12-13: about 8 seconds, and YouTube plays it signed out."""
+    import pychromecast  # type: ignore[import-not-found]
+    from pychromecast.controllers.youtube import YouTubeController  # type: ignore[import-not-found]
+
+    cast = pychromecast.get_chromecast_from_host((host, CAST_PORT, None, None, None))
+    try:
+        cast.wait(timeout=10)
+        controller = YouTubeController()
+        cast.register_handler(controller)
+        controller.play_video(video_id)
+    finally:
+        cast.disconnect(timeout=5)
 
 
 class Television:
-    """Reads whether the TV is on and switches it on or off."""
+    """Reads whether the TV is on, switches it on or off, presses its remote's buttons and opens
+    its apps."""
 
     def __init__(
         self,
@@ -225,8 +373,11 @@ class Television:
         sleep: Callable[[float], Any] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         wake: Callable[[list[str], str, str], int] = send_wake,
+        cast: Callable[[str, str], Any] | None = None,
     ) -> None:
         self.wake = wake
+        #: Plays a YouTube video on the TV's built-in Chromecast: (host, video id). Runs in a thread.
+        self.cast = cast or cast_youtube
         self.path = Path(tv_file).expanduser() if tv_file else None
         self.log = log
         self.sleep = sleep
@@ -255,12 +406,15 @@ class Television:
         if self._client is not None and self._owns_client:
             await self._client.aclose()
 
-    async def _request(self, method: str, host: str, path: str, token: str, body: Any = None) -> Any:
-        """One request to the TV. Raises `_Unreachable` when it doesn't answer."""
+    def _http(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = _http(None)
+        return self._client
+
+    async def _request(self, method: str, host: str, path: str, token: str, body: Any = None) -> Any:
+        """One request to the TV. Raises `_Unreachable` when it doesn't answer."""
         try:
-            response = await self._client.request(
+            response = await self._http().request(
                 method, f"https://{host}:{PORT}{path}", headers={"AUTH": token}, json=body
             )
             return response.json()
@@ -280,6 +434,25 @@ class Television:
             raise TvError(NOT_SET_UP)
         return settings
 
+    async def _keys(self, host: str, token: str, keys: list[tuple[int, int]]) -> None:
+        """Press remote buttons, in order."""
+        body = {"KEYLIST": [{"CODESET": codeset, "CODE": code, "ACTION": "KEYPRESS"} for codeset, code in keys]}
+        try:
+            answer = await self._request("PUT", host, KEY_PATH, token, body)
+        except _Unreachable:
+            raise TvError("The TV isn't answering, so this was NOT done. It may be off.") from None
+        self._check(answer)
+
+    def _check(self, answer: Any) -> None:
+        """Raise when the TV refused a command."""
+        result = _status(answer)
+        if result in ("REQUIRES_PAIRING", "INVALID_AUTH", "AUTH_REQUIRED", "BLOCKED"):
+            self.log.warning("tv.refused", result=result)
+            raise TvError(REFUSED_PAIRING)
+        if result != "SUCCESS":
+            self.log.warning("tv.refused", result=result)
+            raise TvError("The TV refused that, so it was NOT done.")
+
     async def _wake(self, host: str, token: str) -> bool | None:
         """Wake a TV that is off the network; its power state once it answers again."""
         data = read_tv_file(self.path) if self.path else {}
@@ -298,44 +471,74 @@ class Television:
         self.log.warning("tv.did_not_wake")
         raise TvError(ASLEEP)
 
+    async def _gone(self, host: str, token: str) -> bool:
+        """Wait for a TV that is switching off to leave the network. True once it has."""
+        ends = self.clock() + SETTLE_SECONDS
+        while self.clock() < ends:
+            await self.sleep(CONFIRM_EVERY_SECONDS)
+            try:
+                if await self._power(host, token) is True:
+                    return False  # someone turned it on meanwhile
+            except _Unreachable:
+                return True
+        return False
+
+    # ------------------------------------------------------------------ what the tools do
+
     async def status(self) -> dict[str, Any]:
-        """`{tv, on}`, or `{tv, on: false, answering: false}` when it doesn't answer."""
+        """`{tv, on, app}` (`app`: what is on screen when known), or `{tv, on: false,
+        answering: false}` when it doesn't answer."""
         host, token, name = self._require()
         try:
             on = await self._power(host, token)
         except _Unreachable:
-            return {"tv": name, "on": False, "answering": False, "note": "The TV isn't answering: it is off and fully asleep, or unplugged."}
+            return {"tv": name, "on": False, "answering": False, "note": "The TV is off."}
         if on is None:
             raise TvError("The TV answered, but not with whether it is on.")
-        return {"tv": name, "on": on}
+        out: dict[str, Any] = {"tv": name, "on": on}
+        if on:
+            app = await self._current_app(host, token)
+            if app:
+                out["app"] = app
+        return out
+
+    async def _current_app(self, host: str, token: str) -> str | None:
+        """The app on screen, by its name in `APPS` ("the TV's home screen" for the home page)."""
+        try:
+            value = _item(await self._request("GET", host, CURRENT_APP_PATH, token)).get("VALUE")
+        except _Unreachable:
+            return None
+        return app_named(value) if isinstance(value, dict) else None
 
     async def set_power(self, on: bool) -> dict[str, Any]:
-        """Turn the TV on or off. Already that way: nothing is pressed."""
+        """Turn the TV on or off. Already that way: nothing is pressed.
+
+        On from off: a TV off the network (asleep, the usual case) is woken with Wake-on-LAN,
+        which turns it on. A TV that answers "off" was switched off moments ago and is going
+        to sleep: pressing power-on then was ignored, and the Wake-on-LAN after it brought the
+        TV back with its sound but no picture (2026-12-13). So it is left to finish going to
+        sleep first and then woken the usual way."""
         host, token, name = self._require()
         async with self._lock:
             try:
                 now = await self._power(host, token)
             except _Unreachable:
                 if not on:
-                    return {"tv": name, "on": False, "changed": False, "note": "The TV isn't answering, so it is already off."}
-                now = await self._wake(host, token)
-                if now is True:
+                    return {"tv": name, "on": False, "changed": False, "note": "It was already off."}
+                now = None
+                if await self._wake(host, token) is True:
+                    self.log.info("tv.power", on=True, by="wake")
                     return {"tv": name, "on": True, "changed": True}
             if now is on:
                 return {"tv": name, "on": on, "changed": False, "note": f"It was already {'on' if on else 'off'}."}
-            try:
-                answer = await self._request("PUT", host, KEY_PATH, token, key_body(POWER_ON if on else POWER_OFF))
-            except _Unreachable:
-                raise TvError("The TV stopped answering, so this was NOT done.") from None
-            result = _status(answer)
-            if result in ("REQUIRES_PAIRING", "INVALID_AUTH", "AUTH_REQUIRED", "BLOCKED"):
-                self.log.warning("tv.refused", result=result)
-                raise TvError(REFUSED_PAIRING)
-            if result != "SUCCESS":
-                self.log.warning("tv.refused", result=result)
-                raise TvError("The TV refused that, so it was NOT done.")
-            self.log.info("tv.power", on=on)
-            # Waking takes the panel a few seconds; the key's "success" says only that it was pressed.
+            if on and now is False:
+                self.log.info("tv.settling")
+                if await self._gone(host, token):
+                    if await self._wake(host, token) is True:
+                        self.log.info("tv.power", on=True, by="wake")
+                        return {"tv": name, "on": True, "changed": True}
+            await self._keys(host, token, [(POWER_CODESET, POWER_ON if on else POWER_OFF)])
+            self.log.info("tv.power", on=on, by="key")
             ends = self.clock() + CONFIRM_SECONDS
             while self.clock() < ends:
                 await self.sleep(CONFIRM_EVERY_SECONDS)
@@ -346,7 +549,98 @@ class Television:
                     if not on:
                         return {"tv": name, "on": False, "changed": True}
             self.log.warning("tv.not_confirmed", on=on)
-            return {"tv": name, "on": on, "changed": True, "note": "The TV took the button press but hasn't shown the change yet."}
+            raise TvError(f"The TV didn't turn {'on' if on else 'off'}, so this was NOT done. The remote will still work.")
+
+    async def _ready(self, host: str, token: str) -> None:
+        """Turn the TV on first when it is off (opening an app on a dark TV does nothing)."""
+        try:
+            on = await self._power(host, token)
+        except _Unreachable:
+            on = False
+        if on is not True:
+            await self.set_power(True)
+            await self.sleep(APPS_READY_SECONDS)
+
+    async def press(self, button: Any, times: Any = 1) -> dict[str, Any]:
+        """Press one of `BUTTONS`, `times` times. Skipping ahead or back scrubs until play is
+        pressed (Max kept fast-forwarding), so play follows it after `SCRUB_SECONDS` a press."""
+        host, token, name = self._require()
+        if not isinstance(button, str) or button not in BUTTONS:
+            raise TvError(f"There is no TV button called {button}. The buttons are: {', '.join(BUTTONS)}.")
+        count = times if isinstance(times, int) and not isinstance(times, bool) else 1
+        count = max(1, min(MAX_PRESSES, count))
+        if button in ("skip_ahead", "skip_back"):
+            await self._keys(host, token, [BUTTONS[button]])
+            await self.sleep(SCRUB_SECONDS * count)
+            await self._keys(host, token, [BUTTONS["play"]])
+        else:
+            await self._keys(host, token, [BUTTONS[button]] * count)
+        self.log.info("tv.button", button=button, times=count)
+        return {"tv": name, "pressed": button, "times": count}
+
+    async def open_app(self, app: Any) -> dict[str, Any]:
+        """Open one of `APPS` (the TV is turned on first if it is off)."""
+        host, token, name = self._require()
+        entry = find_app(app)
+        await self._ready(host, token)
+        await self._launch(host, token, entry, None)
+        return {"tv": name, "opened": entry.name}
+
+    async def _launch(self, host: str, token: str, app: App, message: str | None) -> None:
+        body = {"VALUE": {"NAME_SPACE": app.name_space, "APP_ID": app.app_id, "MESSAGE": message}}
+        try:
+            answer = await self._request("PUT", host, LAUNCH_PATH, token, body)
+        except _Unreachable:
+            raise TvError("The TV isn't answering, so the app was NOT opened.") from None
+        self._check(answer)
+        self.log.info("tv.app", app=app.key, deep_link=message is not None)
+
+    async def play_netflix(self, title: Any) -> dict[str, Any]:
+        """Open Netflix on one title (its id, or a netflix.com/title or /watch address). Netflix
+        follows the link only when it starts fresh, so a running Netflix is closed first (DIAL).
+        It may still ask whose profile it is: the person picks that with the remote."""
+        host, token, name = self._require()
+        title_id = netflix_id(title)
+        await self._ready(host, token)
+        try:
+            await self._http().delete(f"http://{host}:{DIAL_PORT}/apps/Netflix/run", timeout=4.0)
+        except httpx.HTTPError:
+            pass  # not running, or DIAL asleep: the launch below still opens it
+        await self.sleep(NETFLIX_CLOSE_SECONDS)
+        message = f"m=https://api-global.netflix.com/catalog/titles/movie/{title_id}&source_type=4"
+        await self._launch(host, token, APPS["netflix"], message)
+        return {"tv": name, "opened": "Netflix", "title_id": title_id, "note": "Netflix may first ask whose profile it is."}
+
+    async def play_youtube(self, video: Any) -> dict[str, Any]:
+        """Play a YouTube video (an id, a youtube.com or youtu.be address, or words to search
+        for) by casting it to the TV's built-in Chromecast. It plays signed out, as a phone's
+        cast without a YouTube account would."""
+        host, token, name = self._require()
+        if not isinstance(video, str) or not video.strip():
+            raise TvError("Say which YouTube video: what to search for, or its address.")
+        video_id = youtube_id(video) or await self._youtube_search(video)
+        await self._ready(host, token)
+        try:
+            await asyncio.to_thread(self.cast, host, video_id)
+        except Exception as exc:  # the cast library's own errors
+            self.log.warning("tv.cast_failed", why=type(exc).__name__)
+            raise TvError("The video couldn't be sent to the TV, so it is NOT playing.") from None
+        self.log.info("tv.youtube")
+        return {"tv": name, "playing": "YouTube", "video_id": video_id}
+
+    async def _youtube_search(self, words: str) -> str:
+        """The first video YouTube's own search page lists for `words` (only the words go out)."""
+        try:
+            response = await self._http().get(
+                YOUTUBE_SEARCH_URL, params={"search_query": words.strip()[:120]},
+                headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US"}, timeout=8.0,
+            )  # fmt: skip
+        except httpx.HTTPError:
+            raise TvError("YouTube's search couldn't be reached, so nothing is playing.") from None
+        found = re.search(r'"videoRenderer":\{"videoId":"([\w-]{11})"', response.text) or re.search(r'"videoId":"([\w-]{11})"', response.text)
+        if not found:
+            raise TvError(f"YouTube found nothing for {words.strip()}.")
+        return found.group(1)
 
 
 # ------------------------------------------------------------------ pairing (the command line)

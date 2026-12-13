@@ -24,6 +24,8 @@ from .hub import HubClient, HubRefused, HubUnavailable
 from .log import EmberLogger
 from .mcp_server import McpSession, ToolResult
 from .requests import REQUEST_TOOL_NAMES, RequestBox
+from .tv import APPS as TV_APPS
+from .tv import BUTTONS as TV_BUTTONS
 from .tv import Television, TvError
 from .wall import WallVolume
 
@@ -108,15 +110,57 @@ TV_TOOLS: list[dict[str, Any]] = [
     {
         "name": "tv_status",
         "title": "Checking the TV",
-        "description": "Whether the living room TV is on.",
+        "description": "Whether the living room TV is on, and which app is on screen.",
         "inputSchema": _schema({}, []),
         "annotations": {"readOnlyHint": True},
     },
     {
         "name": "tv_power",
         "title": "Switching the TV",
-        "description": "Turn the living room TV on or off. Nothing else about the TV (inputs, apps, its volume) can be changed.",
+        "description": "Turn the living room TV on or off.",
         "inputSchema": _schema({"on": {"type": "boolean", "description": "true = on, false = off"}}, ["on"]),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "tv_button",
+        "title": "Pressing a TV button",
+        "description": "Press a button on the TV's remote: play, pause, skip_ahead / skip_back (a few seconds "
+        "of fast-forward or rewind per press, then play), volume_up / volume_down (the sound bar follows; "
+        "about three presses is a noticeable step), mute (on and off), home, back, ok, and the arrows. "
+        "There is no button for the next episode or video. The arrows don't work in Netflix.",
+        "inputSchema": _schema(
+            {
+                "button": {"type": "string", "enum": list(TV_BUTTONS)},
+                "times": {"type": "integer", "minimum": 1, "maximum": 10, "description": "How many presses (default 1)."},
+            },
+            ["button"],
+        ),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "tv_open_app",
+        "title": "Opening an app on the TV",
+        "description": "Open an app on the living room TV (turning the TV on first if it is off). The app opens on "
+        "its own start or profile screen; the person picks their profile with the remote.",
+        "inputSchema": _schema({"app": {"type": "string", "enum": [app.name for app in TV_APPS.values()]}}, ["app"]),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "tv_play",
+        "title": "Putting it on the TV",
+        "description": "Put a particular show, movie or video on the TV. Works for Netflix and YouTube only. "
+        "Netflix: give `netflix_title`, the number from the title's netflix.com/title/ address (find it with a web "
+        "search such as: netflix.com title White Christmas); Netflix opens on it, maybe after asking for a "
+        "profile. YouTube: give `youtube`, words to search YouTube for or a video's address; the first match plays, "
+        "signed out. For any other app, open it with tv_open_app and tell the person to search in it.",
+        "inputSchema": _schema(
+            {
+                "app": {"type": "string", "enum": ["Netflix", "YouTube"]},
+                "netflix_title": {"type": "string", "description": "Netflix only: the title's number or netflix.com address."},
+                "youtube": {"type": "string", "description": "YouTube only: what to search for, or a video's address."},
+            },
+            ["app"],
+        ),
         "annotations": {"readOnlyHint": False},
     },
 ]
@@ -316,9 +360,20 @@ class ToolRegistry:
         try:
             if name == "tv_status":
                 return ToolResult(_as_text(await self.tv.status()))
-            if not isinstance(arguments.get("on"), bool):
-                return ToolResult("Say whether the TV should be on (true) or off (false).", True)
-            return ToolResult(_as_text(await self.tv.set_power(arguments["on"])))
+            if name == "tv_power":
+                if not isinstance(arguments.get("on"), bool):
+                    return ToolResult("Say whether the TV should be on (true) or off (false).", True)
+                return ToolResult(_as_text(await self.tv.set_power(arguments["on"])))
+            if name == "tv_button":
+                return ToolResult(_as_text(await self.tv.press(arguments.get("button"), arguments.get("times", 1))))
+            if name == "tv_open_app":
+                return ToolResult(_as_text(await self.tv.open_app(arguments.get("app"))))
+            app = str(arguments.get("app") or "").lower()
+            if app == "netflix":
+                return ToolResult(_as_text(await self.tv.play_netflix(arguments.get("netflix_title"))))
+            if app == "youtube":
+                return ToolResult(_as_text(await self.tv.play_youtube(arguments.get("youtube"))))
+            return ToolResult("Only Netflix and YouTube can be told what to play. Open the app with tv_open_app instead.", True)
         except TvError as exc:
             return ToolResult(str(exc), True)
 

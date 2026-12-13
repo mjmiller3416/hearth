@@ -12,7 +12,7 @@ import pytest
 
 from ember_bridge.log import EmberLogger
 from ember_bridge.tools import ToolRegistry, TurnContext
-from ember_bridge.tv import Television, TvError, magic_packet, network_from, pair_finish, pair_start, read_tv_file
+from ember_bridge.tv import Television, TvError, app_named, find_app, magic_packet, network_from, pair_finish, pair_start, read_tv_file, youtube_id
 
 TOKEN = "Zmake-believe-token"
 PIN = "4821"
@@ -39,6 +39,13 @@ class FakeTv:
         self._pending: tuple[bool, int] | None = None
         self.asleep = False  # Eco mode: off the network
         self.keys: list[int] = []
+        #: Every key pressed, as (codeset, code).
+        self.presses: list[tuple[int, int]] = []
+        self.launched: list[dict[str, Any]] = []
+        self.dial: list[str] = []
+        #: Switched off moments ago: answers "off" this many more times, then leaves the network.
+        self.settling: int | None = None
+        self.app = {"NAME_SPACE": 4, "APP_ID": "1", "MESSAGE": '{"app":"home","bundle":"bundles/home"}'}
         self.woken: list[tuple[tuple[str, ...], str, str]] = []
         self.requests: list[httpx.Request] = []
 
@@ -47,7 +54,26 @@ class FakeTv:
             raise httpx.ConnectError("no route")
         self.requests.append(request)
         path = request.url.path
+        if request.url.port == 56789:
+            self.dial.append(f"{request.method} {path}")
+            return httpx.Response(200)
+        if path == "/results":
+            return httpx.Response(200, text='..."videoRenderer":{"videoId":"Xq8uLs0e1ug","thumbnail"...')
+        if path == "/app/current":
+            return self._ok({"ITEM": {"TYPE": "T_APP_V1", "VALUE": self.app}})
+        if path == "/app/launch":
+            if request.headers.get("AUTH") != TOKEN:
+                return httpx.Response(200, json={"STATUS": {"RESULT": "REQUIRES_PAIRING"}})
+            value = json.loads(request.content)["VALUE"]
+            self.launched.append(value)
+            self.app = {"NAME_SPACE": value["NAME_SPACE"], "APP_ID": value["APP_ID"], "MESSAGE": ""}
+            return self._ok({})
         if path == "/state/device/power_mode":
+            if self.settling is not None:
+                if self.settling <= 0:
+                    self.asleep, self.settling = True, None
+                    raise httpx.ConnectError("no route")
+                self.settling -= 1
             if self._pending is not None:
                 wanted, left = self._pending
                 if left <= 1:
@@ -58,10 +84,12 @@ class FakeTv:
         if path == "/key_command/":
             if request.headers.get("AUTH") != TOKEN:
                 return httpx.Response(200, json={"STATUS": {"RESULT": "REQUIRES_PAIRING", "DETAIL": "Authentication token required"}})
-            key = json.loads(request.content)["KEYLIST"][0]
-            assert key["CODESET"] == 11 and key["ACTION"] == "KEYPRESS"
-            self.keys.append(key["CODE"])
-            self._pending = (key["CODE"] == 1, self.wakes_after)
+            for key in json.loads(request.content)["KEYLIST"]:
+                assert key["ACTION"] == "KEYPRESS"
+                self.presses.append((key["CODESET"], key["CODE"]))
+                if key["CODESET"] == 11:
+                    self.keys.append(key["CODE"])
+                    self._pending = (key["CODE"] == 1, self.wakes_after)
             return self._ok({})
         if path == "/pairing/start":
             body = json.loads(request.content)
@@ -94,7 +122,7 @@ class FakeClock:
         self.now += seconds
 
 
-def tv_for(fake: FakeTv, tmp_path: Path, token: str = TOKEN, macs: list[str] | None = None, wakes: bool = True) -> Television:
+def tv_for(fake: FakeTv, tmp_path: Path, token: str = TOKEN, macs: list[str] | None = None, wakes: bool = True, cast: Any = None) -> Television:
     settings = tmp_path / "tv.json"
     data: dict[str, Any] = {"host": "192.0.2.30", "auth_token": token, "device_id": "penelope-x", "name": "the living room TV"}
     if macs is not None:
@@ -109,7 +137,7 @@ def tv_for(fake: FakeTv, tmp_path: Path, token: str = TOKEN, macs: list[str] | N
             fake.asleep, fake.on = False, True
         return len(wanted) * 4
 
-    return Television(str(settings), EmberLogger("ember-test", "error"), client=client, sleep=clock.sleep, clock=clock, wake=wake)
+    return Television(str(settings), EmberLogger("ember-test", "error"), client=client, sleep=clock.sleep, clock=clock, wake=wake, cast=cast)
 
 
 def test_not_paired_says_how(tmp_path: Path) -> None:
@@ -143,10 +171,20 @@ def test_already_that_way_presses_nothing(tmp_path: Path) -> None:
     assert result["changed"] is False and "already on" in result["note"] and fake.keys == []
 
 
-def test_a_change_not_seen_is_reported_as_such(tmp_path: Path) -> None:
+def test_a_change_not_seen_is_a_failure(tmp_path: Path) -> None:
     fake = FakeTv(on=False, wakes_after=1000)
-    result = asyncio.run(tv_for(fake, tmp_path).set_power(True))
-    assert result["changed"] is True and "hasn't shown" in result["note"]
+    with pytest.raises(TvError, match="didn't turn on"):
+        asyncio.run(tv_for(fake, tmp_path).set_power(True))
+
+
+def test_on_just_after_off_waits_for_it_to_sleep_then_wakes_it(tmp_path: Path) -> None:
+    # 2026-12-13: power-on pressed while the TV was going to sleep was ignored, and the
+    # Wake-on-LAN after it brought back the sound without the picture.
+    fake = FakeTv(on=False)
+    fake.settling = 6
+    result = asyncio.run(tv_for(fake, tmp_path, macs=["24:EE:5D:00:00:02"]).set_power(True))
+    assert result == {"tv": "the living room TV", "on": True, "changed": True}
+    assert fake.keys == [] and len(fake.woken) == 1
 
 
 def test_asleep_it_is_woken_over_the_network(tmp_path: Path) -> None:
@@ -212,6 +250,63 @@ def test_the_tools_run_it(tmp_path: Path) -> None:
     on = asyncio.run(registry.run(turn, "tv_power", {"on": True}))
     assert not on.is_error and json.loads(on.text)["on"] is True
     status = asyncio.run(registry.run(turn, "tv_status", {}))
-    assert json.loads(status.text) == {"tv": "the living room TV", "on": True}
+    assert json.loads(status.text) == {"tv": "the living room TV", "on": True, "app": "the TV's home screen"}
     assert asyncio.run(registry.run(turn, "tv_power", {})).is_error
     assert [t["name"] for t in turn.tools] == ["tv_power", "tv_status", "tv_power"]
+
+
+def test_buttons(tmp_path: Path) -> None:
+    fake = FakeTv(on=True)
+    tv = tv_for(fake, tmp_path)
+    assert asyncio.run(tv.press("pause"))["pressed"] == "pause"
+    asyncio.run(tv.press("volume_up", 3))
+    # Skipping scrubs until play is pressed (Max kept fast-forwarding), so play follows.
+    asyncio.run(tv.press("skip_ahead"))
+    assert fake.presses == [(2, 2), (5, 1), (5, 1), (5, 1), (2, 0), (2, 3)]
+    with pytest.raises(TvError, match="no TV button"):
+        asyncio.run(tv.press("eject"))
+    asyncio.run(tv.press("mute", 99))
+    assert fake.presses[-10:] == [(5, 4)] * 10
+
+
+def test_opening_an_app_turns_the_tv_on_first(tmp_path: Path) -> None:
+    fake = FakeTv(on=False)
+    fake.asleep = True
+    tv = tv_for(fake, tmp_path, macs=["24:EE:5D:00:00:02"])
+    assert asyncio.run(tv.open_app("Disney+")) == {"tv": "the living room TV", "opened": "Disney+"}
+    assert fake.launched == [{"NAME_SPACE": 2, "APP_ID": "75", "MESSAGE": None}] and fake.woken
+    assert asyncio.run(tv.status())["app"] == "Disney+"
+    with pytest.raises(TvError, match="can't open"):
+        asyncio.run(tv.open_app("Crunchyroll"))
+
+
+def test_a_netflix_title_closes_netflix_then_opens_it_on_the_title(tmp_path: Path) -> None:
+    fake = FakeTv(on=True)
+    result = asyncio.run(tv_for(fake, tmp_path).play_netflix("https://www.netflix.com/title/80057281"))
+    assert result["title_id"] == "80057281"
+    assert fake.dial == ["DELETE /apps/Netflix/run"]
+    assert fake.launched == [{
+        "NAME_SPACE": 3, "APP_ID": "1",
+        "MESSAGE": "m=https://api-global.netflix.com/catalog/titles/movie/80057281&source_type=4",
+    }]  # fmt: skip
+    with pytest.raises(TvError, match="number"):
+        asyncio.run(tv_for(fake, tmp_path).play_netflix("White Christmas"))
+
+
+def test_youtube_is_searched_then_cast(tmp_path: Path) -> None:
+    fake = FakeTv(on=True)
+    sent: list[tuple[str, str]] = []
+    tv = tv_for(fake, tmp_path, cast=lambda host, video: sent.append((host, video)))
+    assert asyncio.run(tv.play_youtube("bing crosby white christmas"))["video_id"] == "Xq8uLs0e1ug"
+    asyncio.run(tv.play_youtube("https://www.youtube.com/watch?v=jNQXAC9IVRw"))
+    assert sent == [("192.0.2.30", "Xq8uLs0e1ug"), ("192.0.2.30", "jNQXAC9IVRw")]
+    search = [r for r in fake.requests if r.url.path == "/results"]
+    assert len(search) == 1 and search[0].url.params["search_query"] == "bing crosby white christmas"
+    assert "AUTH" not in search[0].headers  # the TV's token never goes to YouTube
+
+
+def test_app_names() -> None:
+    assert find_app("amazon prime").name == "Prime Video" and find_app("HBO Max").name == "Max"
+    assert find_app("paramount plus").name == "Paramount+" and find_app("the Netflix app").name == "Netflix"
+    assert app_named({"NAME_SPACE": 4, "APP_ID": "128", "MESSAGE": "https://vizio.play.max.com/"}) == "Max"
+    assert youtube_id("white christmas") is None and youtube_id("youtu.be/jNQXAC9IVRw") == "jNQXAC9IVRw"
