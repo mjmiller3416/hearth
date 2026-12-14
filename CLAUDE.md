@@ -539,26 +539,36 @@ Run from PowerShell, or from WSL as
 
 ## The room's volume (Settings → Volume, 2026-12-13)
 
-- The family's ask: a master level, a day/night schedule for it, and an
-  optional fixed level for timers and chimes, Penelope's voice and music; the
-  puck's dial still turns the master. `src/lib/volume/` (`types.ts` has the
-  model and `gainFor`), `/api/volume` (GET/PUT settings, POST `{master}` from
-  the slider), `/api/ember/bridge/volume` (the bridge long-polls GET; POSTs
-  `{master, hardware, done?}`), all `UNCOVERED_ROUTES`. Stored in
-  `volume.json`.
-- Every sound comes out of the tablet, and only the bridge can turn it, so the
-  bridge does it (`ember_bridge/volume.py` + `wall.py`): the tablet sits at
-  the louder of the master and the loudest fixed level (`WallVolume.floor`),
-  and `get`/`set`/`nudge` move the MASTER (no fixed level: master = tablet, as
-  before). Each screen gets `{fixed, master, hardware}` with its timers poll
-  (`setScreenVolume` → `src/lib/volume/client.ts`) and turns each sound down
-  in the page: a GainNode on Penelope's voice (`SpeechPlayer`), the chime
-  peaks, and the Spotify player's resting level (`followMusicLevel`).
-  Gains use Android's media volume curve (`levelDb`).
-- The schedule sets the master once per period: Hearth sends a key
+- **The tablet's media volume is the room's one level, and the puck's dial is
+  its main control** (Mitchell, 2026-12-13 evening: "the main source of
+  volume control should be the puck, with additional settings on the settings
+  page"). The dial, "Penelope, louder", the Settings slider (POST `{master}`)
+  and the day/night schedule all set it; the puck's ring shows it.
+- **No fixed levels for music or voice.** They existed for a few hours: they
+  held the tablet up for good (`floor`), the dial moved only a pretend master
+  and music ignored it, and readings jumped (0 to 86). Don't bring them back.
+  The one exception is "Timers never quieter than" (`settings.alarm`):
+  while a timer rings, Hearth sends `alarm` to the bridge, which holds the
+  tablet at least that loud (`WallVolume.set_boost`) and puts the room's
+  level back after (written to its state folder mid-ring, so a restart
+  doesn't leave the room loud). The screen ringing turns its other sounds
+  down to the master itself (`setTimerRinging` → `gainFor`), without waiting
+  for its next poll. A file with the old `fixed.chime` becomes `alarm`.
+- Code: `src/lib/volume/` (`types.ts` the model and `gainFor`), `/api/volume`
+  (GET/PUT settings, POST `{master}`), `/api/ember/bridge/volume` (bridge
+  long-polls GET with `known`, `period`, `alarm`; it is woken on the dot when
+  a timer starts or stops ringing via `ringingAt`/`onTimersChanged` in
+  `ember/timers.ts`; POST `{master, hardware, done?}`), all
+  `UNCOVERED_ROUTES`. Stored in `volume.json`. Bridge side
+  `ember_bridge/volume.py` + `wall.py`. Ring length `RING_FOR_MS` (3 min) is
+  shared by the screens and the server.
+- The schedule sets the level once per period: Hearth sends a key
   (`date period level`), the bridge writes the last one it applied to its
-  state folder (`volume.json`), so a restart doesn't undo a turn of the dial.
-  A change to the current period's level applies at once.
+  state folder, so a restart doesn't undo a turn of the dial. A change to the
+  current period's level applies at once.
+- The bridge's hub calls are checked by `tests/test_hub_calls.py`: a merge on
+  2026-12-13 dropped `volume_wanted`/`post_volume` from `hub.py`, every test
+  with a fake hub still passed, and the volume task died silently at start.
 
 ## The screens' record of use (2026-12-13)
 

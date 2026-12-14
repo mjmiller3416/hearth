@@ -1,19 +1,24 @@
-"""The room's volume, as Hearth's Settings → Volume describes it (the family's ask, 2026-12-13).
+"""The room's volume, as Hearth's Settings → Volume describes it (2026-12-13).
 
-Hearth keeps the settings: a day and a night master level with their start times, and an
-optional fixed level for timers and chimes, Penelope's voice and music. Hearth can't reach the
-tablet; this does, through `WallVolume` (Fully Kiosk's Remote Admin on the home network):
+The tablet's media volume is the room's one level (`WallVolume`, Fully Kiosk's Remote Admin on
+the home network), and the puck's dial is its main control. Hearth keeps what Settings adds: a
+day and a night level with their start times, and "Timers never quieter than" a level. Hearth
+can't reach the tablet; this does:
 
 - it long-polls `GET /api/ember/bridge/volume`, which answers when the settings change, when a
-  level is asked for on a screen's slider, or when the schedule's part of the day starts;
-- the loudest fixed level becomes the tablet's floor (`WallVolume.floor`), so a fixed level can
-  be louder than the master; the screens turn each sound down to its level themselves;
-- the schedule sets the master once per period (its key is written to the state folder, so a
-  restart doesn't undo a turn of the dial made since);
+  level is asked for on a screen's slider, when the schedule's part of the day starts, or when
+  a timer starts or stops ringing;
+- the schedule sets the room's level once per period (its key is written to the state folder,
+  so a restart doesn't undo a turn of the dial made since);
+- while a timer rings, Hearth sends `alarm` (its level) and the tablet is held at least that
+  loud (`WallVolume.set_boost`); the room's level comes back when it stops. The level held is
+  written down too, so a restart in the middle of a ring doesn't leave the room loud;
 - after every change made anywhere (the dial, "louder", this) the levels go back to Hearth,
   which hands them to every screen with its timers poll.
 
 Off unless the wall's volume is set up (`wall_file`). Hearth's model is src/lib/volume there.
+(Until 2026-12-13 evening, "fixed levels" for music and voice held the tablet up permanently;
+the dial then moved only a pretend level and music didn't follow it. Gone.)
 """
 
 from __future__ import annotations
@@ -34,14 +39,12 @@ RETRY_SECONDS = 5.0
 OLD_HUB_SECONDS = 600.0
 #: The tablet is read this often anyway, so a change at its own buttons reaches Hearth.
 READ_EVERY_SECONDS = 300.0
-KINDS = ("chime", "voice", "music")
 
 
-def floor_of(settings: dict[str, Any]) -> int:
-    """The loudest fixed level in Hearth's settings (0 when none)."""
-    fixed = settings.get("fixed") if isinstance(settings, dict) else None
-    levels = [fixed.get(kind) for kind in KINDS] if isinstance(fixed, dict) else []
-    return max([0] + [int(v) for v in levels if isinstance(v, (int, float)) and 0 <= v <= 100])
+def alarm_of(answer: dict[str, Any]) -> int:
+    """The level a ringing timer wants the tablet held at (0: nothing is ringing)."""
+    level = answer.get("alarm")
+    return int(level) if isinstance(level, (int, float)) and 0 < level <= 100 else 0
 
 
 class VolumeKeeper:
@@ -54,30 +57,37 @@ class VolumeKeeper:
         self.state_file = state_file
         self._version = 0
         self._period = ""
-        self._applied = self._read_applied()
+        state = self._read_state()
+        self._applied = str(state.get("applied") or "")
+        held = state.get("held")
+        #: The room's level written down while a ring held the tablet up (a restart puts it back).
+        self._held: int | None = int(held) if isinstance(held, (int, float)) and 0 <= held <= 100 else None
         self._done: set[str] = set()
         self._report: asyncio.Task[None] | None = None
-        self._seeded = False
+        self._started = False
 
     @property
     def available(self) -> bool:
         return self.wall.configured
 
-    def _read_applied(self) -> str:
+    def _read_state(self) -> dict[str, Any]:
         try:
-            return str(json.loads(self.state_file.read_text(encoding="utf-8")).get("applied") or "")
-        except (OSError, ValueError, AttributeError):
-            return ""
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
 
-    def _write_applied(self, key: str) -> None:
-        self._applied = key
+    def _write_state(self) -> None:
+        state: dict[str, Any] = {"applied": self._applied}
+        if self._held is not None:
+            state["held"] = self._held
         try:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
-            self.state_file.write_text(json.dumps({"applied": key}), encoding="utf-8")
+            self.state_file.write_text(json.dumps(state), encoding="utf-8")
         except OSError as exc:
             self.log.warning("volume.state_not_written", why=type(exc).__name__)
 
-    def _changed(self, master: int) -> None:
+    def _changed(self, level: int) -> None:
         """A WallVolume listener: report every change, whoever made it."""
         self.report_soon()
 
@@ -86,32 +96,41 @@ class VolumeKeeper:
         self._report = asyncio.ensure_future(self.report(done))
 
     async def report(self, done: str | None = None) -> None:
-        master = await self.wall.get()
+        level = await self.wall.get()
         hardware = self.wall.hardware
-        if master is None or hardware is None:
+        if level is None or hardware is None:
             return
         try:
-            await self.hub.post_volume(master, hardware, done)
+            await self.hub.post_volume(level, hardware, done)
         except (HubUnavailable, HubRefused) as exc:
             self.log.debug("volume.report_failed", why=str(exc))
 
+    async def _ring(self, alarm: int) -> None:
+        """Hold the tablet up for a ringing timer, or let it go."""
+        if not self._started:
+            self._started = True
+            if self._held is not None and self.wall.boost == 0:
+                # The bridge stopped while a ring held the tablet up: the room's level first.
+                if await self.wall.set(self._held) is not None:
+                    self.log.info("volume.restored", level=self._held)
+                    self._held = None
+                    self._write_state()
+        if alarm == self.wall.boost:
+            return
+        room = await self.wall.set_boost(alarm)
+        if room is None:
+            return
+        self._held = room if alarm > 0 else None
+        self._write_state()
+        self.log.info("volume.ringing" if alarm else "volume.ring_over", alarm=alarm, level=room, hardware=self.wall.hardware)
+        self.report_soon()
+
     async def apply(self, answer: dict[str, Any]) -> None:
-        """Act on one answer from Hearth: the floor, the schedule's level, a level asked for."""
-        settings = answer.get("settings") if isinstance(answer.get("settings"), dict) else {}
-        if not self._seeded:
-            # At start: the master Hearth last knew (a floor can hold the tablet above it).
-            levels = answer.get("levels")
-            master = levels.get("master") if isinstance(levels, dict) else None
-            if isinstance(master, (int, float)):
-                self.wall.seed(int(master))
-            self._seeded = True
+        """Act on one answer from Hearth."""
         version = answer.get("version")
         if isinstance(version, int):
             self._version = version
-        floor = floor_of(settings)
-        if floor != self.wall.floor:
-            master = await self.wall.set_floor(floor)
-            self.log.info("volume.floor", floor=floor, master=master, hardware=self.wall.hardware)
+        await self._ring(alarm_of(answer))
         scheduled = answer.get("scheduled")
         if isinstance(scheduled, dict) and isinstance(scheduled.get("key"), str):
             key = scheduled["key"]
@@ -120,7 +139,8 @@ class VolumeKeeper:
             if key != self._applied and isinstance(level, (int, float)):
                 result = await self.wall.set(float(level))
                 if result is not None:
-                    self._write_applied(key)
+                    self._applied = key
+                    self._write_state()
                     self.log.info("volume.scheduled", period=scheduled.get("period"), level=result)
         else:
             self._period = ""
@@ -144,7 +164,7 @@ class VolumeKeeper:
         try:
             while not stopping.is_set():
                 try:
-                    answer = await self.hub.volume_wanted(self._version, self._period, WAIT_SECONDS)
+                    answer = await self.hub.volume_wanted(self._version, self._period, self.wall.boost, WAIT_SECONDS)
                     await self.apply(answer)
                     if loop.time() - last_read > READ_EVERY_SECONDS:
                         last_read = loop.time()
@@ -157,9 +177,13 @@ class VolumeKeeper:
                 except HubUnavailable as exc:
                     self.log.debug("volume.hub_unavailable", why=str(exc))
                     await _sleep_or_stop(stopping, RETRY_SECONDS)
+                except Exception as exc:  # never let the room's volume die quietly again
+                    self.log.warning("volume.failed", why=type(exc).__name__)
+                    await _sleep_or_stop(stopping, RETRY_SECONDS)
         finally:
             if self._changed in self.wall.listeners:
                 self.wall.listeners.remove(self._changed)
+
 
 async def _sleep_or_stop(stopping: asyncio.Event, seconds: float) -> None:
     try:

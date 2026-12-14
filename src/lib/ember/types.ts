@@ -59,6 +59,9 @@ export interface VoicesStatus {
   members: MemberVoice[];
 }
 
+/** A ringing timer nobody quiets stops by itself after this (screens and the room's volume agree). */
+export const RING_FOR_MS = 3 * 60_000;
+
 /** A kitchen timer or an alarm: something that rings at `endsAt`. */
 export interface EmberTimer {
   id: string;

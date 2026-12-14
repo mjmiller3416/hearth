@@ -45,12 +45,12 @@ async def _volume_round_trip() -> None:
     client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     hub = HubClient("https://hearth.test/", "tok", EmberLogger("ember-test", "error"), client=client)
     try:
-        assert (await hub.volume_wanted(2, "2026-12-13 day 40", 25))["version"] == 3
+        assert (await hub.volume_wanted(2, "2026-12-13 day 40", 60, 25))["version"] == 3
         await hub.post_volume(30, 49, "abc")
     finally:
         await hub.aclose()
     get, post = seen
     assert get.url.path == "/api/ember/bridge/volume"
-    assert get.url.params["known"] == "2" and get.url.params["period"] == "2026-12-13 day 40"
+    assert get.url.params["known"] == "2" and get.url.params["alarm"] == "60" and get.url.params["period"] == "2026-12-13 day 40"
     assert get.headers["authorization"] == "Bearer tok"
     assert json.loads(post.content) == {"master": 30, "hardware": 49, "done": "abc"}

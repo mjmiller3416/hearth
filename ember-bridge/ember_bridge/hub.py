@@ -225,14 +225,15 @@ class HubClient:
 
     # ------------------------------------------------------------------ the room's volume (volume.py)
 
-    async def volume_wanted(self, known: int, period: str, wait: int = 25) -> dict[str, Any]:
-        """Long-poll: Hearth's volume settings, the schedule's part of the day and a level asked
-        for in Settings, as soon as any differs from `known` / `period`, else after `wait` s.
+    async def volume_wanted(self, known: int, period: str, alarm: int = 0, wait: int = 25) -> dict[str, Any]:
+        """Long-poll: Hearth's volume settings, the schedule's part of the day, a level asked
+        for in Settings and the level a ringing timer wants (`alarm`, 0 for none), as soon as
+        any differs from `known` / `period` / `alarm`, else after `wait` s.
 
         Raises HubRefused(404) on a hub without the volume settings (an older deploy).
         """
         response = await self._request(
-            "GET", "/api/ember/bridge/volume", params={"known": str(known), "period": period, "wait": str(int(wait))}, timeout=wait + 15.0
+            "GET", "/api/ember/bridge/volume", params={"known": str(known), "period": period, "alarm": str(int(alarm)), "wait": str(int(wait))}, timeout=wait + 15.0
         )
         if response.status_code != 200:
             raise HubRefused(response.status_code, _error_text(response))

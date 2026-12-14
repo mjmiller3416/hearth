@@ -37,7 +37,7 @@ import type {
   LightsPayload,
   LightView,
 } from "@/lib/govee/types";
-import type { VolumePayload, VolumeSchedule, VolumeSettings } from "@/lib/volume/types";
+import type { VolumePayload, VolumeSchedule } from "@/lib/volume/types";
 
 // One hook per household source. Each owns its polling (on the stale-data
 // contract in useUpstream) and its optimistic writes, so Today's cards and the
@@ -859,7 +859,7 @@ export function useVolume(enabled = true) {
     },
     [refetch],
   );
-  const save = useCallback((patch: { schedule?: Partial<VolumeSchedule>; fixed?: Partial<VolumeSettings["fixed"]> }) => send("PUT", patch), [send]);
+  const save = useCallback((patch: { schedule?: Partial<VolumeSchedule>; alarm?: number | null }) => send("PUT", patch), [send]);
   const setMaster = useCallback((master: number) => send("POST", { master }), [send]);
   return { state, volume: state.data ?? null, save, setMaster, error };
 }

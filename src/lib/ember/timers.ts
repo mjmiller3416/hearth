@@ -3,7 +3,7 @@ import { fail, noContent, ok, type ActionResult } from "@/lib/action";
 import { zonedFields } from "@/lib/calendar/dates";
 import { resolveTimeZone, zonedWallToUtc } from "@/lib/calendar/recurrence";
 import { readDataFile, writeDataFile } from "@/lib/settings/dataDir";
-import type { EmberTimer, TimersPayload } from "./types";
+import { RING_FOR_MS, type EmberTimer, type TimersPayload } from "./types";
 
 // Kitchen timers and alarms: things that ring. SERVER-ONLY.
 //
@@ -41,12 +41,43 @@ async function read(forWrite = false): Promise<EmberTimer[]> {
   return clean((await readDataFile<Partial<TimerFile>>(FILE, forWrite))?.timers);
 }
 
+// Told after every change to the list (the room's volume follows ringing timers).
+const g = globalThis as typeof globalThis & { __hearthTimerListeners?: Set<() => void> };
+g.__hearthTimerListeners ??= new Set();
+const timerListeners = g.__hearthTimerListeners;
+
+/** Call `listener` after every change to the timers (set, cancelled, quieted). */
+export function onTimersChanged(listener: () => void): () => void {
+  timerListeners.add(listener);
+  return () => timerListeners.delete(listener);
+}
+
+/**
+ * Whether a timer is ringing at `now` (it ended less than RING_FOR_MS ago and
+ * nobody quieted it, the same rule the screens ring by), and the next moment
+ * that can change without anyone touching anything (a timer ending, or a ring
+ * running out). For the room's volume.
+ */
+export async function ringingAt(now = Date.now()): Promise<{ ringing: boolean; nextChange: number | null }> {
+  let ringing = false;
+  let nextChange: number | null = null;
+  for (const t of await read()) {
+    const end = Date.parse(t.endsAt);
+    const stop = end + RING_FOR_MS;
+    if (end <= now && now < stop) ringing = true;
+    const next = end > now ? end : stop > now ? stop : null;
+    if (next !== null && (nextChange === null || next < nextChange)) nextChange = next;
+  }
+  return { ringing, nextChange };
+}
+
 // One read-modify-write at a time (Hearth runs one instance).
 let chain: Promise<unknown> = Promise.resolve();
 function update<T>(work: (timers: EmberTimer[]) => { timers: EmberTimer[]; result: T }): Promise<T> {
   const apply = async () => {
     const { timers, result } = work(await read(true));
     await writeDataFile(FILE, { timers } satisfies TimerFile);
+    for (const listener of [...timerListeners]) listener();
     return result;
   };
   const run = chain.then(apply, apply);

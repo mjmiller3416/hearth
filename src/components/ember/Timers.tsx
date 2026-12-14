@@ -8,11 +8,11 @@ import { Button } from "@/components/ui/Button";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { useUpstream } from "@/hooks/useUpstream";
 import { chime } from "@/lib/ember/audio";
-import { EMBER_CHANGED_EVENT, type EmberTimer, type TimersPayload } from "@/lib/ember/types";
+import { EMBER_CHANGED_EVENT, RING_FOR_MS, type EmberTimer, type TimersPayload } from "@/lib/ember/types";
 import { useMounted } from "@/lib/prefs";
 import { wakeScreen } from "@/lib/screenSchedule";
 import { dateFormat } from "@/lib/intl";
-import { setScreenVolume } from "@/lib/volume/client";
+import { setScreenVolume, setTimerRinging } from "@/lib/volume/client";
 
 // Timers and alarms on screen: a chip in the bar while one runs, and a
 // full-screen "time's up" with a chime when one rings. They are set by voice
@@ -21,8 +21,6 @@ import { setScreenVolume } from "@/lib/volume/client";
 
 /** How often a screen asks what is running. A new timer also arrives at once (the "changed" event). */
 const REFRESH_MS = 20_000;
-/** A ringing timer nobody quiets stops by itself after this. */
-const RING_FOR_MS = 3 * 60_000;
 
 async function getTimers(): Promise<TimersPayload> {
   const res = await fetch("/api/ember/timers", { cache: "no-store" });
@@ -192,6 +190,9 @@ export function TimerAlarm() {
     if (!isRinging) return;
     // An alarm is the one thing that lights a screen in its off hours.
     wakeScreen();
+    // The bridge turns the room up for it ("Timers never quieter than"): the
+    // page's other sounds stay at the room's level meanwhile.
+    setTimerRinging(true);
     const ctx = (ctxRef.current ??= new AudioContext());
     const ring = () => {
       if (ctx.state === "running") chime(ctx);
@@ -204,6 +205,7 @@ export function TimerAlarm() {
     return () => {
       clearInterval(id);
       window.removeEventListener("pointerdown", onTouch);
+      setTimerRinging(false);
     };
   }, [isRinging]);
 

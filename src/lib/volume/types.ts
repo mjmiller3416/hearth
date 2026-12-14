@@ -1,28 +1,24 @@
-// The room's volume (the family's ask, 2026-12-13): one master level, a
-// day/night schedule for it, and an optional fixed level for each kind of
-// sound. Shared by the server, the screens and (in shape) the bridge's
-// ember_bridge/volume.py. Client-safe.
+// The room's volume: one level, set mostly with the puck's dial. Shared by the
+// server, the screens and (in shape) the bridge's ember_bridge/volume.py.
+// Client-safe.
 //
 // Every sound comes out of the wall tablet's Bluetooth speaker. The tablet's
 // own media volume is the only real knob, and only the bridge can turn it
 // (Fully Kiosk's Remote Admin on the home network). So:
-//  - MASTER is the level the family sets: the puck's dial, "Penelope, louder",
-//    the slider in Settings, and the schedule all move it.
-//  - The tablet is set to the louder of the master and every fixed level
-//    (`hardware`), so a fixed level can be louder than the master.
-//  - Each screen then plays each kind of sound at its own level by turning it
-//    down from `hardware` in the page (`gainFor`).
+//  - MASTER is the tablet's level: the puck's dial, "Penelope, louder", the
+//    slider in Settings and the day/night schedule all set it, and the puck's
+//    ring shows it (Mitchell, 2026-12-13: "the main source of volume control
+//    should be the puck, with additional settings on the settings page").
+//  - The one exception is `alarm`, "Timers never quieter than": while a timer
+//    rings, the bridge holds the tablet at least that loud (`hardware` above
+//    the master) and puts the master back after. Meanwhile each screen turns
+//    its other sounds down to the master in the page (`gainFor`).
+// Until that evening there were fixed levels for music and Penelope's voice
+// too; they held the tablet up for good, so the dial moved only a pretend
+// level and the music ignored it. Don't bring them back.
 
-/** The kinds of sound that can have a fixed level. */
+/** The kinds of sound a screen plays (each turned down in the page by `gainFor`). */
 export type SoundKind = "chime" | "voice" | "music";
-
-export const SOUND_KINDS: readonly SoundKind[] = ["chime", "voice", "music"];
-
-export const SOUND_LABELS: Record<SoundKind, string> = {
-  chime: "Timers and chimes",
-  voice: "Penelope's voice",
-  music: "Music",
-};
 
 export interface VolumeSchedule {
   enabled: boolean;
@@ -37,8 +33,8 @@ export interface VolumeSchedule {
 
 export interface VolumeSettings {
   schedule: VolumeSchedule;
-  /** A fixed level (0 to 100) per kind of sound, or null to follow the master. */
-  fixed: Record<SoundKind, number | null>;
+  /** A ringing timer is never quieter than this (0 to 100), or null to follow the master. */
+  alarm: number | null;
 }
 
 /** What the bridge last reported about the tablet. Null fields: never reported. */
@@ -51,7 +47,7 @@ export interface VolumeLevels {
 
 /** GET /api/volume. */
 export interface VolumePayload {
-  /** The bridge can reach the tablet's volume (it has reported within a few minutes). */
+  /** The bridge can reach the tablet's volume (it has asked within the last minute and a half). */
   connected: boolean;
   settings: VolumeSettings;
   levels: VolumeLevels;
@@ -61,14 +57,15 @@ export interface VolumePayload {
 
 /** What every screen gets with its timers poll: enough to play each sound at its level. */
 export interface ScreenVolume {
-  fixed: VolumeSettings["fixed"];
   master: number | null;
   hardware: number | null;
+  /** "Timers never quieter than" (null: off). The screen knows itself when a timer rings. */
+  alarm: number | null;
 }
 
 export const DEFAULT_VOLUME_SETTINGS: VolumeSettings = {
   schedule: { enabled: false, day: 60, night: 25, dayAt: "07:00", nightAt: "21:00" },
-  fixed: { chime: null, voice: null, music: null },
+  alarm: null,
 };
 
 /**
@@ -96,17 +93,18 @@ export function levelDb(level: number): number {
 
 /**
  * How much a screen turns one kind of sound down (0 to 1) so it is heard at
- * its own level while the tablet sits at `hardware`. 1 when nothing is known.
+ * the master while the tablet sits at `hardware`. While a timer rings on this
+ * screen (`ringing`) and a timer level is set, the tablet is (or is about to
+ * be) at least that loud: the chime plays at the louder of the master and
+ * `alarm`, everything else at the master, without waiting for the next poll
+ * to report the tablet's new level. 1 when nothing is known.
  */
-export function gainFor(kind: SoundKind, volume: ScreenVolume | null): number {
+export function gainFor(kind: SoundKind, volume: ScreenVolume | null, ringing = false): number {
   if (!volume || volume.hardware == null || volume.master == null) return 1;
-  const wanted = volume.fixed[kind] ?? volume.master;
-  if (wanted >= volume.hardware) return 1;
+  const boosted = ringing && volume.alarm != null;
+  const hardware = boosted ? Math.max(volume.hardware, volume.master, volume.alarm ?? 0) : volume.hardware;
+  const wanted = boosted && kind === "chime" ? Math.max(volume.master, volume.alarm ?? 0) : volume.master;
+  if (wanted >= hardware) return 1;
   if (wanted <= 0) return 0;
-  return Math.min(1, Math.pow(10, (levelDb(wanted) - levelDb(volume.hardware)) / 20));
-}
-
-/** The loudest fixed level (0 when none): the tablet never goes below it. */
-export function fixedFloor(fixed: VolumeSettings["fixed"]): number {
-  return Math.max(0, ...SOUND_KINDS.map((k) => fixed[k] ?? 0));
+  return Math.min(1, Math.pow(10, (levelDb(wanted) - levelDb(hardware)) / 20));
 }

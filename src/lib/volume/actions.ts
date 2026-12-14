@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { fail, ok, type ActionResult } from "@/lib/action";
 import { noteChanged } from "@/lib/ember/changes";
+import { onTimersChanged, ringingAt } from "@/lib/ember/timers";
 import { householdClock } from "@/lib/govee/schedules";
 import { readDataFile, writeDataFile } from "@/lib/settings/dataDir";
 import {
   DEFAULT_VOLUME_SETTINGS,
-  SOUND_KINDS,
   type ScreenVolume,
   type VolumeLevels,
   type VolumePayload,
@@ -13,13 +13,13 @@ import {
 } from "./types";
 
 // The room's volume: settings, the schedule, and what the bridge reports.
-// SERVER-ONLY. See types.ts for the model (master, hardware, fixed levels).
+// SERVER-ONLY. See types.ts for the model (master, hardware, the timers' level).
 //
 // Hearth can't reach the tablet (it is on the home network; Hearth is on
 // Railway), so the bridge does the turning: it long-polls
 // GET /api/ember/bridge/volume, which answers at once when anything it needs
 // changed (the settings, a level asked for in Settings, the schedule's part
-// of the day), and posts back the levels after every change it makes
+// of the day, a timer starting or stopping ringing), and posts back the levels after every change it makes
 // (POST /api/ember/bridge/volume). The settings and the last report live in
 // `volume.json`; the bridge's waiting and a version number live in memory.
 
@@ -44,11 +44,22 @@ interface Live {
   bridgeAskedAt: number;
   waiters: Set<() => void>;
   writing: Promise<void>;
+  /** The timers' change listener is registered (once per process). */
+  hooked?: boolean;
 }
 
 const g = globalThis as typeof globalThis & { __hearthVolume?: Live };
 g.__hearthVolume ??= { stored: null, version: 1, bridgeAskedAt: 0, waiters: new Set(), writing: Promise.resolve() };
 const live = g.__hearthVolume;
+
+// A timer set, quieted or cancelled: the waiting bridge looks again at once
+// (a ring that starts or ends by itself is caught by `nextChange` instead).
+if (!live.hooked) {
+  live.hooked = true;
+  onTimersChanged(() => {
+    for (const wake of [...live.waiters]) wake();
+  });
+}
 
 const level = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100 ? Math.round(v) : null;
@@ -57,11 +68,11 @@ const level = (v: unknown): number | null =>
 function cleanSettings(raw: unknown, base: VolumeSettings = DEFAULT_VOLUME_SETTINGS): VolumeSettings {
   const v = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const s = v.schedule && typeof v.schedule === "object" ? (v.schedule as Record<string, unknown>) : {};
-  const f = v.fixed && typeof v.fixed === "object" ? (v.fixed as Record<string, unknown>) : {};
-  const fixed = { ...base.fixed };
-  for (const kind of SOUND_KINDS) {
-    if (kind in f) fixed[kind] = f[kind] === null ? null : (level(f[kind]) ?? base.fixed[kind]);
-  }
+  // "Timers never quieter than". A file from before 2026-12-13's evening has
+  // `fixed.chime` instead; its music and voice levels are dropped (types.ts).
+  const oldFixed = v.fixed && typeof v.fixed === "object" ? (v.fixed as Record<string, unknown>) : {};
+  const rawAlarm = "alarm" in v ? v.alarm : "chime" in oldFixed ? oldFixed.chime : undefined;
+  const alarm = rawAlarm === undefined ? base.alarm : rawAlarm === null ? null : (level(rawAlarm) ?? base.alarm);
   return {
     schedule: {
       enabled: typeof s.enabled === "boolean" ? s.enabled : base.schedule.enabled,
@@ -70,7 +81,7 @@ function cleanSettings(raw: unknown, base: VolumeSettings = DEFAULT_VOLUME_SETTI
       dayAt: typeof s.dayAt === "string" && AT.test(s.dayAt) ? s.dayAt : base.schedule.dayAt,
       nightAt: typeof s.nightAt === "string" && AT.test(s.nightAt) ? s.nightAt : base.schedule.nightAt,
     },
-    fixed,
+    alarm,
   };
 }
 
@@ -152,7 +163,7 @@ export async function getVolume(): Promise<ActionResult> {
   return ok(payload(await load()));
 }
 
-/** PUT /api/volume : `{schedule?, fixed?}`, merged into the settings. */
+/** PUT /api/volume : `{schedule?, alarm?}`, merged into the settings. */
 export async function saveVolumeSettings(body: unknown): Promise<ActionResult> {
   if (!body || typeof body !== "object") return fail("Send the settings as an object.", 400);
   const stored = await load();
@@ -166,17 +177,12 @@ export async function saveVolumeSettings(body: unknown): Promise<ActionResult> {
   for (const key of ["day", "night"] as const) {
     if (schedule && schedule[key] !== undefined && level(schedule[key]) === null) return fail(`${key} is a level from 0 to 100.`, 400);
   }
-  const fixed = b.fixed && typeof b.fixed === "object" ? (b.fixed as Record<string, unknown>) : null;
-  for (const kind of SOUND_KINDS) {
-    if (fixed && fixed[kind] !== undefined && fixed[kind] !== null && level(fixed[kind]) === null) {
-      return fail(`${kind} is a level from 0 to 100, or null.`, 400);
-    }
-  }
+  if (b.alarm !== undefined && b.alarm !== null && level(b.alarm) === null) return fail("alarm is a level from 0 to 100, or null.", 400);
   stored.settings = cleanSettings(body, stored.settings);
   await save();
   bump();
   noteChanged(["volume"]);
-  console.log(`[volume] settings: schedule ${stored.settings.schedule.enabled ? "on" : "off"}, fixed ${JSON.stringify(stored.settings.fixed)}`);
+  console.log(`[volume] settings: schedule ${stored.settings.schedule.enabled ? "on" : "off"}, timers at least ${stored.settings.alarm ?? "the master"}`);
   return ok(payload(stored));
 }
 
@@ -191,28 +197,51 @@ export async function setMasterVolume(body: unknown): Promise<ActionResult> {
   return ok(payload(stored));
 }
 
+/**
+ * The level a ringing timer wants the tablet held at (null: none is ringing,
+ * or no timer level is set), and when that can next change by itself.
+ */
+async function alarmNow(settings: VolumeSettings): Promise<{ alarm: number | null; nextChange: number | null }> {
+  if (settings.alarm === null) return { alarm: null, nextChange: null };
+  const { ringing, nextChange } = await ringingAt();
+  return { alarm: ringing ? settings.alarm : null, nextChange };
+}
+
 /** What the bridge gets: everything it needs to act on. */
 async function forBridge() {
   const stored = await load();
+  const { alarm, nextChange } = await alarmNow(stored.settings);
   return {
     version: live.version,
     settings: stored.settings,
     scheduled: scheduledNow(stored.settings, new Date()),
     request: stored.request,
     levels: stored.levels,
+    alarm,
+    nextChange,
   };
 }
 
 /**
- * GET /api/ember/bridge/volume?known=<version>&period=<key>&wait=25 : answers
- * at once when the version or the schedule's key differs from what the bridge
- * knows, otherwise when either changes or after `wait` seconds.
+ * GET /api/ember/bridge/volume?known=<version>&period=<key>&alarm=<level>&wait=25 :
+ * answers at once when the version, the schedule's key or the ringing timer's
+ * level (0 for none) differs from what the bridge knows, otherwise when any
+ * changes or after `wait` seconds.
  */
-export async function waitForVolume(known: number, knownKey: string, waitSeconds: number, signal: AbortSignal): Promise<ActionResult> {
+export async function waitForVolume(
+  known: number,
+  knownKey: string,
+  knownAlarm: number,
+  waitSeconds: number,
+  signal: AbortSignal,
+): Promise<ActionResult> {
   live.bridgeAskedAt = Date.now();
+  let nextChange: number | null = null;
   const changed = async () => {
     const now = await forBridge();
-    return now.version !== known || (now.scheduled?.key ?? "") !== knownKey ? now : null;
+    nextChange = now.nextChange;
+    const differs = now.version !== known || (now.scheduled?.key ?? "") !== knownKey || (now.alarm ?? 0) !== knownAlarm;
+    return differs ? now : null;
   };
   const first = await changed();
   if (first) return ok(first);
@@ -225,7 +254,10 @@ export async function waitForVolume(known: number, knownKey: string, waitSeconds
         signal.removeEventListener("abort", wake);
         resolve();
       };
-      const timer = setTimeout(wake, Math.min(PERIOD_CHECK_MS, Math.max(0, until - Date.now())));
+      // A timer about to ring (or a ring about to run out) is looked at on the dot.
+      const ringChange: number | null = nextChange;
+      const toRing = ringChange === null ? PERIOD_CHECK_MS : Math.max(50, ringChange - Date.now() + 50);
+      const timer = setTimeout(wake, Math.min(PERIOD_CHECK_MS, toRing, Math.max(0, until - Date.now())));
       live.waiters.add(wake);
       signal.addEventListener("abort", wake);
     });
@@ -257,5 +289,5 @@ export async function receiveVolumeReport(body: unknown): Promise<ActionResult> 
 /** For every screen's timers poll: what it needs to play each sound at its level. */
 export async function screenVolume(): Promise<ScreenVolume> {
   const stored = await load();
-  return { fixed: stored.settings.fixed, master: stored.levels.master, hardware: stored.levels.hardware };
+  return { master: stored.levels.master, hardware: stored.levels.hardware, alarm: stored.settings.alarm };
 }

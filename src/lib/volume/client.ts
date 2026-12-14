@@ -6,6 +6,8 @@
 import { gainFor, type ScreenVolume, type SoundKind } from "./types";
 
 let current: ScreenVolume | null = null;
+/** A timer is ringing on this screen (TimerAlarm says so). */
+let ringing = false;
 const listeners = new Set<() => void>();
 
 /** The latest levels from the server. Listeners hear only real changes. */
@@ -16,9 +18,16 @@ export function setScreenVolume(next: ScreenVolume | null | undefined): void {
   for (const listener of listeners) listener();
 }
 
+/** A timer started or stopped ringing on this screen: the bridge is turning the tablet up for it. */
+export function setTimerRinging(on: boolean): void {
+  if (on === ringing) return;
+  ringing = on;
+  for (const listener of listeners) listener();
+}
+
 /** How far this screen turns one kind of sound down (0 to 1); 1 until anything is known. */
 export function screenGain(kind: SoundKind): number {
-  return gainFor(kind, current);
+  return gainFor(kind, current, ringing);
 }
 
 /** True once the bridge has reported the tablet's levels (the master is the room's knob). */

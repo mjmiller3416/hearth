@@ -5,12 +5,13 @@ import { Volume1 } from "lucide-react";
 import { Toggle } from "@/components/ui/Button";
 import { useVolume } from "@/hooks/useHub";
 import { clockLabel } from "@/lib/govee/types";
-import { SOUND_KINDS, SOUND_LABELS, type SoundKind, type VolumeSchedule } from "@/lib/volume/types";
+import type { VolumeSchedule } from "@/lib/volume/types";
 
-// Settings → Volume (the family's ask, 2026-12-13): the room's master level,
-// a day and a night level for it, and an optional fixed level for timers and
-// chimes, Penelope's voice and music. The puck's dial and "Penelope, louder"
-// move the same master. The rules are in src/lib/volume/.
+// Settings → Volume (2026-12-13): the room's one level, which the puck's dial
+// is the main control for ("Penelope, louder" and this slider move it too), a
+// day and a night level for it, and how loud a ringing timer is at least. The
+// rules are in src/lib/volume/ (types.ts says why there are no other fixed
+// levels).
 
 /** Every half hour, for the schedule's two start times. */
 const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
@@ -27,16 +28,16 @@ export function VolumeSettings() {
   return (
     <div className="space-y-4">
       <section className="page-keep space-y-1">
-        <p className="text-body font-semibold text-fg">Master volume</p>
+        <p className="text-body font-semibold text-fg">Room volume</p>
         <Level
-          label="Master volume"
+          label="Room volume"
           value={levels.master}
           disabled={!connected}
           onCommit={(v) => void setMaster(v)}
         />
         <p className="text-small text-fg-faint">
           {connected
-            ? "Everything follows it unless fixed below. The puck's dial and asking Penelope move it too."
+            ? "Everything plays at this level. The puck's dial turns it, and so do asking Penelope and this slider."
             : "The home server isn't connected to the wall's volume right now, so it can't be changed from here."}
         </p>
       </section>
@@ -62,20 +63,18 @@ export function VolumeSettings() {
               onAt={(nightAt) => saveSchedule({ nightAt })}
               onLevel={(night) => saveSchedule({ night })}
             />
-            <p className="text-small text-fg-faint">The master moves to each level when it starts; the dial still turns it in between.</p>
+            <p className="text-small text-fg-faint">The volume moves to each level when it starts; the dial still turns it in between.</p>
           </>
         ) : (
-          <p className="text-small text-fg-faint">Off: the master stays where it is set.</p>
+          <p className="text-small text-fg-faint">Off: the volume stays where the dial leaves it.</p>
         )}
       </section>
 
       <section className="page-keep space-y-1 border-t border-line pt-4">
-        <p className="text-body font-semibold text-fg">
-          Fixed levels <span className="font-normal text-fg-faint">(the same whatever the master is)</span>
+        <AlarmRow value={settings.alarm} master={levels.master} onChange={(alarm) => void save({ alarm })} />
+        <p className="text-small text-fg-faint">
+          While a timer rings the room is turned up to this, then back to where it was.
         </p>
-        {SOUND_KINDS.map((kind) => (
-          <FixedRow key={kind} kind={kind} value={settings.fixed[kind]} master={levels.master} onChange={(v) => void save({ fixed: { [kind]: v } })} />
-        ))}
       </section>
 
       {error ? (
@@ -123,29 +122,20 @@ function ScheduleRow({
   );
 }
 
-function FixedRow({
-  kind,
-  value,
-  master,
-  onChange,
-}: {
-  kind: SoundKind;
-  value: number | null;
-  master: number | null;
-  onChange: (value: number | null) => void;
-}) {
-  const fixed = value !== null;
+/** "Timers never quieter than": a switch, and its level once on. */
+function AlarmRow({ value, master, onChange }: { value: number | null; master: number | null; onChange: (value: number | null) => void }) {
+  const on = value !== null;
   return (
     <div className="flex min-h-[3rem] flex-wrap items-center gap-x-3">
-      <span className="flex-1 whitespace-nowrap text-body text-fg wide:w-48 wide:flex-none">{SOUND_LABELS[kind]}</span>
-      {fixed ? (
+      <span className="flex-1 whitespace-nowrap text-body text-fg wide:w-56 wide:flex-none">Timers never quieter than</span>
+      {on ? (
         <span className="order-last flex basis-full wide:order-none wide:flex-1 wide:basis-auto">
-          <Level label={`${SOUND_LABELS[kind]} level`} value={value} onCommit={onChange} />
+          <Level label="Timers never quieter than" value={value} onCommit={onChange} />
         </span>
       ) : (
-        <span className="hidden flex-1 text-small text-fg-faint wide:inline">Follows the master</span>
+        <span className="hidden flex-1 text-small text-fg-faint wide:inline">Off: timers ring at the room&rsquo;s volume</span>
       )}
-      <Toggle on={fixed} onChange={(on) => onChange(on ? (master ?? 50) : null)} label={`A fixed level for ${SOUND_LABELS[kind].toLowerCase()}`} />
+      <Toggle on={on} onChange={(next) => onChange(next ? Math.max(60, master ?? 0) : null)} label="Turn timers up while they ring" />
     </div>
   );
 }

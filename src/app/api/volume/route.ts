@@ -3,7 +3,7 @@ import { fail, NOT_JSON, readJson, toResponse } from "@/lib/action";
 import { getVolume, saveVolumeSettings, setMasterVolume } from "@/lib/volume/actions";
 
 // GET  /api/volume : the room's volume settings and the levels the bridge last reported.
-// PUT  /api/volume : change the settings ({schedule?, fixed?}).
+// PUT  /api/volume : change the settings ({schedule?, alarm?}).
 // POST /api/volume : set the master level now ({master}); the bridge turns the tablet.
 // See src/lib/volume/.
 export const dynamic = "force-dynamic";
