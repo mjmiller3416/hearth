@@ -91,9 +91,13 @@ Run from PowerShell, or from WSL as
 - Settings is five groups (`SECTIONS` in `SettingsView.tsx`: Screens, Family &
   home, Penelope, Sound & music, Connected apps; 2026-12-13, eleven cards in one
   paged book felt fragmented). A list on the left on wide, a row of buttons on a
-  phone; the group is `?s=<key>` (set with `history.replaceState`), and
-  `?music=` (back from Spotify) opens Sound & music. A new settings card goes in
-  the group it belongs to, not a new group.
+  phone. A link opens a group with `?s=<key>`, and `?music=` (back from
+  Spotify) opens Sound & music; picking a group on the page is React state and
+  never touches the address. Don't write it back with `history.replaceState`:
+  that plus the `router.refresh()` a color save does left the router out of
+  step, and every later tap on Settings did nothing until a reload (2026-12-14,
+  Mitchell via Penelope). A new settings card goes in the group it belongs to,
+  not a new group.
 - `src/app/api/**/route.ts`: every handler calls `requireDevice()` as its first
   statement (except the connector's, below). There is deliberately no middleware
   (README → Security). Handlers are thin: the rules live in

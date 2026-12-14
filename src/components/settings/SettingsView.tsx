@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   AudioLines,
@@ -35,10 +35,11 @@ import { Pager } from "@/components/ui/Pager";
 // Settings, in five groups (Mitchell, 2026-12-13: eleven cards in one long
 // book of pages felt fragmented). On a wide screen the groups are a list down
 // the left and the chosen group's cards fill the rest, paged if they don't fit;
-// on a phone the groups are a row of buttons above the cards. The group is in
-// the address (`?s=`), so a link can open the right one (the weather tile's
-// "Choose in Settings" opens Family & home; coming back from connecting
-// Spotify, `?music=`, opens Sound & music). The page (a server component)
+// on a phone the groups are a row of buttons above the cards. A link can open
+// the right group through the address (`?s=`: the weather tile's "Choose in
+// Settings" opens Family & home; coming back from connecting Spotify,
+// `?music=`, opens Sound & music), but picking a group here only changes the
+// page, never the address (see `SettingsView`). The page (a server component)
 // resolves the colors and hands them in.
 
 type SectionKey = "screens" | "home" | "penelope" | "sound" | "apps";
@@ -156,16 +157,29 @@ function sectionFrom(params: URLSearchParams | null): SectionKey {
   return "screens";
 }
 
+/**
+ * The Settings page: the group list and the chosen group's cards.
+ *
+ * The address picks the group a visit starts on; after that the group picked
+ * here is plain page state. It used to be written into the address with
+ * `history.replaceState`, and that broke the Settings button (Mitchell via
+ * Penelope, 2026-12-14: "sometimes it does nothing"): once a group had been
+ * picked, the `router.refresh()` that saving a family color does left Next's
+ * router out of step with the address, and from then on every tap on Settings
+ * from another page was ignored until the page was reloaded. A pick is
+ * remembered together with the address it was made under, so a later link to
+ * another `?s=` still wins.
+ */
 export function SettingsView({ entries }: { entries: ColorEntry[] }) {
-  // The address is the one source of truth: replaceState updates it and Next
-  // keeps useSearchParams in step, without a trip to the server.
   const params = useSearchParams();
-  const current = sectionFrom(params);
+  const address = params?.toString() ?? "";
+  const [picked, setPicked] = useState<{ under: string; key: SectionKey } | null>(null);
+  const current = picked && picked.under === address ? picked.key : sectionFrom(params);
   const section = SECTIONS.find((s) => s.key === current) ?? SECTIONS[0];
 
   const choose = (key: SectionKey) => {
     if (key === current) return;
-    window.history.replaceState(null, "", `?s=${key}`);
+    setPicked({ under: address, key });
   };
 
   return (
