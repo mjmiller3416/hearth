@@ -24,7 +24,10 @@ const SIZES = {
 
 export type AvatarSize = keyof typeof SIZES;
 
-const RIM = "shadow-[0_0_0_2px_rgba(255,255,255,0.75)]";
+// Drawn INSIDE the circle (inset): an outer ring overflows the avatar's box, and
+// wherever an avatar sits flush with a clipping edge (a Pager's first column on
+// Home) the left of the ring was cut off (2026-12-14).
+const RIM = "shadow-[inset_0_0_0_2px_rgba(255,255,255,0.75)]";
 
 export function Avatar({
   name,
