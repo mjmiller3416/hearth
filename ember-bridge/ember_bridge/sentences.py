@@ -138,8 +138,46 @@ def speakable(text: str) -> str:
     return text if re.search(r"\w", text) else ""
 
 
+#: A last sentence that asks the person to talk, though it doesn't end in a question mark:
+#: "What's broken? Tell me what happened." (2026-12-14: replies like that were taken as not
+#: waiting for an answer, so the listening after them was the short, overheard kind, and
+#: Mitchell's description of a problem ran past its 8 seconds and was thrown away, twice).
+#: "Let me know if ..." is left out on purpose: it closes a reply, it doesn't wait for one.
+_ASKS_TO_TALK = re.compile(r"\b(?:tell me|go ahead|just say|describe)\b|^(?:\w+, )?say\b", re.IGNORECASE)
+#: Where one sentence ends and the next begins.
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
 def asks_question(reply: str) -> bool:
-    """True when the reply ends by asking the person something (the screen then listens again)."""
+    """True when the reply ends by asking the person something (the screen then listens again,
+    and a puck listens for an answer rather than for chatter): it ends in a question mark, or
+    its last sentence asks them to tell her something ("Tell me what happened.")."""
     text = _PICTURES.sub("", reply or "")
     text = _MARKS.sub("", text).rstrip(" \t\r\n\"'”’)]")
-    return text.endswith("?")
+    if text.endswith("?"):
+        return True
+    last = _SENTENCE_END.split(text)[-1].strip()
+    return bool(last) and _ASKS_TO_TALK.search(last) is not None
+
+
+#: How words end when the person plainly has more to say: a comma, a dash or trailing dots
+#: ("On the settings page, when you swipe left or right," and "I feel like..." both ended a
+#: run on 2026-12-13, mid-sentence: the end-of-turn model hears the voice, not the words).
+_TRAILING_OPEN = re.compile(r"(?:[,;:\-—–]|\.\.\.|…)$")
+#: Last words that leave a sentence hanging ("turn on the", "it's my", "and").
+_HANGING_WORDS = frozenset(
+    "and but or because the a an my your our to of for with when if than um uh er".split()
+)
+
+
+def sounds_unfinished(words: str) -> bool:
+    """True when what was said so far plainly stops in the middle of a sentence: a speech
+    model's comma or trailing dots at the end, or a last word nothing ends on. Used to keep
+    listening through a pause the end-of-turn model took for the end."""
+    text = (words or "").strip().rstrip("\"'”’)]").strip()
+    if not text or text.endswith(("?", "!")):
+        return False
+    if _TRAILING_OPEN.search(text):
+        return True
+    last = re.sub(r"[^\w']", "", text.split()[-1]).lower()
+    return last in _HANGING_WORDS

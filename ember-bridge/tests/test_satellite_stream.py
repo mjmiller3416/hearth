@@ -453,6 +453,30 @@ def test_a_tv_that_never_stops_is_not_a_follow_up(hub: FakeHub, voice: FakeVoice
     assert hub.relay_events == [("wall", "wake"), ("wall", "wake"), ("wall", "idle")]
 
 
+def test_a_long_answer_to_her_question_is_heard_to_the_end(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    # 2026-12-13: two descriptions of a problem, given after she asked for one, were cut off
+    # at the 15 seconds a command gets.
+    puck = FakePuck()
+    hub.relay_screens = 1
+    hub.relay_auto = {"expects_reply": True}
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0.0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_WAITING, count=2)
+            second = rig.satellite.current
+            hub.relay_auto = {"expects_reply": False}
+            await puck.say(quiet(0.3) + talking(18.0) + quiet(1.8))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return second
+
+    second = asyncio.run(scenario())
+    assert second.asked and second.outcome == "answered on screen"
+    assert seconds_of(hub.turns[hub.relayed[1][0]].body) >= 18.0, "the whole answer, not its first 15 seconds"
+
+
 def test_sound_much_quieter_than_the_person_is_not_a_follow_up(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     puck = FakePuck()
     hub.relay_screens = 1
@@ -703,6 +727,73 @@ def test_a_question_said_fast_is_taken_when_it_sounds_finished(hub: FakeHub, voi
     # It says "not finished" ("Penelope, what's the..."): left until two seconds of quiet.
     unsure, after = asyncio.run(heard(ScriptedStt("Penelope, what's the", "Penelope, what's the"), FakeJudge(0.1)))
     assert "early_words" in unsure.marks and 1.9 <= after < 2.6
+
+
+class GrowingStt:
+    """Quick speech to text that writes what a recording of each length would hold: the first
+    half of a sentence for a short one, the whole of it for a longer one."""
+
+    fast = True
+
+    def __init__(self, half: str, whole: str, whole_from: float) -> None:
+        self.half, self.whole, self.whole_from = half, whole, whole_from
+        self.heard: list[float] = []
+
+    async def transcribe(self, data: bytes) -> str:
+        with wave.open(io.BytesIO(data), "rb") as heard:
+            seconds = heard.getnframes() / heard.getframerate()
+        self.heard.append(seconds)
+        return self.whole if seconds >= self.whole_from else self.half
+
+
+def test_a_sentence_that_stops_mid_way_is_waited_for(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    # 2026-12-13: "On the settings page, when you swipe left or right," ended a run: the
+    # end-of-turn model called the pause the end (Mitchell, 2026-12-14: "you just instantly
+    # cut me off"). The words say otherwise, so the listening waits.
+    puck = FakePuck()
+    hub.relay_screens = 1
+    judge = FakeJudge(0.95)
+    stt = GrowingStt(
+        "On the settings page, when you swipe left or right,",
+        "On the settings page, when you swipe left or right, sometimes it doesn't work.",
+        whole_from=PREROLL_SECONDS + 3.0,
+    )
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0.0), puck, FakeBrain(lambda words: reply("x")), stt, judge=judge) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(talking(1.0) + quiet(1.4) + talking(1.0) + quiet(1.2), pace=0.001)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert "words_unfinished" in run.marks and "judged_finished" in run.marks
+    ((turn_id, _query),) = hub.relayed
+    # One recording with both halves; the stock rule, or the model alone, sent the first.
+    assert seconds_of(hub.turns[turn_id].body) >= PREROLL_SECONDS + 1.0 + 1.4 + 1.0
+
+
+def test_a_finished_sentence_still_ends_at_the_first_look_with_quick_words(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 1
+    judge = FakeJudge(0.95)
+    stt = GrowingStt("Turn on the kitchen light.", "Turn on the kitchen light.", whole_from=0)
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0.0), puck, FakeBrain(lambda words: reply("x")), stt, judge=judge) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(talking(1.2) + quiet(1.5), pace=0.001)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert "judged_finished" in run.marks and "words_unfinished" not in run.marks
+    assert len(judge.asked) == 1, "ended at half a second of quiet"
+    ((turn_id, _query),) = hub.relayed
+    # The recording ends where its words were worked out, so the turn reuses them.
+    assert seconds_of(hub.turns[turn_id].body) == stt.heard[-1]
 
 
 def test_a_command_over_loud_music_is_heard_once_the_wall_turns_it_down(hub: FakeHub, voice: FakeVoice, config: Config) -> None:

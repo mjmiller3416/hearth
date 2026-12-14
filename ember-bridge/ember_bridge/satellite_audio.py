@@ -259,6 +259,16 @@ class Endpointer:
             self.talker = level
             self._talker_frames = TALKER_FRAMES
 
+    def hold_end(self, seconds: float) -> None:
+        """Wait at least this much quiet before ending, from now on in this run (the words
+        so far plainly stop mid-sentence: `StreamRun._ask`)."""
+        self.end_silence_frames = max(self.end_silence_frames, int(seconds * 1000 / FRAME_MS))
+
+    @property
+    def heard_until(self) -> int:
+        """The frame the last sound counted as talking was in: it moves when they talk again."""
+        return self._frames - self._quiet_run
+
     @property
     def quiet_seconds(self) -> float:
         """How long it has been quiet since the last of the talking."""

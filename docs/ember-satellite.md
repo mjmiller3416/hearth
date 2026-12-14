@@ -662,12 +662,17 @@ is not in one, so no event is sent to the puck except through the actions above.
    0.4 at the second) and at 1.6 seconds whatever it says. Without the model: 1.0 second,
    and the talker's floor still holds (`talker_floor`; until 2026-12-13 it went with the
    model, so a model that failed to load took the fence against a TV with it).
+   Before ending on the model's word, the words so far are transcribed (graphics card
+   only): a sentence that plainly stops mid-way ("On the settings page, when you swipe
+   left or right,") waits for 2.5 seconds of quiet instead (2026-12-14). A command is
+   recorded for 15 seconds at most, an answer to her question for 30.
 3. The recording goes to the wall as in 9.1, with `heard=named`, and the bridge's turn
    loop takes the name off the words (`wake.after_name`; a name said twice, "Penelope.
    Penelope, pause", loses both, but "Penelope, Penelope Cruz was in..." keeps its
    second). The ring shows "thinking" until the wall has played the answer.
 4. Then she listens again, without the name: `follow_up_seconds` (6) after an answer that
-   asked nothing, 5 seconds after one that asked a question. What is heard after a
+   asked nothing, 5 seconds after one that asked a question (one ending in a question
+   mark, or whose last sentence asks them to talk: "Tell me what happened."). What is heard after a
    question is the answer to it. What is heard after anything else goes out with
    `heard=open`, and Claude is told it may not be meant for her: when it isn't, she answers
    only `PASS`, and the bridge ends the turn without showing or saying anything.

@@ -399,7 +399,18 @@ Run from PowerShell, or from WSL as
   again): sound much quieter than the last talker is the room, 8 s at most
   and a run-on is dropped untranscribed, no listening after a `PASS`, two
   unnamed follow-ups in a row at most. `tests/test_e2e_real.py` checks the
-  real model passes on chatter and answers a real follow-up. `ember_bridge/
+  real model passes on chatter and answers a real follow-up. Cut-offs
+  (2026-12-14, Mitchell via Penelope: "you just instantly cut me off"): a
+  reply counts as asking when it ends in "?" or its last sentence asks them to
+  talk ("Tell me what happened.", `asks_question`); her "What's broken? Tell
+  me what happened." used to get the 8 s overheard listening and the answer
+  was dropped as a run-on. An answer to her question may run 30 s
+  (`ANSWER_MAX_SECONDS`; 15 s cut two off). When smart-turn calls a pause the
+  end, the words so far are transcribed first (GPU only, `_words_so_far`) and
+  a sentence that plainly stops mid-way (`sounds_unfinished`: a trailing
+  comma, dots, "and", "the"...) holds the end to 2.5 s of quiet; a finished
+  one trims the recording to what was transcribed, so the turn reuses it.
+  `ember_bridge/
   __init__.py` sets `OPENBLAS_NUM_THREADS=1`: without it numpy's threads spin
   and the detector keeps three cores busy. Her name while she talks
   interrupts her; the button stops her, or listens when idle. No wall open:

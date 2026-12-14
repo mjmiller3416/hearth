@@ -66,7 +66,7 @@ from .satellite_audio import (
     SpeechDetector,
     pcm_to_wav,
 )
-from .sentences import SentenceSplitter, asks_question, speakable
+from .sentences import SentenceSplitter, asks_question, sounds_unfinished, speakable
 from .service import Backoff
 from .stt import SttError
 from .tools import TurnContext
@@ -147,6 +147,14 @@ FINISHED_CHANCES = (0.6, 0.4)
 PLAIN_END_SILENCE_SECONDS = 1.0
 #: The longest a streaming puck records one command. (A TV as loud as the person never pauses.)
 STREAM_MAX_SECONDS = 15.0
+#: The longest it records an answer to something she asked ("What's broken? Tell me what
+#: happened."): describing a problem takes longer than a command, and two such answers were
+#: cut off at 15 s on 2026-12-13. The speech model takes 30 s at most.
+ANSWER_MAX_SECONDS = 30.0
+#: When the end-of-turn model calls a pause the end but the words so far plainly stop
+#: mid-sentence ("On the settings page, when you swipe left or right,"), the run waits for
+#: this much quiet instead of ending (Mitchell, 2026-12-14: "you just instantly cut me off").
+UNFINISHED_END_SILENCE_SECONDS = 2.5
 #: A short command said in one breath with the name ("Penelope, pause") is over before the
 #: name has even been judged heard, so the listening that starts then hears nothing and gave
 #: up after 8 seconds (most "nothing said" of the first evening with music on). When nobody
@@ -1316,7 +1324,11 @@ class StreamRun(PuckRun):
         self.endpointer = Endpointer(
             no_speech_seconds=wait,
             end_silence_seconds=PLAIN_END_SILENCE_SECONDS,
-            max_seconds=OPEN_MAX_SECONDS if self.heard == "open" else STREAM_MAX_SECONDS,
+            max_seconds=(
+                OPEN_MAX_SECONDS
+                if self.heard == "open"
+                else ANSWER_MAX_SECONDS if cause == "follow-up" and asked else STREAM_MAX_SECONDS
+            ),
             speech=satellite.speech() if satellite.speech else None,
             patient=self._judge is not None,
             talker_after_seconds=talker_after,
@@ -1367,15 +1379,45 @@ class StreamRun(PuckRun):
 
     async def _ask(self, pcm: bytes, bar: float) -> None:
         assert self._judge is not None
+        heard_until = self.endpointer.heard_until
         chance = await self._judge.finished(pcm)
         if chance is None or not self._listening:
             return
         quiet = self.endpointer.quiet_seconds
         self.log.debug("satellite.pause", finished=round(chance, 2), needed=bar, quiet=round(quiet, 2))
         # Still quiet (they didn't start again while the model was asked) and it says done.
-        if chance >= bar and self.endpointer.talking and quiet >= PAUSE_LOOK_SECONDS[0] - 0.1:
-            self._mark("judged_finished")
-            self._settle("end")
+        if not (chance >= bar and self.endpointer.talking and quiet >= PAUSE_LOOK_SECONDS[0] - 0.1):
+            return
+        words = await self._words_so_far(pcm)
+        if not self._listening or (words is not None and self.endpointer.heard_until != heard_until):
+            return  # ended meanwhile, or they started talking again: the next pause is asked anew
+        if words is not None and sounds_unfinished(words):
+            self.log.info("satellite.unfinished", chars=len(words))
+            self._mark("words_unfinished")
+            self.endpointer.hold_end(UNFINISHED_END_SILENCE_SECONDS)
+            return
+        if words is not None:
+            # The recording ends where it was transcribed, so the turn made from it finds the
+            # words already worked out (only quiet is left off).
+            self._pcm = bytearray(pcm)
+        self._mark("judged_finished")
+        self._settle("end")
+
+    async def _words_so_far(self, pcm: bytes) -> str | None:
+        """What has been said so far in this run, when speech to text is quick enough to ask
+        before ending (the graphics card's model); None when it isn't, or it failed."""
+        stt = self.parts.stt
+        if not getattr(stt, "fast", False):
+            return None
+        try:
+            transcript = await stt.transcribe(pcm_to_wav(pcm))
+        except SttError:
+            return None
+        if self.cause == "name" and has_name(transcript):
+            words = after_name(transcript)
+            # Only her name so far ("Penelope..."): the command is still to come.
+            return words if words.strip() else "..."
+        return transcript
 
     def hear(self, pcm: bytes) -> None:
         super().hear(pcm)

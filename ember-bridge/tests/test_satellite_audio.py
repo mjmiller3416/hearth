@@ -65,6 +65,15 @@ def test_a_patient_endpointer_says_pause_twice_and_ends_late() -> None:
     assert 3.5 <= seen[-1][0] <= 3.7, "and the end 1.6 seconds after it, whatever the model said"
 
 
+def test_a_held_end_waits_longer_for_the_rest_of_the_sentence() -> None:
+    # StreamRun holds the end when the words so far stop mid-sentence.
+    endpointer = Endpointer(patient=True)
+    endpointer.feed(quiet(0.5) + talking(1.5) + quiet(0.5))
+    endpointer.hold_end(2.5)
+    seen = verdicts(endpointer, quiet(3.0))
+    assert seen[-1][1] == "end" and 4.4 <= seen[-1][0] <= 4.6, "2.5 seconds of quiet after the last word, not 1.6"
+
+
 def test_a_patient_endpointer_starts_over_when_the_talking_does() -> None:
     seen = verdicts(Endpointer(patient=True), talking(1.0) + quiet(0.7) + talking(1.0) + quiet(3.0))
     assert [change for _at, change in seen] == ["speech", "pause", "pause", "pause", "end"]

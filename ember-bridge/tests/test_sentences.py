@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ember_bridge.sentences import MAX_PIECE_CHARS, SentenceSplitter, asks_question, speakable
+from ember_bridge.sentences import MAX_PIECE_CHARS, SentenceSplitter, asks_question, sounds_unfinished, speakable
 
 
 def pieces_of(*chunks: str) -> list[str]:
@@ -123,7 +123,43 @@ def test_a_number_that_opens_a_reply_is_said() -> None:
         ("The capital of France is Paris.", False),
         ("You asked what's for dinner? It's tacos.", False),
         ("", False),
+        # Her own replies of 2026-12-14, which wait for an answer without a question mark.
+        ("Okay, what's broken? Tell me what happened.", True),
+        ("Sure, what's the feature you want? Tell me what it should do and what's happening now.", True),
+        ("Okay, I can pass that on. Tell me what you did and what happened.", True),
+        ("I still can't tell who's speaking from here. Otherwise, tell me your name.", True),
+        ("Go ahead and finish that thought whenever you're ready.", True),
+        ('If you\'re Lincoln, just say "I\'m Lincoln" and I\'ll remember it.', True),
+        # Replies that are finished, from the same record.
+        ("I've passed that on. A helper will work on it, and the parents will get an email when it's done.", False),
+        ('Search for "That Christmas" in Netflix and select it.', False),
+        ("I can't tell from here, so I'll go by what you say. Let me know if that changes.", False),
+        ("Glad I could help.", False),
     ],
 )
 def test_asks_question(reply: str, expected: bool) -> None:
     assert asks_question(reply) is expected
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        # Runs that ended mid-sentence in the family's record (2026-12-13).
+        ("On the settings page, when you swipe left or right,", True),
+        ("I feel like...", True),
+        ("She turned off my…", True),
+        ("Turn on the", True),
+        ("Add milk and", True),
+        ("Set a timer for five -", True),
+        # Finished ones from the same record.
+        ("Turn off the Christmas lights.", False),
+        ("What's the weather?", False),
+        ("I need to place a bug report.", False),
+        ("Set a timer for 30 seconds.", False),
+        ("Tell her. I'm Lincoln.", False),
+        ("Thank you", False),
+        ("", False),
+    ],
+)
+def test_sounds_unfinished(words: str, expected: bool) -> None:
+    assert sounds_unfinished(words) is expected
