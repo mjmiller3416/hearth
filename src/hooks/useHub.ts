@@ -58,6 +58,27 @@ const ROW_NOTE_MS = 6000;
  * a screen stays open for days, and this is a bridge, not a second truth.
  */
 const COOKED_SETTLE_MS = 30_000;
+/** How long after the last "move" tap the plan's new order is saved. */
+const ORDER_SAVE_DELAY_MS = 800;
+
+/**
+ * Put the entries named in `ids` into the slots they hold together in `list`, in
+ * the order given; everything else stays where it is. The same rule Enchanted
+ * Spoon applies to a reorder, so what the screen shows is what will be saved.
+ */
+function placeInOrder<T extends { entryId: string }>(list: T[], ids: string[]): T[] {
+  const named = new Set(ids);
+  const byId = new Map(list.map((m) => [m.entryId, m]));
+  const moving = ids.filter((id) => byId.has(id))[Symbol.iterator]();
+  return list.map((m) => (named.has(m.entryId) ? byId.get(moving.next().value as string)! : m));
+}
+
+/** True when `list` already has the entries named in `ids` in that order. */
+function agreesWith(list: { entryId: string }[], ids: string[]): boolean {
+  const named = new Set(ids);
+  const seen = list.filter((m) => named.has(m.entryId)).map((m) => m.entryId);
+  return seen.length === ids.length && seen.every((id, i) => id === ids[i]);
+}
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });
@@ -530,6 +551,13 @@ export interface MealPlan {
   error: string | null;
   /** Mark one plan entry cooked. No undo: restoring lives in Enchanted Spoon. */
   cook: (meal: PlannedMeal) => void;
+  /**
+   * Move one meal a place earlier (-1) or later (+1) among the meals showing.
+   * The screen changes at once; the order is saved a moment after the last move.
+   */
+  move: (meal: PlannedMeal, by: -1 | 1) => void;
+  /** Save a waiting new order now (the "Done" button, the idle reset). */
+  saveOrder: () => void;
   clearError: () => void;
 }
 
@@ -539,6 +567,14 @@ export function useMealPlan(): MealPlan {
   // reports them cooked.
   const [hidden, setHidden] = useState<Map<string, number>>(new Map());
   const [error, setError] = useState<string | null>(null);
+  // The order moved to here (entry ids, top to bottom) and when it was last
+  // touched or saved, until a read of the plan agrees or it has disagreed for
+  // long enough to be believed (the same bridge as `hidden`).
+  const [order, setOrder] = useState<{ ids: string[]; at: number } | null>(null);
+  // The order still to be sent, its timer, and how many saves are on the way.
+  const unsaved = useRef<string[] | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saving = useRef(0);
 
   const fetcher = useCallback(() => getJson<MealPlanPayload>("/api/meals"), []);
   const state = useUpstream<MealPlanPayload>(fetcher, {
@@ -555,6 +591,15 @@ export function useMealPlan(): MealPlan {
       setHidden((prev) => {
         const next = new Map([...prev].filter(([id, at]) => waiting.has(id) && now - at < COOKED_SETTLE_MS));
         return next.size === prev.size ? prev : next;
+      });
+      // A new order is let go once the plan shows it, or once nothing is left to
+      // send and the plan has disagreed for longer than a save takes to show.
+      const settled = !unsaved.current && saving.current === 0;
+      setOrder((prev) => {
+        if (!prev) return prev;
+        const uncooked = payload.meals.filter((m) => !m.isCompleted);
+        if (agreesWith(uncooked, prev.ids.filter((id) => waiting.has(id)))) return settled ? null : prev;
+        return settled && now - prev.at > COOKED_SETTLE_MS ? null : prev;
       });
     },
   });
@@ -592,9 +637,76 @@ export function useMealPlan(): MealPlan {
   );
 
   const all = useMemo(() => state.data?.meals ?? [], [state.data]);
-  const meals = useMemo(
-    () => all.filter((m) => !m.isCompleted && !hidden.has(m.entryId)),
-    [all, hidden],
+  const meals = useMemo(() => {
+    const showing = all.filter((m) => !m.isCompleted && !hidden.has(m.entryId));
+    return order ? placeInOrder(showing, order.ids) : showing;
+  }, [all, hidden, order]);
+
+  /**
+   * Send the waiting order. One sender at a time: a move made while a save is on
+   * its way is picked up by that sender's next turn round the loop, so saves
+   * reach Enchanted Spoon in the order they were made.
+   */
+  const saveOrder = useCallback(async () => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    if (saving.current > 0) return;
+    saving.current += 1;
+    try {
+      while (unsaved.current) {
+        const ids = unsaved.current;
+        unsaved.current = null;
+        const res = await fetch("/api/meals/order", {
+          method: "PUT",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ entryIds: ids }),
+        });
+        if (res.status === 409) {
+          // A meal left the plan on another screen: nothing moved. Show the plan as it is.
+          unsaved.current = null;
+          setOrder(null);
+          setError("The dinner plan changed somewhere else, so here it is again. Move them once more.");
+        } else if (!res.ok) {
+          throw new Error(`order ${res.status}`);
+        } else {
+          setOrder((prev) => (prev ? { ...prev, at: Date.now() } : prev));
+        }
+      }
+    } catch {
+      unsaved.current = null;
+      setOrder(null);
+      setError("Couldn't save the new order just now. Try again.");
+    } finally {
+      saving.current -= 1;
+      void refetch();
+    }
+  }, [refetch]);
+
+  const move = useCallback(
+    (meal: PlannedMeal, by: -1 | 1) => {
+      const ids = meals.map((m) => m.entryId);
+      const from = ids.indexOf(meal.entryId);
+      const to = from + by;
+      if (from < 0 || to < 0 || to >= ids.length) return;
+      [ids[from], ids[to]] = [ids[to], ids[from]];
+      setError(null);
+      setOrder({ ids, at: Date.now() });
+      unsaved.current = ids;
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => void saveOrder(), ORDER_SAVE_DELAY_MS);
+    },
+    [meals, saveOrder],
+  );
+
+  const flushOrder = useCallback(() => void saveOrder(), [saveOrder]);
+
+  // Leaving the page doesn't lose a move: send what is waiting.
+  useEffect(
+    () => () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (unsaved.current) void saveOrder();
+    },
+    [saveOrder],
   );
 
   return {
@@ -604,6 +716,8 @@ export function useMealPlan(): MealPlan {
     meals,
     error,
     cook: (meal) => void cook(meal),
+    move,
+    saveOrder: flushOrder,
     clearError: () => setError(null),
   };
 }

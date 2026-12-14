@@ -2,9 +2,10 @@
 // server-only import so both the route handlers and the client views can import
 // them.
 //
-// Meals is read-only but for "mark cooked" (spec D6, §4.5, §5.4): the wall reads
-// the current plan and, on tap, a meal's card — ingredients and recipe. It never
-// assigns, swaps, or edits meals; that stays on the phone. The meal shapes
+// Meals is read-only but for "mark cooked" and "reorder" (spec D6, §4.5, §5.4):
+// the wall reads the current plan and, on tap, a meal's card — ingredients and
+// recipe — and can put the planned meals in a new order. It never adds, removes,
+// swaps or edits meals; that stays on the phone. The meal shapes
 // therefore carry no planner mutation, nothing but what the card renders.
 // Shopping shapes are at the bottom of this file.
 
@@ -99,6 +100,20 @@ export interface MealCardPayload {
 export interface CompleteMealBody {
   entryId: string;
 }
+
+/**
+ * PUT /api/meals/order. Puts planned meals in a new order (2026-12-14, Mitchell:
+ * Maryann wants to rearrange dinners from the wall; spec D6 amended). `entryIds`
+ * are plan entries top to bottom, usually the ones the wall shows (not cooked).
+ * Enchanted Spoon places them in the queue slots they already hold together, so
+ * an entry not listed (cooked, or added since the last read) keeps its place.
+ */
+export interface ReorderMealsBody {
+  entryIds: string[];
+}
+
+/** The most entries one reorder may name (the planner's queue is far shorter). */
+export const REORDER_MAX = 50;
 
 // ── Shopping list ───────────────────────────────────────────────────────────
 //

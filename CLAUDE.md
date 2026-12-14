@@ -179,6 +179,16 @@ Run from PowerShell, or from WSL as
   `cheer-pop`, `fun-bubble`, `fun-wiggle`, `candy-press` block in
   `globals.css`. Decoration only.
   Spec D4/§4.3 still bind it: no stars or streaks, no count on the session.
+- Kitchen's dinner plan takes "Cooked" and **Arrange** (2026-12-14, Maryann via
+  Mitchell): each meal moves a place earlier/later (`MealTile` `arrange`),
+  `useMealPlan().move` shows it at once and sends the visible order to
+  `PUT /api/meals/order` 0.8 s after the last move (one sender at a time;
+  Done and the idle reset send at once). Enchanted Spoon keeps unlisted
+  (cooked) entries in their slots; an entry gone since the read is a 409 and
+  the plan is shown again. Its planner never sets `scheduled_date`, so real
+  meals all read "Up next" and the order is what Home calls tonight; the
+  mock's dates travel with their meal. Spoon's side shipped first (its route
+  must be live before Hearth's).
 - The lens ("who's looking") and the household are `useHousehold()`
   (`src/components/app/Household.tsx`); `src/lib/household.ts` maps each member
   to their Tada! id and Tandem lane. The lens is attribution, not auth.
@@ -1178,7 +1188,7 @@ them is a decision Mitchell has not made (spec D13).
   production has the same values.
 - Kill switch: `HEARTH_MCP_ENABLED=0` (every connector route 404s). Disconnect
   everyone: set a new `HEARTH_MCP_SECRET` on Railway.
-- Tools (26, plus four music tools that only Ember gets) call the same action functions as the wall's routes, so the
+- Tools (27, plus four music tools that only Ember gets) call the same action functions as the wall's routes, so the
   allowlists hold (member calendars, read-set allowlist on edit/delete, the
   Tada! acting-member allowlist). A new wall route needs a tool or an
   `UNCOVERED_ROUTES` entry, or the build fails. Settings (colors) and the parent

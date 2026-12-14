@@ -136,6 +136,8 @@ Kid completion is one of Hearth's write paths, and the original one. It now shar
 
 What remains out of scope: writing to the **meal plan** itself. Assigning recipes to days needs per-user planning judgment that belongs on the phone. Reading the plan and its cards does not.
 
+*Amendment, 2026-12-14 (Mitchell: Maryann wants to reorder the meals from the wall):* the plan takes two writes from the wall, both mirroring the Meal Planner's own actions on entries already planned: **mark cooked** (shipped with Phase 4) and **reorder** (Kitchen → Arrange: each meal moves a place earlier or later; `PUT /api/hearth/meals/order`, see `docs/enchanted-spoon-integration.md`). Choosing which meals are on the plan (adding, removing, swapping) and un-completing still stay on the phone.
+
 **D7 — Test on spare hardware before touching the Skylight.**
 Hearth is a URL. It runs in any browser. Build it, run it on a spare tablet or a leftover browser tab for two weeks, and find out whether a wall display is something this house uses or something that seemed good at 7am walking past the couch. Hardware comes last, in Phase 5, and only if the thing earns its place.
 
@@ -161,6 +163,7 @@ The write actions are a deliberately short, closed list:
 - **Task completion and its undo** (Tada!, D4/D5).
 - **Supply flag-low** (Tada! — a *single* Tada! write; its effect on the Enchanted Spoon shopping list is Tada!'s own backend fan-out, not a second write Hearth makes, §4.6/§5.3).
 - **Shopping-list items** — check, add, remove, edit (Enchanted Spoon, D6).
+- **Meal plan entries** — mark cooked, and reorder (Enchanted Spoon, D6; reorder added 2026-12-14).
 - **Color settings** — the shared display preference (D12), the only write that lands in Hearth's own file rather than an upstream.
 
 Any write beyond this list is a spec amendment, not a small addition. This note is the record of every time it has grown.
@@ -380,7 +383,7 @@ Tada!'s lists, read-only, showing item counts and contents. Respects Tada!'s `ki
 
 ### 4.5 Meals
 
-The current week's meal plan from Enchanted Spoon: meal name and day, a glanceable "what's for dinner." Tapping a meal opens its **card** — ingredients and recipe — the same card Enchanted Spoon renders in its Meal Planner. Read-only (D6): the wall reads the plan and reads the card, but does not assign, swap, or edit meals (that stays on the phone). Recipe detail lives here now, on demand, rather than in a standalone browsable grid.
+The current week's meal plan from Enchanted Spoon: meal name and day, a glanceable "what's for dinner." Tapping a meal opens its **card** — ingredients and recipe — the same card Enchanted Spoon renders in its Meal Planner. Read-only but for "Cooked" and "Arrange" (D6): the wall reads the plan and the card, can mark a meal cooked and can put the planned meals in a new order (Arrange: each meal moves a place earlier or later, saved a moment after the last move), but does not assign, swap, or edit meals (that stays on the phone). Recipe detail lives here now, on demand, rather than in a standalone browsable grid.
 
 ### 4.6 Shopping
 

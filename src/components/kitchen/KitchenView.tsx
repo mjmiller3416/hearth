@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { CookingPot, ShoppingBasket, UtensilsCrossed } from "lucide-react";
+import { ArrowLeftRight, Check, CookingPot, ShoppingBasket, UtensilsCrossed } from "lucide-react";
 import { useTimeZone } from "@/components/common/TimeZone";
 import { MealCardPanel } from "@/components/meals/MealCardPanel";
 import { MealTile } from "@/components/meals/MealTile";
 import { AddItemBar, ShoppingItems } from "@/components/shopping/ShoppingPanel";
-import { Segmented } from "@/components/ui/Button";
+import { Button, Segmented } from "@/components/ui/Button";
 import { AsOf, EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
 import { useMealPlan, useShoppingList } from "@/hooks/useHub";
@@ -18,8 +18,9 @@ import { Pager } from "@/components/ui/Pager";
 // Kitchen: the meal plan and the shopping list together, because in the kitchen
 // they are one job (what's for dinner, do we have what it needs). Both come
 // from Enchanted Spoon, which still owns the plan and all the list's logic
-// (spec D6): the plan is read-only here but for "Cooked", and the list takes
-// additions.
+// (spec D6): the plan takes "Cooked" and a new order ("Arrange", 2026-12-14,
+// Maryann's ask), and the list takes additions. Adding, removing and swapping
+// meals stay in Enchanted Spoon.
 //
 // On a wide screen the two sit side by side. A phone shows one at a time.
 
@@ -31,16 +32,22 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
   const list = useShoppingList();
   const [tab, setTab] = useState<Tab>(initialTab);
   const [open, setOpen] = useState<PlannedMeal | null>(null);
+  // Arranging: each meal shows its place and earlier/later buttons instead of "Cooked".
+  const [arranging, setArranging] = useState(false);
   const today = zonedNow(timeZone);
+  const canArrange = plan.meals.length > 1;
 
   const clearPlanError = plan.clearError;
   const clearNotice = list.clearNotice;
+  const saveOrder = plan.saveOrder;
   useIdleReset(
     useCallback(() => {
       setOpen(null);
+      setArranging(false);
+      saveOrder();
       clearPlanError();
       clearNotice();
-    }, [clearPlanError, clearNotice]),
+    }, [clearPlanError, clearNotice, saveOrder]),
   );
 
   const meals = (
@@ -51,6 +58,26 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
       className="wide:h-full wide:flex-[3]"
       bodyClassName="flex flex-col"
       stamp={<AsOf isStale={plan.state.isStale} lastUpdated={plan.state.lastUpdated} />}
+      action={
+        arranging ? (
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              setArranging(false);
+              plan.saveOrder();
+            }}
+          >
+            <Check className="size-4" strokeWidth={3} aria-hidden />
+            Done
+          </Button>
+        ) : canArrange ? (
+          <Button size="sm" onClick={() => setArranging(true)}>
+            <ArrowLeftRight className="size-4" strokeWidth={2.75} aria-hidden />
+            Arrange
+          </Button>
+        ) : undefined
+      }
     >
       <Pager label="Dinner pages">
         <SourceGate
@@ -73,13 +100,23 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
               className="grid gap-3 wide:gap-4"
               style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 16rem), 1fr))" }}
             >
-              {plan.meals.map((meal) => (
+              {plan.meals.map((meal, index) => (
                 <MealTile
                   key={meal.entryId}
                   meal={meal}
                   today={today}
                   onOpen={() => setOpen(meal)}
                   onCook={() => plan.cook(meal)}
+                  arrange={
+                    arranging && canArrange
+                      ? {
+                          index,
+                          count: plan.meals.length,
+                          onEarlier: () => plan.move(meal, -1),
+                          onLater: () => plan.move(meal, 1),
+                        }
+                      : undefined
+                  }
                 />
               ))}
             </div>

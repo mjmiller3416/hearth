@@ -13,10 +13,11 @@ import type {
 // wanted. This serves a deterministic week of meals and their cards so the whole
 // read flow — plan → card, ingredients, steps — can be driven offline.
 //
-// Meals is read-only but for one write — marking a meal cooked (its
-// `is_completed`), so the wall can drop it. Like the Tada! mock, this therefore
-// holds a little MUTABLE in-process state: the set of plan entries cooked from
-// the wall, so the complete → vanish flow can be exercised offline. That is not
+// Meals is read-only but for two writes — marking a meal cooked (its
+// `is_completed`), so the wall can drop it, and reordering the plan. Like the
+// Tada! mock, this therefore holds a little MUTABLE in-process state: the set of
+// plan entries cooked from the wall and the plan's order, so both flows can be
+// exercised offline. That is not
 // a database and does not violate D1 — it lives only in the dev server's memory,
 // resets on restart, and can never run in production.
 //
@@ -338,11 +339,20 @@ const MEALS: MockMeal[] = [
 // reflects it as `is_completed` so the view filters them out, exactly as the
 // real plan would once Enchanted Spoon records the completion.
 const completedEntryIds = new Set<string>();
+// The plan's order as entry ids (dev only), once something has reordered it.
+let mockOrder: string[] | null = null;
+
+/** The mock entries in their current order, each with its meal. */
+function orderedEntries(): { entryId: string; meal: MockMeal }[] {
+  const entries = MEALS.map((meal, i) => ({ entryId: `e-${i + 1}`, meal }));
+  if (!mockOrder) return entries;
+  const order = mockOrder;
+  return [...entries].sort((a, b) => order.indexOf(a.entryId) - order.indexOf(b.entryId));
+}
 
 export function mockMealPlan(): PlannedMeal[] {
-  return MEALS.map((meal, i) => {
+  return orderedEntries().map(({ entryId, meal }, i) => {
     const main = meal.recipes.find((r) => r.role === "main") ?? null;
-    const entryId = `e-${i + 1}`;
     return {
       entryId,
       mealId: meal.mealId,
@@ -362,6 +372,20 @@ export function mockMealPlan(): PlannedMeal[] {
 /** Mark a plan entry cooked (dev only). Idempotent — completing twice is fine. */
 export function mockCompleteMeal(entryId: string): void {
   completedEntryIds.add(entryId);
+}
+
+/**
+ * Reorder plan entries (dev only), the way Enchanted Spoon does: the listed
+ * entries fill the slots they hold together, in the given order; the rest stay.
+ * False when an id isn't on the plan (the real API's 404), and nothing moves.
+ */
+export function mockReorderMeals(entryIds: string[]): boolean {
+  const current = orderedEntries().map((e) => e.entryId);
+  const wanted = new Set(entryIds);
+  if (entryIds.some((id) => !current.includes(id))) return false;
+  const moving = entryIds[Symbol.iterator]();
+  mockOrder = current.map((id) => (wanted.has(id) ? (moving.next().value as string) : id));
+  return true;
 }
 
 export function mockMealCard(mealId: string): MealCard | null {

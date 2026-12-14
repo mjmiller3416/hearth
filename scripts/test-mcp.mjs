@@ -338,7 +338,7 @@ async function run() {
     check("ping", ping.json?.result && Object.keys(ping.json.result).length === 0);
     const list = await rpc(access, "tools/list");
     const tools = list.json?.result?.tools ?? [];
-    check("tools/list returns 26 tools", tools.length === 26, `got ${tools.length}`);
+    check("tools/list returns 27 tools", tools.length === 27, `got ${tools.length}`);
     check("music is Ember's alone: the connector has no music tools",
       !tools.some((t) => ["play_music", "control_music", "get_now_playing", "list_speakers"].includes(t.name)));
     check("every tool has a schema and annotations", tools.every((t) =>
@@ -545,6 +545,20 @@ async function run() {
 
     const plan = await call(access, "list_meal_plan");
     check("list_meal_plan", Array.isArray(plan.json?.result?.structuredContent?.meals));
+    const planIds = () => call(access, "list_meal_plan").then((r) => r.json?.result?.structuredContent?.meals?.map((m) => m.entryId) ?? []);
+    const before = await planIds();
+    const swapped = await call(access, "reorder_meals", { entry_ids: [before[1], before[0]] });
+    const afterSwap = await planIds();
+    check("reorder_meals swaps two meals and leaves the rest in place",
+      swapped.json?.result?.isError !== true && afterSwap[0] === before[1] && afterSwap[1] === before[0] &&
+        afterSwap.slice(2).join() === before.slice(2).join(), JSON.stringify(afterSwap));
+    const gone = await call(access, "reorder_meals", { entry_ids: ["e-999", before[0]] });
+    check("reorder_meals refuses an entry that isn't on the plan, and moves nothing",
+      gone.json?.result?.isError === true && (await planIds()).join() === afterSwap.join());
+    const twice = await call(access, "reorder_meals", { entry_ids: [before[0], before[0]] });
+    check("reorder_meals refuses an entry listed twice", twice.json?.result?.isError === true);
+    await call(access, "reorder_meals", { entry_ids: before });
+    check("reorder_meals puts the whole plan back", (await planIds()).join() === before.join());
     const sched = await call(access, "get_kids_schedule");
     check("get_kids_schedule", Array.isArray(sched.json?.result?.structuredContent?.activities));
 
@@ -661,6 +675,18 @@ async function run() {
     check("wall: GET /api/schedule → 200", sched.status === 200 && (await sched.json()).weekStart === "2026-11-16");
     const card = await req("/api/meals/nope", { headers: cookie });
     check("wall: GET /api/meals/[id] → 200", card.status === 200);
+    const wallPlan = (await (await req("/api/meals", { headers: cookie })).json()).meals.map((m) => m.entryId);
+    const moved = await jsonPost("/api/meals/order", "PUT", { entryIds: [wallPlan[2], wallPlan[0], wallPlan[1]] });
+    const wallAfter = (await (await req("/api/meals", { headers: cookie })).json()).meals.map((m) => m.entryId);
+    check("wall: PUT /api/meals/order → 204 and the plan reads back in the new order",
+      moved.status === 204 && wallAfter.slice(0, 3).join() === [wallPlan[2], wallPlan[0], wallPlan[1]].join(), JSON.stringify(wallAfter));
+    const stale = await jsonPost("/api/meals/order", "PUT", { entryIds: ["e-999"] });
+    check("wall: reordering an entry that left the plan → 409", stale.status === 409);
+    const noIds = await jsonPost("/api/meals/order", "PUT", { entryIds: [] });
+    check("wall: an empty order → 400", noIds.status === 400);
+    const anonOrder = await req("/api/meals/order", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ entryIds: wallPlan }) });
+    check("wall: reordering without the device cookie → 401", anonOrder.status === 401);
+    await jsonPost("/api/meals/order", "PUT", { entryIds: wallPlan });
 
     // The Lights page (mock lights keep their changes in memory).
     const lightsRes = await req("/api/lights", { headers: cookie });

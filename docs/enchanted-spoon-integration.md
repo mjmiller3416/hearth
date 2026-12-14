@@ -4,14 +4,16 @@ Hearth's **Shopping** view reads the household shopping list and adds items to i
 (see [Shopping](#shopping--get-shopping-and-post-shoppingitems) below). Hearth's
 **Meals** view reads the household's current meal plan and, on tap, a
 meal's card (ingredients + recipe) from **Enchanted Spoon** — the same data its
-Meal Planner renders. It is **read-only but for one gesture** (spec D6, §5.4):
-the wall reads the plan and the card, and can **mark a meal cooked** so it drops
-off the wall — but never assigns, swaps, or edits meals, and never *un*-completes
-one (restoring a mistaken completion stays in Enchanted Spoon). Planning stays on
+Meal Planner renders. It is **read-only but for two gestures** (spec D6, §5.4):
+the wall reads the plan and the card, can **mark a meal cooked** so it drops
+off the wall, and can **put the planned meals in a new order** (2026-12-14) —
+but never adds, removes, swaps, or edits meals, and never *un*-completes one
+(restoring a mistaken completion stays in Enchanted Spoon). Planning stays on
 the phone.
 
-> **Status:** all five endpoints below are live on Enchanted Spoon `main`:
-> the two meal reads, `POST /meals/complete`, and the shopping read and add.
+> **Status:** all six endpoints below are live on Enchanted Spoon `main`:
+> the two meal reads, `POST /meals/complete`, `PUT /meals/order`, and the
+> shopping read and add.
 
 Unlike the Tada! integration (still awaiting upstream endpoints — see
 [`tada-integration-requirements.md`](./tada-integration-requirements.md)), this
@@ -94,6 +96,30 @@ poll). Hearth normalizes any non-2xx to a quiet retry — see
 
 ---
 
+### `PUT /meals/order` — reorder the plan
+Put plan entries in a new order (2026-12-14; Maryann wanted to rearrange
+dinners from the wall). `entry_ids` are `entry_id`s from `GET /meals`, first to
+last; Hearth sends the meals it shows (not cooked). Enchanted Spoon places them
+into the queue slots they already hold together, in this order, and every entry
+not listed keeps its own slot (`PlannerService.reorder_some_entries`), so the
+cooked entries the wall hides, or one added since its last read, don't move.
+`scheduled_date` is untouched: a dated entry keeps its date wherever it goes
+(Enchanted Spoon's planner never sets dates today, so every real entry is
+"Up next" and the order alone says what's next).
+
+```jsonc
+// request  (ids as strings are coerced to int; 1–50 ids, no repeats → else 422)
+{ "entry_ids": ["7", "3", "5"] }
+
+// 204  (no body)
+// 404  an id isn't an active entry on the account (left the plan): nothing moved
+```
+
+Hearth turns the 404 into a 409 for the wall ("the plan changed, read it
+again") and any other failure into a 502.
+
+---
+
 ### Shopping — `GET /shopping` and `POST /shopping/items`
 
 **`GET /shopping`** returns the household list: every row, needed (`have:
@@ -137,7 +163,8 @@ shared-secret dependency. No new data access — it projects (and, for the one
 write, drives) what the planner, meal, and recipe services already do.
 
 - **`app/api/hearth.py`** — `GET /meals`, `GET /meals/{meal_id}`,
-  `POST /meals/complete`, `GET /shopping` and `POST /shopping/items`, all behind
+  `POST /meals/complete`, `PUT /meals/order`, `GET /shopping` and
+  `POST /shopping/items`, all behind
   `get_integration_user` (X-API-Key), scoped to `INTEGRATION_USER_ID`,
   rate-limited (60/min). The complete route calls
   `PlannerService.mark_completed` — the same path the Meal Planner uses; the add

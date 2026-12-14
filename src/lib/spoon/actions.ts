@@ -6,6 +6,7 @@ import {
   getMealCard,
   getMealPlan,
   getShoppingList,
+  reorderMeals,
 } from "@/lib/spoon/client";
 import {
   isMealsMockEnabled,
@@ -13,22 +14,26 @@ import {
   mockCompleteMeal,
   mockMealCard,
   mockMealPlan,
+  mockReorderMeals,
   mockShoppingList,
 } from "@/lib/spoon/mock";
 import {
+  REORDER_MAX,
   SHOPPING_NAME_MAX,
   type AddShoppingItemBody,
   type AddShoppingItemResult,
   type CompleteMealBody,
   type MealCardPayload,
   type MealPlanPayload,
+  type ReorderMealsBody,
   type ShoppingListPayload,
 } from "@/lib/spoon/types";
 
 // Enchanted Spoon's actions (Meals and Shopping): read the plan and a meal's
-// card, mark a plan entry cooked, read the shopping list, add an item. Shared by
-// the wall's /api/meals* and /api/shopping* route handlers and the MCP tools
-// (src/lib/action.ts). The meal plan itself stays read-only (spec D6).
+// card, mark a plan entry cooked, put the plan in a new order, read the shopping
+// list, add an item. Shared by the wall's /api/meals* and /api/shopping* route
+// handlers and the MCP tools (src/lib/action.ts). Adding, removing and swapping
+// meals stay in Enchanted Spoon (spec D6).
 //
 // SECURITY: callers authenticate first. The list is shared and unowned and a
 // plan entry belongs to the household account, so there is no acting member to
@@ -75,6 +80,34 @@ export async function markCooked(input: unknown): Promise<ActionResult> {
     return noContent();
   } catch (err) {
     console.error("[spoon] complete upstream error:", forLog(err));
+    return fail("upstream unavailable", 502);
+  }
+}
+
+/**
+ * Put plan entries in a new order, top to bottom. Entries not listed keep their
+ * places (Enchanted Spoon's rule), so the wall sends only what it shows. 409 when
+ * an entry has left the plan since it was read: nothing moved, read it again.
+ */
+export async function reorderPlan(input: unknown): Promise<ActionResult> {
+  const body = (input && typeof input === "object" ? input : {}) as Partial<ReorderMealsBody>;
+  const raw = body.entryIds;
+  if (!Array.isArray(raw) || raw.length === 0) return fail("entryIds is required");
+  if (raw.length > REORDER_MAX) return fail("too many entries");
+  if (!raw.every((id) => typeof id === "string" && /^[\w-]{1,40}$/.test(id))) {
+    return fail("entryIds must be entry ids from the meal plan");
+  }
+  const entryIds = raw as string[];
+  if (new Set(entryIds).size !== entryIds.length) return fail("an entry is listed twice");
+
+  const mock = isMealsMockEnabled();
+  if (!mock && !hasSpoonCredentials()) return fail("meals are not configured", 503);
+
+  try {
+    const done = mock ? mockReorderMeals(entryIds) : await reorderMeals(entryIds);
+    return done ? noContent() : fail("the meal plan changed; read it again and retry", 409);
+  } catch (err) {
+    console.error("[spoon] reorder upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }

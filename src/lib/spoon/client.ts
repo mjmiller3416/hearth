@@ -164,6 +164,29 @@ export async function completeMeal(entryId: string): Promise<void> {
 }
 
 /**
+ * PUT /meals/order → put plan entries in a new order (top to bottom). Enchanted
+ * Spoon places them in the queue slots they already hold together, so entries
+ * not sent (cooked, or added since the last read) keep their places. 204 on
+ * success. Returns false on 404: an entry left the plan since the last read, and
+ * nothing moved.
+ */
+export async function reorderMeals(entryIds: string[]): Promise<boolean> {
+  const res = await fetch(`${baseUrl()}/meals/order`, {
+    method: "PUT",
+    headers: { ...authHeaders(), "content-type": "application/json" },
+    body: JSON.stringify({ entry_ids: entryIds }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
+  if (res.status === 404) return false;
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(`Enchanted Spoon PUT /meals/order failed (${res.status}): ${detail}`);
+  }
+  return true;
+}
+
+/**
  * GET /meals/<id> → one meal's card (main + sides, each with ingredients and
  * steps). Returns null on 404 — a meal removed from the plan since the last poll
  * is a normal race, not an error.

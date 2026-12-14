@@ -22,7 +22,7 @@ import type { CalendarEvent, CalendarPayload, Member, RepeatRule } from "@/lib/c
 import { isMockEnabled } from "@/lib/google/mock";
 import { isGoogleConfigured } from "@/lib/google/token";
 import { cancelTimerByWords, listTimers, setTimer } from "@/lib/ember/timers";
-import { addItem, markCooked, mealCard, mealPlan, shoppingList } from "@/lib/spoon/actions";
+import { addItem, markCooked, mealCard, mealPlan, reorderPlan, shoppingList } from "@/lib/spoon/actions";
 import { hasSpoonCredentials } from "@/lib/spoon/config";
 import { isMealsMockEnabled } from "@/lib/spoon/mock";
 import { controlMusic, listSpeakers, nowPlaying, playMusic } from "@/lib/spotify/actions";
@@ -735,7 +735,7 @@ export const TOOLS: ToolDef[] = [
     name: "list_meal_plan",
     title: "List meal plan",
     description:
-      "The current meal plan in order: each entry's entry_id (for mark_meal_cooked), meal_id " +
+      "The current meal plan in order: each entry's entry_id (for mark_meal_cooked and reorder_meals), meal_id " +
       "(for get_meal), name, scheduled day if any, and whether it's cooked.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: READ,
@@ -775,6 +775,30 @@ export const TOOLS: ToolDef[] = [
     annotations: write(false, true),
     routes: ["POST /api/meals/complete"],
     run: (args) => markCooked({ entryId: str(args, "entry_id") }),
+  },
+  {
+    name: "reorder_meals",
+    title: "Reorder meal plan",
+    description:
+      "Put planned meals in a new order. entry_ids are entry_ids from list_meal_plan, first to " +
+      "last; send the uncooked ones. Entries left out keep their places. A 409 means the plan " +
+      "changed: list it again. Day labels the household scheduled don't change.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entry_ids: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          description: "entry_ids from list_meal_plan in the new order.",
+        },
+      },
+      required: ["entry_ids"],
+      additionalProperties: false,
+    },
+    annotations: write(false, true),
+    routes: ["PUT /api/meals/order"],
+    run: (args) => reorderPlan({ entryIds: args.entry_ids }),
   },
   {
     name: "get_shopping_list",
