@@ -7,7 +7,6 @@ import { useHousehold } from "@/components/app/Household";
 import { IconButton } from "@/components/ui/Button";
 import { useIdleHold } from "@/hooks/useIdleReset";
 import {
-  armWake,
   ask,
   dismiss,
   getState,
@@ -22,7 +21,7 @@ import {
   type EmberState,
 } from "@/lib/ember/client";
 import { WAKE_WORD } from "@/lib/ember/types";
-import { useDeviceClass, useMounted, usePref } from "@/lib/prefs";
+import { useDeviceClass, useMounted } from "@/lib/prefs";
 import { TimerAlarm } from "./Timers";
 
 // Ember on screen: the microphone button in the bar, and the panel that shows
@@ -42,13 +41,11 @@ const HOLD_MS = 10 * 60_000;
 
 /**
  * Mounted once in the frame: keeps Ember's status current, tells it who is
- * looking, starts "listen for your name" on screens that asked for it, and
- * draws the panel and any ringing timer.
+ * looking, and draws the panel and any ringing timer.
  */
 export function EmberMount() {
   const { lens } = useHousehold();
   const device = useDeviceClass();
-  const wake = usePref("emberWake") === "on";
   const state = useEmber();
   const configured = state.status?.configured ?? false;
 
@@ -66,30 +63,6 @@ export function EmberMount() {
 
   // Someone is being answered: the wall must not wander back to Today meanwhile.
   useIdleHold(state.open || state.phase !== "idle", HOLD_MS);
-
-  // "Listen for your name" is a choice made on this screen. A page that has
-  // just loaded may not be allowed the microphone until it is touched, so a
-  // refusal is retried on the first tap.
-  useEffect(() => {
-    if (!configured) return;
-    if (!wake) {
-      if (getState().wakeArmed) void armWake(false);
-      return;
-    }
-    let cancelled = false;
-    const tryArm = async () => {
-      if (cancelled || getState().wakeArmed) return;
-      if (!(await armWake(true, true)) && !cancelled) {
-        window.addEventListener("pointerdown", onTap, { once: true });
-      }
-    };
-    const onTap = () => void tryArm();
-    void tryArm();
-    return () => {
-      cancelled = true;
-      window.removeEventListener("pointerdown", onTap);
-    };
-  }, [wake, configured]);
 
   return (
     <>

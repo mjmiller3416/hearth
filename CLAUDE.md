@@ -62,7 +62,7 @@ Run from PowerShell, or from WSL as
   return, covered allowance) in a desktop browser, set
   `localStorage["hearth.device"]="wall"`; `hearth.theme` is `light`/`dark`,
   `hearth.lens` a member key, `hearth.screenOff` `"HH:MM-HH:MM"`,
-  `hearth.emberWake` `on`, `hearth.speakerAwake` `off` to stop the keep-awake sound. For Ember, launch Chrome with
+  `hearth.speakerAwake` `off` to stop the keep-awake sound. For Ember, launch Chrome with
   `--use-fake-ui-for-media-stream --use-fake-device-for-media-stream
   --use-file-for-fake-audio-capture=<wav>` and run a stand-in bridge against the
   dev server (set `HEARTH_EMBER_BRIDGE_SHA256` to its token's digest).
@@ -249,7 +249,9 @@ Run from PowerShell, or from WSL as
   allows it) sets `micBlocked` in the store, only once the page has been
   touched, and Settings then says a setting is in the way, not a missing tap.
 - `Permissions-Policy` in `next.config.ts` allows `microphone=(self)`.
-  "Listen for Hey Ember" is per device, off by default (`hearth.emberWake`).
+  No screen listens for her name itself (the per-screen "Listen for
+  Penelope" switch was removed 2026-12-13, Mitchell: the puck does it); a
+  screen listens after a tap. `armWake` in `client.ts` is the unused remnant.
 - Timers (`timers.json` in the data dir) are Hearth's own and work without the
   bridge: `/api/ember/timers`, the connector's `set_timer`/`list_timers`/
   `cancel_timer`, `TimersProvider` in `AppShell` (one poll for the chip and the

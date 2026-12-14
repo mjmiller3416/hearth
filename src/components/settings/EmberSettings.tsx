@@ -2,20 +2,18 @@
 
 import { CircleAlert, CircleCheck, CircleDashed, Mic } from "lucide-react";
 import { useEmber } from "@/components/ember/Ember";
-import { Button, Toggle } from "@/components/ui/Button";
-import { armWake, ask } from "@/lib/ember/client";
+import { Button } from "@/components/ui/Button";
+import { ask } from "@/lib/ember/client";
 import { WAKE_WORD } from "@/lib/ember/types";
-import { setPref, usePref } from "@/lib/prefs";
 import { VoiceSettings } from "./VoiceSettings";
 
-// Settings → Penelope: whether the voice assistant is connected, and whether
-// THIS screen listens for its name. Listening is a per-screen choice, off until
-// someone turns it on here, because it means an open microphone in the room.
+// Settings → Penelope: whether the voice assistant is connected. No screen
+// listens for her name itself: the puck does (Mitchell, 2026-12-13, removed
+// the per-screen "Listen for Penelope" switch); a screen listens after a tap.
 // Teaching voices is its own card (`EmberVoices`, below).
 
 export function EmberSettings() {
-  const { status, canListen, wakeArmed, micBlocked } = useEmber();
-  const wake = usePref("emberWake") === "on";
+  const { status, canListen, micBlocked } = useEmber();
 
   if (!status) return <p className="text-body text-fg-soft">Checking…</p>;
   if (!status.configured) {
@@ -43,33 +41,6 @@ export function EmberSettings() {
           microphone permission, then reload. Until then, tap the microphone and type your question.
         </p>
       )}
-
-      <div className="flex flex-col gap-2 border-t border-line pt-5">
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-body text-fg">Listen for &ldquo;{WAKE_WORD}&rdquo; on this screen</span>
-          <Toggle
-            on={wake}
-            label={`Listen for ${WAKE_WORD} on this screen`}
-            disabled={!canListen}
-            onChange={(on) => {
-              setPref("emberWake", on ? "on" : null);
-              // Turning it on is the tap the browser needs to open the microphone.
-              void armWake(on);
-            }}
-          />
-        </div>
-        <p className="text-small text-fg-soft">
-          {!canListen
-            ? "This browser can\u2019t use a microphone here."
-            : wake
-              ? wakeArmed
-                ? `On. This screen\u2019s microphone stays open. Each thing it hears is sent through Hearth to the home server, which checks for \u201c${WAKE_WORD}\u201d. Nothing is kept, and only a question for ${WAKE_WORD} goes any further.`
-                : micBlocked
-                  ? "On, but it can\u2019t listen while this browser blocks the microphone."
-                  : "On, but the microphone isn\u2019t open yet. Touch the screen once to start it."
-              : `Off: ${WAKE_WORD} only listens after you tap the microphone.`}
-        </p>
-      </div>
 
       {canListen && status.online && (
         <Button variant="primary" className="self-start" onClick={() => void ask()}>

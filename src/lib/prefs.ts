@@ -18,7 +18,6 @@ export type PrefKey =
   | "device"
   | "screenOff"
   | "fidgetSound"
-  | "emberWake"
   | "musicSpeaker"
   | "speakerAwake"
   | "faceSwitch";
