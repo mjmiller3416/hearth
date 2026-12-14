@@ -328,3 +328,144 @@ def test_paused_requests_wait_and_a_dry_run_sends_nothing(box: Any, tmp_path: Pa
     prompt = box.render_prompt(job).read_text()
     assert "DRY RUN" in prompt and f"env PENELOPE_REQUESTS_DATA={box.DATA}" in prompt and "PENELOPE_REQUESTS_DRY=1" in prompt
     assert json.loads((box.JOBS / job / "sent.json").read_text())["dry"] is True
+
+
+# ---------------------------------------------------------------------------- what a read-through found (2026-12-13)
+
+
+def test_the_subject_can_come_from_a_file(box: Any, tmp_path: Path) -> None:
+    """The subject is made of the family's own words. Inside a shell's double quotes, a
+    backtick or a `$(...)` in them would be run as a command; in a file it is only text."""
+    job = put(box, tmp_path)
+    box.take(box.waiting()[0])
+    body, subject = tmp_path / "draft.txt", tmp_path / "subject.txt"
+    body.write_text("Hi,\n\nMaryann said milk showed twice on the shopping list. That is fixed now.\n\nPenelope\n")
+    subject.write_text('Penelope: "milk" twice, `date` and $(whoami)\n(done)\n')
+    with pytest.raises(SystemExit):  # one or the other
+        run(box, "email", job, "--body-file", str(body))
+    with pytest.raises(SystemExit):
+        run(box, "email", job, "--subject", "one", "--subject-file", str(subject), "--body-file", str(body))
+    assert run(box, "email", job, "--subject-file", str(subject), "--body-file", str(body)) == 0
+    ((_user, _password, message),) = box.sent
+    assert message["Subject"] == 'Penelope: "milk" twice, `date` and $(whoami) (done)'
+    # The job is told to do it that way, and what Penelope can reach names the TV.
+    prompt = box.render_prompt(job).read_text()
+    assert f"--subject-file {box.JOBS / job}/email-subject.txt" in prompt and '--subject "' not in prompt
+    assert "the living room TV" in prompt
+    passed_on = next(line for line in prompt.splitlines() if "`not_a_request`: change nothing" in line)
+    assert "result.json" in passed_on, "or both parents get the stand-in email about chatter"
+
+
+def cut_off(box: Any, tmp_path: Path, **status: Any) -> str:
+    """A job as a run leaves it when it is cut off in the middle: taken, started, not finished."""
+    job = put(box, tmp_path)
+    assert box.take(box.waiting()[0]) == job
+    box.write_json(box.JOBS / job / "status.json", {"started": box.now().isoformat(timespec="seconds"), **status})
+    return job
+
+
+def test_a_job_a_run_was_cut_off_from_is_finished_by_the_next_run(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alerts: list[str] = []
+    monkeypatch.setattr(box, "alert", lambda title, body="": alerts.append(title))
+    monkeypatch.setattr(box, "run_job", lambda job, status: pytest.fail("there is nothing new to run"))
+    job = cut_off(box, tmp_path)
+    assert run(box, "run") == 0
+    status = json.loads((box.JOBS / job / "status.json").read_text())
+    assert (status["outcome"], status["emailed"], status["cut_off"]) == ("needs_mitchell", True, True) and status["finished"]
+    ((_user, _password, message),) = box.sent
+    assert "waiting for Mitchell" in message["Subject"] and ASK["summary"] in message.get_content()
+    assert alerts == [f"A Penelope request needs you: {ASK['summary']}"]
+    # Once: the run after that finds nothing left to finish.
+    assert run(box, "run") == 0
+    assert len(box.sent) == 1 and len(alerts) == 1
+
+
+class FakeMissionControl:
+    """Mission Control, as far as waiting for a session goes."""
+
+    state = "running"
+    asked: list[str] = []
+    stopped: list[str] = []
+
+    def session(self, sid: str) -> dict[str, Any]:
+        FakeMissionControl.asked.append(sid)
+        return {"id": sid, "state": FakeMissionControl.state}
+
+    def terminate(self, sid: str) -> None:
+        FakeMissionControl.stopped.append(sid)
+
+
+def test_a_cut_off_job_whose_session_is_still_at_work_is_waited_for(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the run that was waiting died; the session in Mission Control went on working. A
+    stand-in email saying "nothing was changed" now would be wrong, and a second email would
+    follow when the session sent its own."""
+    monkeypatch.setattr(FakeMissionControl, "state", "running")
+    monkeypatch.setattr(FakeMissionControl, "asked", [])
+    monkeypatch.setattr(box, "MissionControl", FakeMissionControl)
+    job = cut_off(box, tmp_path, session="s_1")
+    folder = box.JOBS / job
+
+    def session_finishes(_seconds: float) -> None:
+        box.write_json(folder / "sent.json", {"at": "now", "kind": "job"})
+        box.write_json(folder / "result.json", {"outcome": "shipped", "summary": "Fixed the doubled milk."})
+
+    monkeypatch.setattr(box.time, "sleep", session_finishes)
+    assert run(box, "run") == 0
+    status = json.loads((folder / "status.json").read_text())
+    assert (status["outcome"], status["emailed"], status["cut_off"]) == ("shipped", True, True)
+    assert box.sent == [] and FakeMissionControl.asked[0] == "s_1", "no stand-in email on top of the session's own"
+
+    # A session that has ended is not waited for: the stand-in email goes out at once.
+    monkeypatch.setattr(FakeMissionControl, "state", "exited")
+    monkeypatch.setattr(box.time, "sleep", lambda _seconds: pytest.fail("nothing to wait for"))
+    gone = cut_off(box, tmp_path, session="s_2", summary="The clock on the wall is an hour behind")
+    assert run(box, "run") == 0
+    assert json.loads((box.JOBS / gone / "status.json").read_text())["outcome"] == "needs_mitchell" and len(box.sent) == 1
+
+
+def test_broken_mail_settings_cannot_stop_a_run_before_its_status_and_alert(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second = put(box, tmp_path), put(box, tmp_path, summary="The clock on the wall is an hour behind")
+    (tmp_path / "config.json").write_text("{}")  # `settings()` ends the program over this
+    alerts: list[str] = []
+    monkeypatch.setattr(box, "alert", lambda title, body="": alerts.append(title))
+    monkeypatch.setattr(box, "run_job", lambda job, status: None)  # each job dies without a word
+    assert run(box, "run") == 0
+    for job in (first, second):
+        status = json.loads((box.JOBS / job / "status.json").read_text())
+        assert (status["outcome"], status["emailed"]) == ("needs_mitchell", False) and status["finished"]
+    assert len(alerts) == 2 and box.sent == [] and box.waiting() == [], "the second request was not left behind"
+
+
+def test_a_resume_during_a_paused_run_leaves_nothing_held(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`box resume` takes no lock. Landing between a paused run's look at the switch and its
+    emptying of the inbox, it found nothing held yet, and the request the run then held sat in
+    held/ with the box running and nothing left to bring it back."""
+    job = put(box, tmp_path)
+    ran: list[str] = []
+    monkeypatch.setattr(box, "run_job", lambda job, status: ran.append(job))
+    box.PAUSED.write_text("now")
+    real_hold = box.hold
+
+    def hold_as_resume_lands() -> int:
+        box.PAUSED.unlink()  # `box resume`: the switch is off and its release() found nothing
+        return real_hold()
+
+    monkeypatch.setattr(box, "hold", hold_as_resume_lands)
+    assert run(box, "run") == 0
+    assert ran == [job] and list(box.HELD.iterdir()) == [] and box.waiting() == []
+    # And a request already stranded there by an older version comes back at the next run.
+    monkeypatch.setattr(box, "hold", real_hold)
+    stranded = put(box, tmp_path, summary="The clock on the wall is an hour behind")
+    (box.INBOX / f"{stranded}.json").replace(box.HELD / f"{stranded}.json")
+    assert run(box, "run") == 0
+    assert ran == [job, stranded] and list(box.HELD.iterdir()) == []
+
+
+def test_a_request_moved_away_before_it_was_taken_is_skipped(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    job = put(box, tmp_path)
+    (path,) = box.waiting()
+    box.HELD.mkdir(parents=True, exist_ok=True)
+    path.replace(box.HELD / path.name)  # `box pause`, between the run's listing and its taking
+    assert box.take(path) is None
+    assert not (box.JOBS / job).exists() and not box.BAD.exists(), "not a job, and not a bad request either"
+    assert [p.stem for p in box.HELD.iterdir()] == [job], "still there for `box resume`"

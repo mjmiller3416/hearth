@@ -151,11 +151,23 @@ function followMusicLevel(): void {
   const p = player;
   if (!p || state.status !== "ready") return;
   duckChain = duckChain.then(async () => {
-    if (ducked) {
-      ducked = { from: restAt ?? ducked.from, to: (restAt ?? ducked.from) * DUCK_TO };
-      return;
-    }
     try {
+      if (ducked) {
+        // Ducked: both ends of the ducking move, and the player moves with them
+        // (2026-12-13). Only the two numbers used to change, and the way back up
+        // is taken only when the player is found at the ducked level: a timer that
+        // stopped ringing while Penelope was talking left the music at a sliver of
+        // its volume, with nothing short of a new player to bring it back.
+        const was = ducked;
+        const from = restAt ?? was.from;
+        const to = from * DUCK_TO;
+        const current = await p.getVolume();
+        if (player !== p || ducked !== was) return;
+        // Not where the ducking left it: someone set it meanwhile, and theirs stands.
+        if (Math.abs(current - was.to) < 0.02) await p.setVolume(to);
+        if (player === p && ducked === was) ducked = { from, to };
+        return;
+      }
       const current = await p.getVolume();
       if (restAt !== null && Math.abs(current - restAt) > 0.01) await glide(p, current, restAt);
     } catch {
@@ -174,9 +186,12 @@ let unduckTimer: ReturnType<typeof setTimeout> | undefined;
 let duckChain: Promise<void> = Promise.resolve();
 
 function set(next: ScreenSpeakerState): void {
+  const readyAgain = next.status === "ready" && state.status !== "ready";
   if (next.status !== state.status) statusSince = Date.now();
   state = next;
   for (const listener of listeners) listener();
+  // What the ducking still owes this player (see settleDuck) is settled now that it can be.
+  if (readyAgain) duckChain = duckChain.then(settleDuck);
 }
 
 export function getScreenSpeaker(): ScreenSpeakerState {
@@ -496,13 +511,22 @@ async function glide(p: SdkPlayer, from: number, to: number, ms = FADE_MS): Prom
   }
 }
 
-/** Bring the player to what `duckWanted` says, once. Runs on `duckChain`. */
+/**
+ * Bring the player to what `duckWanted` says, once. Runs on `duckChain`.
+ *
+ * A player that isn't ready for a moment (Spotify lost the screen, the browser
+ * wants a touch) can't be moved, but what it is owed is kept and settled when
+ * it is ready again (`set`). Until 2026-12-13 the way back up was forgotten
+ * here instead, and a player that came back did so at the ducked level, a
+ * tenth of its volume, until it was started again.
+ */
 async function settleDuck(): Promise<void> {
   const p = player;
-  if (!p || state.status !== "ready") {
+  if (!p) {
     ducked = null;
     return;
   }
+  if (state.status !== "ready") return;
   try {
     if (duckWanted && !ducked) {
       const current = await p.getVolume();

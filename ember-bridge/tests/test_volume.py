@@ -111,3 +111,55 @@ def test_a_ringing_timer_raises_the_tablet_and_a_restart_puts_it_back(tmp_path: 
         return out + [tablet.level]
 
     assert asyncio.run(ring_and_stop()) == [73, 20, 20]
+
+
+def test_a_ring_with_the_tablet_away_is_tried_again_and_never_left_loud(tmp_path: Path) -> None:
+    tablet = FakeTablet(20)
+    log = EmberLogger("ember-test", "error")
+    state = tmp_path / "state" / "volume.json"
+    ringing = {"version": 2, "settings": settings(73), "scheduled": None, "request": None, "alarm": 73}
+    quiet = {**ringing, "alarm": None}
+
+    async def scenario() -> list[Any]:
+        keeper = VolumeKeeper(VolumeHub([]), wall_for(tablet, tmp_path), log, state)  # type: ignore[arg-type]
+        tablet.down = True
+        await keeper.apply(ringing)
+        out: list[Any] = [keeper._retry, keeper.wall.boost]  # asked again after a pause, nothing held yet
+        tablet.down = False
+        keeper._retry = False
+        await keeper.apply(ringing)
+        out += [keeper._retry, tablet.level]
+        # The ring ends while the tablet is away: the level to go back to is kept.
+        tablet.down = True
+        await keeper.apply(quiet)
+        out += [keeper._retry, keeper.wall.boost, json.loads(state.read_text()).get("held")]
+        tablet.down = False
+        keeper._retry = False
+        await keeper.apply(quiet)
+        return out + [keeper._retry, tablet.level, "held" in json.loads(state.read_text())]
+
+    assert asyncio.run(scenario()) == [True, 0, False, 73, True, 73, 20, False, 20, False]
+
+
+def test_the_dial_turned_during_a_ring_is_what_a_restart_puts_back(tmp_path: Path) -> None:
+    tablet = FakeTablet(20)
+    log = EmberLogger("ember-test", "error")
+    state = tmp_path / "state" / "volume.json"
+
+    async def ring_and_turn() -> list[Any]:
+        wall = wall_for(tablet, tmp_path)
+        keeper = VolumeKeeper(VolumeHub([]), wall, log, state)  # type: ignore[arg-type]
+        wall.listeners.append(keeper._changed)  # as `run` does
+        await keeper.apply({"version": 2, "settings": settings(73), "scheduled": None, "request": None, "alarm": 73})
+        await wall.set(40)  # the puck's dial, mid-ring
+        await asyncio.sleep(0)
+        return [tablet.level, json.loads(state.read_text())["held"]]
+
+    assert asyncio.run(ring_and_turn()) == [73, 40]
+
+    async def restart_after_the_ring() -> int:
+        keeper = VolumeKeeper(VolumeHub([]), wall_for(tablet, tmp_path), log, state)  # type: ignore[arg-type]
+        await keeper.apply({"version": 3, "settings": settings(73), "scheduled": None, "request": None, "alarm": None})
+        return tablet.level
+
+    assert asyncio.run(restart_after_the_ring()) == 40

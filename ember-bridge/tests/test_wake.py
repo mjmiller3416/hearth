@@ -94,6 +94,17 @@ def test_after_name_takes_everything_up_to_a_name_near_the_start() -> None:
     assert after_name("Penelope.") == ""
 
 
+def test_after_name_takes_the_name_said_again_off_too() -> None:
+    # Said twice by someone she didn't seem to hear the first time: still a plain command.
+    assert after_name("Penelope. Penelope, pause") == "pause"
+    assert after_name("Penelope, Penelope, turn it up.") == "turn it up."
+    assert after_name("dinner. Penelope... Hey Penelope, what time is it") == "what time is it"
+    assert after_name("Penelope, Penelope.") == "" and after_name("Penelope Penelope") == ""
+    # Only when something sets the second one apart from what follows it.
+    assert after_name("Penelope, Penelope Cruz was in which film") == "Penelope Cruz was in which film"
+    assert after_name("Penelope, Penelope's sister is here") == "Penelope's sister is here"
+
+
 def test_after_name_keeps_words_it_cannot_find_the_name_in() -> None:
     # Speech to text wrote the name some other way: the detector already decided it was said.
     assert after_name("Parnelope what time is it") == "Parnelope what time is it"

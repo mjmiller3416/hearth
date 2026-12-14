@@ -83,10 +83,15 @@ export function AddItemBar({ list }: { list: ShoppingList }) {
 
   const submit = async () => {
     if (!canAdd) return;
-    if (await list.add(draft)) {
-      setDraft("");
-      setAddCount((n) => n + 1);
-    }
+    // The field is emptied now, not when the add comes back (2026-12-13): it
+    // was cleared after the request AND the list's refetch, so the start of the
+    // next item, typed meanwhile, was wiped with it. A failed add gives the
+    // text back, unless something else has been typed since (the notice names
+    // the item either way).
+    const sent = draft;
+    setDraft("");
+    setAddCount((n) => n + 1);
+    if (!(await list.add(sent))) setDraft((d) => (d === "" ? sent : d));
   };
 
   return (

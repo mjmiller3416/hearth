@@ -11,8 +11,11 @@ from typing import Any, Iterator
 
 import pytest
 
+from ember_bridge.govee import GoveeClient
+from ember_bridge.hub import HubUnavailable
 from ember_bridge.log import EmberLogger
 from ember_bridge.mcp_server import McpServer, McpSession, ToolResult
+from ember_bridge.tools import ToolRegistry, TurnContext
 
 LOG = EmberLogger("ember-test", "error")
 TOOLS = [{"name": "echo", "description": "Says it back.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]
@@ -156,3 +159,44 @@ def test_get_is_refused(served: Served) -> None:
     with pytest.raises(urllib.error.HTTPError) as caught:
         urllib.request.urlopen(request, timeout=10)
     assert caught.value.code == 405
+
+
+# ---------------------------------------------------------------- what Claude is told when Hearth doesn't answer
+
+
+class LostHub:
+    """A hub that lists two tools and whose every tool call ends in `error`."""
+
+    def __init__(self, error: HubUnavailable) -> None:
+        self.error = error
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        return [
+            {"name": "set_timer", "title": "Set a timer", "description": "Start a timer.", "input_schema": {"type": "object", "properties": {}}, "read_only": False},
+            {"name": "list_timers", "title": "List timers", "description": "What is running.", "input_schema": {"type": "object", "properties": {}}, "read_only": True},
+        ]  # fmt: skip
+
+    async def call_tool(self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None) -> dict[str, Any]:
+        raise self.error
+
+
+def told_after(error: HubUnavailable, tool: str) -> ToolResult:
+    async def scenario() -> ToolResult:
+        registry = ToolRegistry(LostHub(error), GoveeClient("", LOG), LOG)  # type: ignore[arg-type]
+        await registry.refresh()
+        return await registry.run(TurnContext("t_1"), tool, {})
+
+    return asyncio.run(scenario())
+
+
+def test_a_call_that_may_have_reached_hearth_is_not_called_not_done() -> None:
+    # The request went out and no answer came back: Hearth may have set the timer all the same.
+    lost = told_after(HubUnavailable("ReadTimeout"), "set_timer")
+    assert lost.is_error and "NOT done" not in lost.text
+    assert "It may not have happened, or it may" in lost.text and "don't try it again" in lost.text
+    # It certainly never got there (nothing listening, Hearth restarting): not done, as before.
+    refused = told_after(HubUnavailable("ConnectError", reached=False), "set_timer")
+    assert refused.is_error and "this was NOT done" in refused.text
+    # A read changes nothing either way: it just couldn't be reached.
+    read = told_after(HubUnavailable("ReadTimeout"), "list_timers")
+    assert read.is_error and "couldn't be reached" in read.text and "may" not in read.text

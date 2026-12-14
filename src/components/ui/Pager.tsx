@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useIdleReset } from "@/hooks/useIdleReset";
 
 // Pages instead of scrolling, on a wide screen. The family asked for no
 // scrolling anywhere on the wall (2026-12-13): what doesn't fit is turned to
@@ -18,10 +19,20 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 //
 // On a phone it does nothing: the content flows and the page scrolls, as
 // phones do. A swipe that turns a page never also taps what it started on.
+//
+// Left on a later page, it turns back to the first by itself, like every other
+// view's idle reset: the wall rests on Today, and a tile someone swiped to its
+// second page would otherwise show that page to everyone after them.
 
 /** A swipe turns the page when it moves this far sideways (px) and more sideways than up or down. */
 const SWIPE_PX = 40;
 const WIDE_QUERY = "(min-width: 900px)";
+/**
+ * A drag that starts on one of these is theirs, never a page turn: a slider's
+ * thumb, text being selected in a field, and anything a view marks
+ * `data-no-swipe`. (The room's volume slider turned Settings' page, 2026-12-13.)
+ */
+const NO_SWIPE = "input, textarea, select, [data-no-swipe]";
 
 export function Pager({
   children,
@@ -90,7 +101,11 @@ export function Pager({
       }
       // Reading scrollWidth below lays the split out first, so the count is right.
     }
-    const n = Math.max(1, Math.round((i.scrollWidth + gap) / (o.clientWidth + gap)));
+    // (scrollWidth + gap) / (width + gap) is columns-in-all over columns-a-page.
+    // Rounded UP, less half a column so the whole-pixel widths can't tip it:
+    // with two columns a page, three columns is 1.5, and `Math.round` made
+    // that one page whenever the pixels fell just short (the last page lost).
+    const n = Math.max(1, Math.ceil((i.scrollWidth + gap) / (o.clientWidth + gap) - 1 / (2 * columns)));
     setPages(n);
     setPage((p) => Math.min(p, n - 1));
   }, [gapRem, columns, keepWhole]);
@@ -124,6 +139,10 @@ export function Pager({
   const paged = height !== null;
   const turn = (to: number) => setPage(Math.max(0, Math.min(pages - 1, to)));
 
+  // Back to the first page once the screen has been left alone (it waits for
+  // an idle hold, so a recipe being cooked from stays on its page).
+  useIdleReset(() => setPage(0), { enabled: page > 0 });
+
   return (
     // The swipe is caught on the whole area, not just the content box: the
     // content box is one page wide and slides left as the pages turn, so from
@@ -137,6 +156,12 @@ export function Pager({
         // A swipe whose click never reached here must not eat the next tap.
         swallowClick.current = false;
         if (!paged || pages < 2) return;
+        // Not this pager's to turn: something portaled out of it (a sheet, the
+        // wall keyboard), whose events only reach here through React, or a
+        // drag that belongs to the control it started on.
+        const target = e.target;
+        if (!(target instanceof Element) || !e.currentTarget.contains(target)) return;
+        if (target.closest(NO_SWIPE)) return;
         swipe.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
       }}
       onPointerUp={(e) => {
@@ -157,6 +182,23 @@ export function Pager({
         swallowClick.current = false;
         e.preventDefault();
         e.stopPropagation();
+      }}
+      // A keyboard's Tab can land on a field of a later page. The browser then
+      // scrolls this (clipped, never meant to scroll) box sideways to show it,
+      // and the pages and the dots stop agreeing. Turn to that page instead,
+      // and put the box back.
+      onFocusCapture={(e) => {
+        const i = inner.current;
+        if (!paged || pages < 2 || !i || !(e.target instanceof Element) || !i.contains(e.target)) return;
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+        const pageWidth = e.currentTarget.clientWidth + gapRem * rem;
+        // Both boxes slide together, so the distance between them holds mid-turn.
+        const along = e.target.getBoundingClientRect().left - i.getBoundingClientRect().left;
+        const at = Math.floor((along + 1) / pageWidth);
+        if (at !== page) turn(at);
+      }}
+      onScroll={(e) => {
+        if (paged && e.target === e.currentTarget && e.currentTarget.scrollLeft !== 0) e.currentTarget.scrollLeft = 0;
       }}
     >
       <div

@@ -1,4 +1,4 @@
-import { fail, ok, type ActionResult } from "@/lib/action";
+import { fail, forLog, ok, type ActionResult } from "@/lib/action";
 import {
   isKnownMemberKey,
   canonicalizeMemberKeys,
@@ -19,6 +19,7 @@ import {
   getSourceFields,
   CalendarWriteError,
   type EventSpec,
+  type SourceFields,
 } from "@/lib/google/calendar";
 import { isGoogleConfigured } from "@/lib/google/token";
 import { isMockEnabled } from "@/lib/google/mock";
@@ -44,12 +45,38 @@ import type {
 // routes with requireDevice(), the MCP endpoint with an OAuth token). Create
 // derives targets entirely from member config (a caller can't name a calendar).
 // Edit/delete accept a caller-named {calendarId,eventId} only for a NON-Hearth
-// event — allowlisted against the read set, never a synthetic wall id.
+// event — allowlisted against the read set, never a synthetic wall id. When
+// those ids turn out to be one copy of a Hearth event, the whole group is
+// edited or deleted instead (2026-12-13, see `editEvent`).
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 export const ALLOWED_REMINDERS = new Set([0, 10, 30, 60, 1440]);
 const ALLOWED_FREQ = new Set(["daily", "weekly", "monthly", "yearly"]);
+
+// The widest range anything asks for is the connector's year (list_events);
+// the screens ask for a month grid, a week or the countdown's three months.
+// Far past that is a mistake or a probe, and outside the synced window every
+// calendar is paged through in full for it (2026-12-13).
+const MAX_RANGE_DAYS = 400;
+
+/**
+ * True when a "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM" that matched its pattern also
+ * names a real day and time. The patterns alone pass 2026-02-31 and 25:99;
+ * Google then refused the event and the save came back as a 502 "couldn't
+ * save" instead of a 400 saying what was wrong (2026-12-13).
+ */
+function isRealWhen(value: string): boolean {
+  const [date, time] = value.split("T");
+  const [y, m, d] = date.split("-").map(Number);
+  const day = new Date(Date.UTC(y, m - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== m - 1 || day.getUTCDate() !== d) {
+    return false;
+  }
+  if (time === undefined) return true;
+  const [h, mi] = time.split(":").map(Number);
+  return h <= 23 && mi <= 59;
+}
 
 /** Add one day to a "YYYY-MM-DD", returning Google's EXCLUSIVE all-day end. */
 function exclusiveEnd(dateStr: string): string {
@@ -79,7 +106,9 @@ function validateRepeat(repeat: RepeatRule): string | null {
       return "Repeat count must be a positive whole number.";
     }
   } else if (end.mode === "until") {
-    if (!DATE_ONLY.test(end.until)) return "Repeat until-date is invalid.";
+    if (typeof end.until !== "string" || !DATE_ONLY.test(end.until) || !isRealWhen(end.until)) {
+      return "Repeat until-date is invalid.";
+    }
   } else if (end.mode !== "never") {
     return "Unknown repeat end condition.";
   }
@@ -101,6 +130,9 @@ function validateFields(
   const startOk = allDay ? DATE_ONLY.test(start) : DATE_TIME.test(start);
   const endOk = allDay ? DATE_ONLY.test(end) : DATE_TIME.test(end);
   if (!startOk || !endOk) return { error: "Start and end times are invalid." };
+  if (!isRealWhen(start) || !isRealWhen(end)) {
+    return { error: "Start and end must be real dates and times." };
+  }
 
   // All-day end is inclusive (last covered day); timed events must span forward.
   const endAfterStart = allDay ? end >= start : end > start;
@@ -124,6 +156,9 @@ export async function listEvents(start: Date, end: Date): Promise<ActionResult> 
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
     return fail("invalid range");
   }
+  if (end.getTime() - start.getTime() > MAX_RANGE_DAYS * 86_400_000) {
+    return fail(`Ask for at most ${MAX_RANGE_DAYS} days at a time.`);
+  }
   const members = getMembers();
   const configured = isMockEnabled() || (isGoogleConfigured() && hasReadCalendars());
   try {
@@ -132,7 +167,7 @@ export async function listEvents(start: Date, end: Date): Promise<ActionResult> 
   } catch (err) {
     // Upstream failure: a 502 keeps the wall's last good render (spec §6.2).
     // Never leak the underlying error.
-    console.error("[calendar] upstream error:", err);
+    console.error("[calendar] upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -209,21 +244,15 @@ export async function editEvent(input: unknown): Promise<ActionResult> {
   // and the edit would add a second copy beside the one it never saw.
   const unreachable = () => fail("Couldn't reach the calendar. Try again.", 502);
 
+  // The Hearth group to edit: the one the caller named, or the one found
+  // behind a copy's real ids.
+  let gid: string | null = null;
+  // One non-Hearth (phone-made) event, by its real ids, with what Google says of it.
+  let single: { calendarId: string; eventId: string; src: SourceFields } | null = null;
+
   if (target && typeof target === "object" && "hearthGroupId" in target) {
-    const gid = typeof target.hearthGroupId === "string" ? target.hearthGroupId.trim() : "";
+    gid = typeof target.hearthGroupId === "string" ? target.hearthGroupId.trim() : "";
     if (!gid) return fail("Missing event id.");
-    const found = await findHearthCopiesChecked(gid);
-    if (found.failed.length > 0) return unreachable();
-    currentCopies = found.copies;
-    if (currentCopies.length === 0) return fail("That event no longer exists.");
-    existingGroupId = gid;
-    try {
-      carry = await getSourceFields(currentCopies[0].calendarId, currentCopies[0].eventId);
-    } catch (err) {
-      console.error("[calendar] edit lookup failed:", err);
-      return unreachable();
-    }
-    if (carry?.recurring) return fail("Edit repeating events on your phone.", 409);
   } else if (target && typeof target === "object" && "calendarId" in target) {
     const calendarId = typeof target.calendarId === "string" ? target.calendarId : "";
     const eventId = typeof target.eventId === "string" ? target.eventId : "";
@@ -239,6 +268,33 @@ export async function editEvent(input: unknown): Promise<ActionResult> {
       return unreachable();
     }
     if (!src) return fail("That event no longer exists.");
+    // These ids can be ONE COPY of a Hearth event: the connector's list_events
+    // gives every copy's real ids (`copies`, for the reminder tools). Edited as
+    // a phone-made event that copy got a new group and fresh copies beside the
+    // old ones, which stayed: the event showed twice. So a copy is edited as
+    // the group it belongs to, exactly as if its group id had been given
+    // (2026-12-13).
+    if (src.hearthGroupId) gid = src.hearthGroupId;
+    else single = { calendarId, eventId, src };
+  } else {
+    return fail("Missing edit target.");
+  }
+
+  if (gid) {
+    const found = await findHearthCopiesChecked(gid);
+    if (found.failed.length > 0) return unreachable();
+    currentCopies = found.copies;
+    if (currentCopies.length === 0) return fail("That event no longer exists.");
+    existingGroupId = gid;
+    try {
+      carry = await getSourceFields(currentCopies[0].calendarId, currentCopies[0].eventId);
+    } catch (err) {
+      console.error("[calendar] edit lookup failed:", err);
+      return unreachable();
+    }
+    if (carry?.recurring) return fail("Edit repeating events on your phone.", 409);
+  } else if (single) {
+    const { calendarId, eventId, src } = single;
     if (src.recurring) return fail("Edit repeating events on your phone.", 409);
     // Adopt the owner: the person whose calendar it lives on is always on it, so
     // the original is patched in place (never orphaned).
@@ -283,7 +339,13 @@ export async function editEvent(input: unknown): Promise<ActionResult> {
   });
   if (!event) return fail("Couldn't save the event.", 502);
   const after = event.copies ?? [{ calendarId: event.calendarId, eventId: event.id }];
-  const reminders = await recheckAfterEdit(before, after).catch((err) => {
+  // Calendars the edit couldn't write to. A copy there is still in place,
+  // unchanged, so its reminders aren't lost (a copy the edit meant to REMOVE
+  // and couldn't, `delete-failed`, is a different matter and stays out of this).
+  const unwritten = failures
+    .filter((f) => f.calendarId && f.reason !== "delete-failed")
+    .map((f) => f.calendarId);
+  const reminders = await recheckAfterEdit(before, after, unwritten).catch((err) => {
     console.error("[calendar] reminder recheck failed:", err);
     return null;
   });
@@ -293,9 +355,18 @@ export async function editEvent(input: unknown): Promise<ActionResult> {
 /**
  * Whether deleting this target would remove a repeating series (every
  * occurrence), so a caller that can't show the wall's "Delete every repeat?"
- * can make sure that is what was meant. True/false, or null when it couldn't
- * be worked out (the event is gone, the calendar didn't answer, or the target
- * isn't one Hearth may touch): `deleteEvent` then gives the proper error.
+ * can make sure that is what was meant.
+ *   true   it repeats.
+ *   false  it doesn't, or there is nothing there that could (the event is
+ *          gone, or the target isn't one Hearth may touch): `deleteEvent` then
+ *          gives the proper answer and removes nothing that repeats.
+ *   null   it couldn't be checked: a calendar didn't answer. The caller must
+ *          not go on to delete. Until 2026-12-13 null also stood for the two
+ *          cases under `false`, the connector's delete_event read it as
+ *          "doesn't repeat", and one failed lookup followed by a delete that
+ *          went through removed a whole series nobody had confirmed.
+ * A copy named by its real ids answers for its whole Hearth event: every copy
+ * of a group is made with the same repeat rule.
  */
 export async function eventRepeats(
   target: { hearthGroupId: string } | { calendarId: string; eventId: string },
@@ -304,14 +375,43 @@ export async function eventRepeats(
     if ("hearthGroupId" in target) {
       const found = await findHearthCopiesChecked(target.hearthGroupId.trim());
       const first = found.copies[0];
-      if (!first) return null;
-      return (await getSourceFields(first.calendarId, first.eventId))?.recurring ?? null;
+      // No copy anywhere is "gone" only when every calendar answered.
+      if (!first) return found.failed.length > 0 ? null : false;
+      const src = await getSourceFields(first.calendarId, first.eventId);
+      // Listed a moment ago and gone now: something is changing it. Don't guess.
+      return src ? src.recurring : null;
     }
-    if (!getReadCalendarIds().includes(target.calendarId) || target.eventId.startsWith("hearth:")) return null;
-    return (await getSourceFields(target.calendarId, target.eventId))?.recurring ?? null;
+    if (!getReadCalendarIds().includes(target.calendarId) || target.eventId.startsWith("hearth:")) return false;
+    return (await getSourceFields(target.calendarId, target.eventId))?.recurring ?? false;
   } catch (err) {
     console.error("[calendar] repeat check failed:", err);
     return null;
+  }
+}
+
+/**
+ * Remove every copy of a Hearth event by its group id (see `deleteEvent`).
+ * Never throws: a failure is an error result.
+ */
+async function deleteGroup(hearthGroupId: string): Promise<ActionResult> {
+  try {
+    const { deleted, failures } = await deleteHearthGroup(hearthGroupId);
+    // Non-2xx when any copy failed: the wall only inspects the status to decide
+    // whether to un-hide the optimistically removed event.
+    const allOk = failures.length === 0;
+    // Every calendar answered and none holds an event by that id: there was
+    // nothing to delete. It used to answer `ok: true, deleted: 0`, and the
+    // connector then told the person an event was deleted when the id was
+    // wrong (2026-12-13). The mock keeps no events of its own, so it can't
+    // tell a made-up id from an event it created a moment ago: it stays a
+    // success there, as it does when Google isn't set up at all.
+    if (allOk && deleted === 0 && !isMockEnabled() && isGoogleConfigured()) {
+      return fail("That event no longer exists.", 404);
+    }
+    return ok({ ok: allOk, deleted, failures }, allOk ? 200 : 502);
+  } catch (err) {
+    console.error("[calendar] delete failed:", err);
+    return fail("Couldn't delete the event.", 502);
   }
 }
 
@@ -321,7 +421,10 @@ export async function eventRepeats(
  *   { calendarId, eventId }   → one non-Hearth (phone-made) event in place.
  * The second shape is what makes ANY event on the wall deletable, not just the
  * ones Hearth created. It is allowlisted against the read set and rejects
- * synthetic wall ids, exactly like the edit path.
+ * synthetic wall ids, exactly like the edit path. And like the edit path, when
+ * the ids turn out to be one copy of a Hearth event, every copy goes (the
+ * first shape): deleting that one copy left the others on everyone else's
+ * calendars and answered "deleted" (2026-12-13).
  *
  * A repeating event goes as a whole series either way (the wall asks "Delete
  * every repeat?" first; the connector's tool requires `whole_series`). For a
@@ -338,18 +441,7 @@ export async function deleteEvent(input: unknown): Promise<ActionResult> {
   const hearthGroupId =
     typeof body.hearthGroupId === "string" ? body.hearthGroupId.trim() : "";
 
-  if (hearthGroupId) {
-    try {
-      const { deleted, failures } = await deleteHearthGroup(hearthGroupId);
-      // Non-2xx when any copy failed: the wall only inspects the status to decide
-      // whether to un-hide the optimistically removed event.
-      const allOk = failures.length === 0;
-      return ok({ ok: allOk, deleted, failures }, allOk ? 200 : 502);
-    } catch (err) {
-      console.error("[calendar] delete failed:", err);
-      return fail("Couldn't delete the event.", 502);
-    }
-  }
+  if (hearthGroupId) return deleteGroup(hearthGroupId);
 
   // Single non-Hearth event by its real calendar + event id.
   const calendarId = typeof body.calendarId === "string" ? body.calendarId : "";
@@ -362,6 +454,8 @@ export async function deleteEvent(input: unknown): Promise<ActionResult> {
 
   try {
     const src = await getSourceFields(calendarId, eventId);
+    // One copy of a Hearth event: delete the event, not the copy.
+    if (src?.hearthGroupId) return await deleteGroup(src.hearthGroupId);
     if (src?.seriesId) await deleteSeries(calendarId, src.seriesId);
     else await deleteEventCopy(calendarId, eventId);
     return ok({ ok: true, deleted: 1, failures: [] });

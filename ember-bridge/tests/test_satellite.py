@@ -407,6 +407,39 @@ def test_a_puck_that_stops_fetching_stops_the_answer_too(hub: FakeHub, voice: Fa
     assert brain.stopped == [brain.asked[0][0]]
 
 
+def test_a_reply_stopped_while_it_plays_does_not_make_the_next_run_a_follow_up(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """The answer asked a question and was stopped on the puck while it played. After RUN_END
+    the firmware tells nobody about a stop, it only closes the fetch; and it hands the last
+    conversation id back with every start for five minutes. That start used to be taken for
+    the answer to the question (on a puck the server hears: she listened after being stopped)."""
+    puck = FakePuck()
+    puck.fetches_replies = False  # the fetch, and its hanging up, are played by hand below
+    brain = FakeBrain(lambda words: reply("Sure. For how long?"))
+
+    async def scenario() -> tuple[bool, bool]:
+        async with serving(with_puck(config), puck, brain, ScriptedStt("set a timer")) as rig:
+            await puck.wake()
+            first = rig.satellite.current
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            conversation = puck.data(Event.INTENT_END)["conversation_id"]
+            asked = rig.satellite.expecting_reply == conversation
+            # What the audio server notes when a puck closes the connection before the end.
+            first.stream.hung_up = True
+            first.stream.fetched.set()
+            first.stream.done.set()
+            await settled(rig.satellite)
+            # The wake word, a minute later.
+            await puck.wake(conversation_id=conversation)
+            second = rig.satellite.current
+            await puck.say(quiet(0.3))
+            await puck.press_stop()
+            await settled(rig.satellite)
+            return asked, second.follow_up
+
+    assert asyncio.run(scenario()) == (True, False)
+
+
 def test_a_new_run_replaces_one_still_going_without_a_stray_run_end(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     puck = FakePuck()
     brain = FakeBrain(lambda words: slow_answer(words) if words == "first" else reply("Second answer."))
@@ -656,6 +689,41 @@ def test_a_bridge_that_stops_mid_hush_gives_the_puck_its_wake_word_back(hub: Fak
 
     asyncio.run(scenario())
     assert puck.listen_calls[-1] == ("penelope",)
+
+
+def test_a_hush_never_leaves_a_puck_without_a_wake_word(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """A hush used to put back exactly what it had found, or the configured id whether or
+    not the firmware has it: no wake word at all in each of these three (2026-12-13)."""
+
+    async def hushed(puck: FakePuck, wake_word: str = "") -> Any:
+        settings = replace(with_puck(config).satellites[0], wake_word=wake_word)
+        async with serving(replace(with_puck(config), satellites=(settings,)), puck, FakeBrain(), FakeStt()) as rig:
+            await asyncio.sleep(0.05)  # the session reads the wake words first
+            words = rig.satellite.wake_words
+            rig.manager.hush(0.2)
+            await asyncio.sleep(0.5)
+            return words
+
+    # Its wake words could not be read: switched off, nothing would be known to switch back on.
+    unknown = FakePuck()
+
+    async def broken(choose: str = "") -> Any:
+        raise LinkError("failed")
+
+    unknown.wake_words = broken  # type: ignore[method-assign]
+    assert asyncio.run(hushed(unknown)) is None
+    assert unknown.listen_calls == [] and unknown.active_wake_words == ("okay_nabu",), "left alone"
+
+    # It was already listening for nothing (a bridge killed in the middle of an earlier hush).
+    deaf = FakePuck()
+    deaf.active_wake_words = ()
+    asyncio.run(hushed(deaf))
+    assert deaf.listen_calls == [(), ("okay_nabu",)], "the first word its firmware has, not nothing again"
+
+    # The configured id isn't in its firmware (a custom word before the custom firmware).
+    stock = FakePuck()
+    asyncio.run(hushed(stock, "hey_ember"))
+    assert stock.listen_calls == [(), ("okay_nabu",)], "what it listened for before, not an id it doesn't have"
 
 
 def test_the_bridge_serves_the_hub_while_a_puck_is_off_and_stops_cleanly(

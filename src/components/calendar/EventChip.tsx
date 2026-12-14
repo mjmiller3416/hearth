@@ -66,9 +66,9 @@ function BandLayer({ bands }: { bands: string[] }) {
   );
 }
 
-/** Short badge for a countdown chip: "today", "1d", "12d". */
-function countdownBadge(event: CalendarEvent, now: Date): string {
-  const days = countdownDays(event, now);
+/** Short badge for a countdown chip: "today", "1d", "12d". Days are the household zone's. */
+function countdownBadge(event: CalendarEvent, now: Date, timeZone: string | undefined): string {
+  const days = countdownDays(event, now, timeZone);
   return days <= 0 ? "today" : `${days}d`;
 }
 
@@ -102,7 +102,7 @@ export function EventChip({ event, now }: { event: CalendarEvent; now?: Date }) 
         <span className="min-w-0 flex-1 truncate">{event.title}</span>
         {event.countdown && now && (
           <span className="ml-auto shrink-0 rounded-full bg-black/20 px-1.5 font-semibold tabular-nums">
-            {countdownBadge(event, now)}
+            {countdownBadge(event, now, timeZone)}
           </span>
         )}
       </div>
@@ -176,7 +176,7 @@ export function EventRow({
           {event.countdown && now && (
             <span className="flex items-center gap-1 normal-case tracking-normal">
               <Hourglass className="size-3.5" strokeWidth={2.25} aria-hidden />
-              {countdownBadge(event, now) === "today" ? "Today" : `in ${countdownBadge(event, now)}`}
+              {countdownBadge(event, now, timeZone) === "today" ? "Today" : `in ${countdownBadge(event, now, timeZone)}`}
             </span>
           )}
           {event.recurring && (

@@ -5,6 +5,7 @@ import { Flame, Sparkles } from "lucide-react";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { AsOf, SourceGate, Tile } from "@/components/ui/Tile";
 import { useTadaWins, type CleanSession } from "@/hooks/useHub";
+import { dateFormat } from "@/lib/intl";
 import type { TadaBadge, TadaWins } from "@/lib/tada/types";
 import { CleanTask } from "./CleanSession";
 import { Pager } from "@/components/ui/Pager";
@@ -52,7 +53,7 @@ function BadgeSheet({ badges, onClose }: { badges: TadaBadge[]; onClose: () => v
                 {b.description && <span className="block text-small text-fg-soft">{b.description}</span>}
               </span>
               <span className="shrink-0 text-tiny font-semibold text-fg-faint">
-                {new Date(b.earnedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                {dateFormat({ month: "short", day: "numeric" }).format(new Date(b.earnedAt))}
               </span>
             </li>
           ))}

@@ -40,7 +40,7 @@ export function CountdownProvider({ children }: { children: ReactNode }) {
   });
 
   const event = useMemo(
-    () => (data ? soonestCountdown(data.events, zonedNow(timeZone)) : null),
+    () => (data ? soonestCountdown(data.events, zonedNow(timeZone), timeZone) : null),
     [data, timeZone],
   );
 

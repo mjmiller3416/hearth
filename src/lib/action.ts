@@ -37,6 +37,18 @@ export function toResponse(result: ActionResult): Response {
   return NextResponse.json(result.body, { status: result.status });
 }
 
+/**
+ * An error, for the log. A fetch that ran out of time (`AbortSignal.timeout`)
+ * throws a DOMException, and printing one whole writes its 25 legacy constants
+ * (`INDEX_SIZE_ERR: 1` …) after the stack: about 35 lines in the deploy log for
+ * every slow upstream. A timeout or an abort is one line; anything else is
+ * passed through, so an unexpected error keeps its stack.
+ */
+export function forLog(err: unknown): unknown {
+  if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) return `${err.name}: ${err.message}`;
+  return err;
+}
+
 /** Sentinel for a request body that isn't JSON. */
 export const NOT_JSON = Symbol("not-json");
 

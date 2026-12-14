@@ -8,8 +8,10 @@ it, ships it, and sends one plain-language email to the parents.
 
   box run                      work through every waiting request (what the service runs)
   box show <id>                the request as text (for the job)
-  box email <id> --subject "..." --body-file <file>
-                               send the one email about a request (for the job)
+  box email <id> --subject-file <file> --body-file <file>
+                               send the one email about a request (for the job; --subject "..."
+                               works too, but a subject made of the family's words is safer in
+                               a file than inside a shell's double quotes)
   box status                   what has been handled, newest first
   box add --kind problem|idea --summary "..." --details "..." [--from NAME]
                                put a request in by hand, exactly as Penelope would
@@ -220,7 +222,7 @@ def cmd_email(args: argparse.Namespace) -> int:
         print("The email for this request was already sent. One email per request.", file=sys.stderr)
         return 1
     body = Path(args.body_file).read_text(encoding="utf-8").strip()
-    subject = " ".join(args.subject.split())
+    subject = " ".join((Path(args.subject_file).read_text(encoding="utf-8") if args.subject_file else args.subject).split())
     if len(body) < 40 or not subject:
         print("The email needs a subject and a real body.", file=sys.stderr)
         return 1
@@ -381,7 +383,6 @@ def run_job(job: str, status: dict) -> None:
     """Run one job, in Mission Control if possible, else headless, and wait for it: until
     result.json appears, the session ends, or JOB_HOURS pass."""
     folder = job_dir(job)
-    result = folder / "result.json"
     deadline = time.time() + JOB_HOURS * 3600
     try:
         mc = MissionControl()
@@ -393,6 +394,13 @@ def run_job(job: str, status: dict) -> None:
     status["session"] = sid
     write_json(folder / "status.json", status)
     log(f"{job}: running in Mission Control session {sid}")
+    watch(mc, job, sid, deadline)
+
+
+def watch(mc: MissionControl, job: str, sid: str, deadline: float) -> None:
+    """Wait for a job's session: until result.json appears, the session ends, or `deadline`
+    (a time.time() value) passes, when the session is stopped."""
+    result = job_dir(job) / "result.json"
     while time.time() < deadline:
         time.sleep(30)
         if result.exists():
@@ -409,6 +417,54 @@ def run_job(job: str, status: dict) -> None:
         mc.terminate(sid)
     except Exception:  # noqa: BLE001
         pass
+
+
+def cut_off() -> list[tuple[str, dict]]:
+    """Jobs an earlier run started and never finished: that run was cut off in the middle
+    (the server or WSL restarted, the unit was stopped). Read with the lock held, so no
+    run is at work on any of them."""
+    found = []
+    for path in sorted(JOBS.glob("*/status.json")):
+        status = read_json(path)
+        if JOB_ID.fullmatch(path.parent.name) and status.get("started") and not status.get("finished"):
+            found.append((path.parent.name, status))
+    return found
+
+
+def pick_up(job: str, status: dict) -> None:
+    """A cut-off job whose session is still at work in Mission Control (only the run that
+    was waiting for it died) is waited for like any other, for what is left of its
+    JOB_HOURS. One whose session is gone has nothing left to wait for."""
+    sid = status.get("session")
+    if not sid or (job_dir(job) / "result.json").exists():
+        return
+    try:
+        deadline = dt.datetime.fromisoformat(str(status.get("started"))).timestamp() + JOB_HOURS * 3600
+        mc = MissionControl()
+        if mc.session(sid).get("state") != "running":
+            return
+    except Exception as exc:  # noqa: BLE001 - no such session any more, or no Mission Control
+        log(f"{job}: its session can't be asked after ({type(exc).__name__})")
+        return
+    log(f"{job}: its session {sid} is still at work; waiting for it")
+    watch(mc, job, sid, deadline)
+
+
+def finish_cut_off() -> None:
+    """Finish every job an earlier run was cut off from, so its request doesn't vanish: the
+    status, the stand-in email if the job sent none, and the alert. Until 2026-12-13 nothing
+    looked at such a job again: no email, no alert, and `box status` said "running" for good."""
+    for job, status in cut_off():
+        log(f"{job}: an earlier run was cut off in the middle of this job")
+        status["cut_off"] = True
+        try:
+            pick_up(job, status)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
+            log(f"{job}: waiting for it failed: {type(exc).__name__}: {exc}")
+        try:
+            finish(job, status)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - the next run tries again
+            log(f"{job}: couldn't be finished: {type(exc).__name__}: {exc}")
 
 
 def close_old_sessions() -> None:
@@ -456,7 +512,10 @@ def hold() -> int:
     """Paused: move everything out of the inbox until `box resume`. Returns how many are held."""
     HELD.mkdir(parents=True, exist_ok=True)
     for path in waiting():
-        path.replace(HELD / path.name)
+        try:
+            path.replace(HELD / path.name)
+        except FileNotFoundError:
+            pass  # another command moved it in the meantime (`pause` and `resume` take no lock)
     return sum(1 for item in HELD.iterdir() if item.suffix == ".json")
 
 
@@ -467,9 +526,14 @@ def release() -> int:
     except OSError:
         return 0
     INBOX.mkdir(parents=True, exist_ok=True)
+    back = 0
     for path in held:
-        path.replace(INBOX / path.name)
-    return len(held)
+        try:
+            path.replace(INBOX / path.name)
+            back += 1
+        except FileNotFoundError:
+            pass  # another command moved it in the meantime
+    return back
 
 
 def strays() -> bool:
@@ -497,18 +561,30 @@ def strays() -> bool:
 
 def take(path: Path) -> str | None:
     """Move a request out of the inbox into its own job folder. None (and the file set
-    aside) when it isn't a request this tool can read."""
+    aside) when it isn't a request this tool can read, and None when the file has gone
+    since the inbox was listed (`box pause` moved it to held/): it is not this run's."""
     request = read_json(path)
     job = str(request.get("id") or "")
     good = JOB_ID.fullmatch(job) and path.stem == job and request.get("kind") in KINDS and request.get("summary") and request.get("details")
-    if not good:
-        BAD.mkdir(parents=True, exist_ok=True)
-        path.replace(BAD / f"{now():%Y%m%d-%H%M%S}-{path.name}")
-        log(f"set aside {path.name}: not a request")
+    folder = JOBS / job if good else None
+    try:
+        if folder is None:
+            if not path.exists():
+                return None
+            BAD.mkdir(parents=True, exist_ok=True)
+            path.replace(BAD / f"{now():%Y%m%d-%H%M%S}-{path.name}")
+            log(f"set aside {path.name}: not a request")
+            return None
+        folder.mkdir(parents=True, exist_ok=True)
+        path.replace(folder / "request.json")
+    except FileNotFoundError:
+        log(f"{path.name}: gone from the inbox before it was taken")
+        if folder is not None:
+            try:
+                folder.rmdir()  # the folder just made for it, still empty
+            except OSError:
+                pass
         return None
-    folder = JOBS / job
-    folder.mkdir(parents=True, exist_ok=True)
-    path.replace(folder / "request.json")
     return job
 
 
@@ -533,9 +609,10 @@ def wait_for_other_automation() -> None:
 
 
 def finish(job: str, status: dict) -> None:
-    """Record how the job ended, make sure the family got an email, and alert Mitchell."""
+    """Record how the job ended, make sure the family got an email, and alert Mitchell.
+    Whatever goes wrong with the email, the status is written and the alert sent."""
     folder = job_dir(job)
-    request = request_of(job)
+    request = read_json(folder / "request.json")
     result = read_json(folder / "result.json")
     outcome = result.get("outcome")
     summary = str(result.get("summary") or "")
@@ -544,9 +621,11 @@ def finish(job: str, status: dict) -> None:
     emailed = (folder / "sent.json").exists()
     if not emailed and outcome != "not_a_request":
         try:
+            if not request:
+                raise RuntimeError("its request can't be read")
             fallback_email(job, request, "the helper stopped before it could finish" if not result else "the helper didn't send its own email")
             emailed = True
-        except Exception as exc:  # noqa: BLE001
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - SystemExit: `settings()` found the settings file wanting
             log(f"{job}: the fallback email failed: {type(exc).__name__}: {exc}")
     status.update({"finished": now().isoformat(timespec="seconds"), "outcome": outcome, "summary": summary, "emailed": emailed})
     write_json(folder / "status.json", status)
@@ -572,9 +651,18 @@ def cmd_run(_args: argparse.Namespace) -> int:
             log("another run is at work: waiting for it to finish")
             fcntl.flock(lock, fcntl.LOCK_EX)
         close_old_sessions()
+        finish_cut_off()
+        if not PAUSED.exists():
+            release()  # nothing stays in held/ once the pause is over (see below)
         while True:
             if PAUSED.exists():
-                log(f"paused: {hold()} held until `box resume`")
+                held = hold()
+                if not PAUSED.exists():
+                    # `box resume` came in while the inbox was being emptied: what was just
+                    # held would sit in held/ with nothing left to bring it back.
+                    release()
+                    continue
+                log(f"paused: {held} held until `box resume`")
                 while strays():
                     pass
                 return 0
@@ -592,7 +680,7 @@ def cmd_run(_args: argparse.Namespace) -> int:
             try:
                 wait_for_other_automation()
                 run_job(job, status)
-            except Exception as exc:  # noqa: BLE001 - one bad job must not stop the queue
+            except (Exception, SystemExit) as exc:  # noqa: BLE001 - one bad job must not stop the queue
                 log(f"{job}: failed: {type(exc).__name__}: {exc}")
             finish(job, status)
 
@@ -674,7 +762,9 @@ def main(argv: list[str] | None = None) -> int:
     show.set_defaults(run=cmd_show)
     email = commands.add_parser("email")
     email.add_argument("job")
-    email.add_argument("--subject", required=True)
+    subject = email.add_mutually_exclusive_group(required=True)
+    subject.add_argument("--subject")
+    subject.add_argument("--subject-file")
     email.add_argument("--body-file", required=True)
     email.set_defaults(run=cmd_email)
     commands.add_parser("status").set_defaults(run=cmd_status)

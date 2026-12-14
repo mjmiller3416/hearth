@@ -11,6 +11,7 @@ import pytest
 
 import ember_bridge.service as service_module
 from ember_bridge.config import Config
+from ember_bridge.log import EmberLogger
 from ember_bridge.mcp_server import McpSession
 from ember_bridge.service import Backoff
 from ember_bridge.tools import MAX_TOOL_CALLS_PER_TURN, TurnContext, thinking_label
@@ -119,6 +120,67 @@ def test_hearths_tools_are_offered_as_they_are_and_run_through_the_hub(hub: Fake
         # The TV not paired: how to pair it.
         tv = call("tv_power", {"on": True}, TurnContext(turn_id="t_tv"))
         assert tv.is_error and "isn't set up" in tv.text and "tv-pair" in tv.text
+
+
+class Lines(EmberLogger):
+    """A logger that keeps what the bridge itself wrote, as (event, fields)."""
+
+    def __init__(self) -> None:
+        super().__init__("ember-test", "error")
+        self.lines: list[tuple[str, dict[str, Any]]] = []
+
+    def _write(self, level: int, event: str, fields: dict[str, Any]) -> None:
+        self.lines.append((event, dict(fields)))
+
+
+def test_a_background_task_that_dies_says_so(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """Nothing awaits the bridge's background tasks until it stops, so one that ended with an
+    error said nothing (the room's volume did, 2026-12-13). The line never carries the
+    error's own text: the wall tablet's address has a password in it."""
+
+    async def dies() -> None:
+        raise RuntimeError("http://192.0.2.20:2323/?password=the-kiosk-password")
+
+    log = Lines()
+    with BridgeThread(config, before=lambda bridge: setattr(bridge, "_sweep", dies), log=log, brain=FakeBrain(), stt=FakeStt()):
+        deadline = time.monotonic() + 5
+        while not any(event == "bridge.helper_died" for event, _ in log.lines) and time.monotonic() < deadline:
+            time.sleep(0.01)
+    died = [fields for event, fields in log.lines if event == "bridge.helper_died"]
+    assert len(died) == 1, "the task ended and nothing was written"
+    assert died[0]["task"] == "ember-sweep" and died[0]["why"] == "RuntimeError"
+    assert "test_service.py" in died[0]["where"] and "dies" in died[0]["where"]
+    assert "password" not in " ".join(str(value) for value in died[0].values())
+    # A task that is only cancelled as the bridge stops is not a death.
+    assert {fields["task"] for fields in died} == {"ember-sweep"}
+
+
+def test_stopping_makes_sure_the_camera_is_off_while_the_tablet_can_still_be_reached(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """`faces.run` switches the camera off as it ends, but the cancel that stops the bridge's
+    tasks could land in the middle of that call. The shutdown asks once more, before it
+    closes the tablet's connection."""
+    order: list[str] = []
+
+    class Camera:
+        available = False  # so its `run` isn't started here
+        unavailable = "not in this test"
+
+        async def camera_off(self) -> None:
+            order.append("camera off")
+
+    def swap(bridge: Any) -> None:
+        bridge.faces = Camera()
+        close = bridge.wall.aclose
+
+        async def aclose() -> None:
+            order.append("tablet closed")
+            await close()
+
+        bridge.wall.aclose = aclose
+
+    with BridgeThread(config, before=swap, brain=FakeBrain(), stt=FakeStt()):
+        pass
+    assert order == ["camera off", "tablet closed"]
 
 
 def test_thinking_labels() -> None:

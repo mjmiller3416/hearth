@@ -39,7 +39,10 @@ export function LightSchedules({ rooms, onClose }: { rooms: string[]; onClose: (
 
   const saveDraft = async () => {
     if (!draft) return;
-    const one: LightSchedule = { ...draft, id: draft.id ?? `s${Date.now().toString(36)}` };
+    // On or off is the list's switch, which still works while a schedule is
+    // open here: saving the open one used to put back what it was when opened.
+    const listed = draft.id ? schedules.find((s) => s.id === draft.id) : undefined;
+    const one: LightSchedule = { ...draft, id: draft.id ?? `s${Date.now().toString(36)}`, enabled: listed?.enabled ?? draft.enabled };
     const next = draft.id ? schedules.map((s) => (s.id === draft.id ? one : s)) : [...schedules, one];
     next.sort((a, b) => a.at.localeCompare(b.at));
     if (await commit(next)) setDraft(null);

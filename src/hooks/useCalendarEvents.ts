@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRefetchOn } from "@/hooks/useHub";
 import { useUpstream, type UpstreamState } from "@/hooks/useUpstream";
 import { useMounted } from "@/lib/prefs";
@@ -30,6 +30,8 @@ interface Overlay {
 //     way, or outside the range on screen), then let it go.
 const OVERLAY_SETTLE_MS = 30_000;
 const OVERLAY_MAX_MS = 10 * 60_000;
+/** How long "couldn't delete" stays up. */
+const NOTICE_MS = 8_000;
 
 /** Content signature: an overlay retires once the polled copy matches it. */
 function eventSig(e: CalendarEvent): string {
@@ -45,6 +47,15 @@ export interface CalendarEvents {
   events: CalendarEvent[];
   /** Whether events can be added (calendar connected and people configured). */
   canAdd: boolean;
+  /**
+   * True from asking for another range (the next month or week) until its
+   * events arrive. `events` are still the range before it: right for the days
+   * the two share and missing for the rest, so the view fades them.
+   */
+  switching: boolean;
+  /** Something a write wants said (a delete that didn't take), or null. Clears itself. */
+  notice: string | null;
+  dismissNotice: () => void;
   created: (event: CalendarEvent) => void;
   edited: (event: CalendarEvent, old: CalendarEvent) => void;
   remove: (event: CalendarEvent) => void;
@@ -55,6 +66,25 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
   const [overlays, setOverlays] = useState<Overlay[]>([]);
   const [pendingGroups, setPendingGroups] = useState<Set<string>>(() => new Set());
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    },
+    [],
+  );
+  const dismissNotice = useCallback(() => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
+    setNotice(null);
+  }, []);
+  const say = useCallback((text: string) => {
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    setNotice(text);
+    noticeTimer.current = setTimeout(() => setNotice(null), NOTICE_MS);
+  }, []);
 
   const fetcher = useCallback(async (): Promise<CalendarPayload> => {
     const res = await fetch(`/api/calendar?start=${start}&end=${end}`, { cache: "no-store" });
@@ -86,7 +116,15 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
     });
   }, []);
 
-  const state = useUpstream<CalendarPayload>(fetcher, { enabled: mounted, onData, cacheKey: `/api/calendar?start=${start}&end=${end}` });
+  // The range before stays up while another loads (`switching`): the people
+  // and "connected" are the same for every range, and without it each turn of
+  // the month would blank the page to its loading state.
+  const state = useUpstream<CalendarPayload>(fetcher, {
+    enabled: mounted,
+    onData,
+    cacheKey: `/api/calendar?start=${start}&end=${end}`,
+    keepPrevious: true,
+  });
   const { refetch, data } = state;
 
   // A new range (another month or week) fetches at once.
@@ -154,12 +192,21 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
         body: JSON.stringify(body),
       })
         .then((res) => {
-          if (!res.ok) hide(false); // the delete didn't take: show it again
+          // 404 is "that event no longer exists": deleted on a phone, or by a
+          // tap before this one. Gone is what was asked for, so it stays hidden
+          // and the refetch takes it off for good.
+          if (!res.ok && res.status !== 404) throw new Error(`delete ${res.status}`);
         })
-        .catch(() => hide(false))
+        .catch(() => {
+          // The delete didn't take: show it again, and say so. The form has
+          // closed by now, so without a word the event just came back
+          // (2026-12-13).
+          hide(false);
+          say(`Couldn't delete "${event.title}". It's still on the calendar.`);
+        })
         .finally(() => void refetch());
     },
-    [refetch],
+    [refetch, say],
   );
 
   const members = data?.members ?? [];
@@ -170,6 +217,9 @@ export function useCalendarEvents(start: string, end: string): CalendarEvents {
     members,
     events,
     canAdd: configured && members.length > 0,
+    switching: state.isPrevious,
+    notice,
+    dismissNotice,
     created,
     edited,
     remove,

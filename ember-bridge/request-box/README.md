@@ -47,9 +47,17 @@ about what is asked rather than who asks.
 One per request, to the addresses in the settings, sent with `./box email`. Plain text,
 everyday words: who asked for what, what is different now, how to use it, what wasn't done
 and why, what couldn't be checked. `box email` refuses a text with technical words, file
-paths, ids, or any mention of other projects, and the job rewrites it. A job that ends
+paths, ids, or any mention of other projects, and the job rewrites it. The job hands over
+the subject in a file (`--subject-file`), not on the command line: it is made of the
+family's own words, and those don't belong inside a shell's quotes. A job that ends
 without sending one gets a short stand-in ("it was not finished automatically; Mitchell
 will look"), so a request never vanishes.
+
+That holds when a run is cut off in the middle of a job too (the server or WSL restarted,
+the unit was stopped): the next run, the hourly one at the latest, finds the job started
+and not finished (`status.json` gets `cut_off: true`). If its session is still at work in
+Mission Control it is waited for like any other; if not, the stand-in email and the alert
+go out then.
 
 Maryann's replies to these emails land in Mitchell's inbox like any mail from her, where
 her own request automation (`D:\Dev\scripts\household-requests`) already picks up app
@@ -78,7 +86,8 @@ And in the bridge's settings (`~/.config/hearth-ember/config.json`):
   sends one test email, to the sending address only.
 - `./box status`: what is waiting and what was handled. `./box pause` / `./box resume`:
   while paused, requests are moved to `held/` beside the inbox (still counted toward the
-  five that may wait) and go back in line on `resume`. They can't stay in the inbox: the
+  five that may wait) and go back in line on `resume` (and at the start of any run that
+  finds the box not paused, so nothing is left behind there). They can't stay in the inbox: the
   unit that watches it starts a run whenever it isn't empty, and would start one over and
   over until systemd gave up on it. For the same reason a run waits for another run
   instead of leaving, and sets aside anything in the inbox that isn't a request.
@@ -100,4 +109,5 @@ And in the bridge's settings (`~/.config/hearth-ember/config.json`):
 ## Tests
 
 `../tests/test_requests.py` (part of the bridge's suite): the tool, the queue, the email
-rules, the stand-in email, pause and dry run. Mission Control and SMTP are faked.
+rules, the stand-in email, a run cut off mid-job, pause and dry run. Mission Control and
+SMTP are faked.

@@ -338,11 +338,16 @@ class NameWatch:
         count = int(seconds * MIC_RATE) * 2
         return bytes(self._ring[-count:]) if count > 0 else b""
 
-    def loudest(self, seconds: float = 1.0) -> float:
+    def loudest(self, seconds: float = 1.0, skip_seconds: float = 0.0) -> float:
         """How loud the talking in the last `seconds` was: the level (RMS) of its louder half,
-        in 20 ms pieces. A name's own level, when the name is what was just said."""
+        in 20 ms pieces. A name's own level, when the name is what was just said.
+        `skip_seconds`: the name was heard that long ago; what came since is left out."""
         np = self._np
-        samples = np.frombuffer(self.recent(seconds), dtype="<i2").astype(np.float32)
+        sound = self.recent(seconds + skip_seconds)
+        skip = int(skip_seconds * MIC_RATE) * 2
+        if skip > 0:
+            sound = sound[: max(0, len(sound) - skip)]
+        samples = np.frombuffer(sound, dtype="<i2").astype(np.float32)
         frames = samples[: samples.size // 320 * 320].reshape(-1, 320)
         if frames.shape[0] == 0:
             return 0.0

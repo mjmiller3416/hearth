@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import time
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Protocol
 
 from .brain import Brain
@@ -21,6 +23,7 @@ from .config import Config
 from .events import EventSender
 from .hub import HubClient
 from .log import EmberLogger
+from .mcp_server import ToolResult
 from .sentences import SentenceSplitter, asks_question, speakable
 from .stt import SttError
 from . import quick
@@ -50,6 +53,9 @@ QUICK_DONE = "Okay."
 NAMED_LEAD_SECONDS = 0.6
 #: Music tools that make no sound of their own when they work.
 _MUSIC_TOOLS = SILENT_MUSIC_TOOLS | {"list_speakers"}
+#: A timer that has ended rings on the screens for this long, then only stays listed a while
+#: (`RING_FOR_MS` in Hearth's src/lib/ember/types.ts: keep the two in step).
+RING_FOR_SECONDS = 180.0
 
 
 class Hearing(Protocol):
@@ -78,6 +84,9 @@ class Parts:
     passed: set[str] = field(default_factory=set)
     #: Ids of turns that ended in something done without a word (music started, paused,
     #: turned up): the puck that relayed one doesn't listen on, and the music isn't held down.
+    #: Also the turns that came to nothing (no words in the recording) or ended in an error:
+    #: listening on after those held the music down for six more seconds after a false wake,
+    #: and recorded the wall saying "Sorry, ..." as the next thing said (2026-12-13).
     acted: set[str] = field(default_factory=set)
     #: The record of real use (ember_bridge/usage.py). None: nothing is kept.
     usage: UsageLog | None = None
@@ -111,6 +120,36 @@ def mark_done(ids: set[str], turn_id: str) -> None:
     if len(ids) > 50:
         ids.clear()
     ids.add(turn_id)
+
+
+def told(result: ToolResult) -> dict[str, Any]:
+    """A tool's answer as the object it was written from ({} when it isn't one)."""
+    try:
+        answer = json.loads(result.text)
+    except ValueError:
+        return {}
+    return answer if isinstance(answer, dict) else {}
+
+
+def ringing_timers(listed: dict[str, Any]) -> list[str]:
+    """The ids of the timers that are ringing, from Hearth's `list_timers` answer
+    (`{timers: [{id, endsAt, ...}], now}`): the ones that ended less than RING_FOR_SECONDS
+    ago by Hearth's own clock, the rule its screens ring by. Never one still running."""
+    try:
+        now = datetime.fromisoformat(str(listed.get("now")))
+    except ValueError:
+        return []
+    ringing: list[str] = []
+    for timer in listed.get("timers") or []:
+        if not isinstance(timer, dict) or not isinstance(timer.get("id"), str):
+            continue
+        try:
+            ended = (now - datetime.fromisoformat(str(timer.get("endsAt")))).total_seconds()
+        except (ValueError, TypeError):  # not a time, or one with a zone and one without
+            continue
+        if 0 <= ended < RING_FOR_SECONDS:
+            ringing.append(timer["id"])
+    return ringing
 
 
 def speaker_from_voice(household: Any, match: VoiceMatch) -> dict[str, Any] | None:
@@ -173,7 +212,7 @@ class TurnRunner:
                 self.sender.emit({"type": "error", "message": SORRY_LOST})
         except Exception as exc:  # a bug must not leave the screen hanging for 90 seconds
             self.log.error("turn.crashed", why=type(exc).__name__, detail=str(exc)[:200])
-            self.sender.emit({"type": "error", "message": SORRY_BROKEN})
+            self._fail(SORRY_BROKEN)
         finally:
             if self.speaker is not None:
                 self.speaker.cancel()
@@ -209,7 +248,14 @@ class TurnRunner:
         }
         if "outcome" not in fields:
             fields["outcome"] = "stopped" if self.sender.cancelled else "failed"
-        usage.record("turn", self.turn_id, fields, self._recording)
+        recording = self._recording
+        if fields["outcome"] == "ignored":
+            # A screen listening for her name sent this and it was not said to her: neither
+            # the sound nor the words are kept, only that it happened (usage.py: nothing is
+            # recorded while nobody has said her name).
+            recording = None
+            fields.pop("transcript", None)
+        usage.record("turn", self.turn_id, fields, recording)
 
     async def _learn_voice(self, job: dict[str, Any]) -> None:
         """A voice sample from Settings (docs/ember.md, "voice"): learn it or forget a person. No Claude."""
@@ -289,7 +335,10 @@ class TurnRunner:
                 who.cancel()
                 self.log.warning("stt.failed", why=str(exc))
                 record["outcome"] = "not transcribed"
-                emit({"type": "ignored"} if wake else {"type": "error", "message": SORRY_HEARING})
+                if wake:
+                    emit({"type": "ignored"})
+                else:
+                    self._fail(SORRY_HEARING)
                 return
             self._mark("transcript")
             record["transcript"] = transcript
@@ -352,8 +401,10 @@ class TurnRunner:
 
         if not words:
             if not wake:
-                # A tap, or a follow-up window, with nothing said: end quietly.
+                # A tap, or a follow-up window, with nothing said: end quietly. A puck that
+                # relayed it (a false wake that came to no words) doesn't listen on.
                 record["outcome"] = "nothing said"
+                mark_done(parts.acted, self.turn_id)
                 emit({"type": "done", "spoken": False, "expects_reply": False})
                 return
             # Just "Ember?": answer, and listen for what comes next.
@@ -371,7 +422,7 @@ class TurnRunner:
             command = None  # "what time is it" between two people is theirs
         if command is not None:
             show_heard()
-            if await self._do_quick(command):
+            if await self._do_quick(command, words):
                 return
 
         # ---- the answer ----
@@ -405,9 +456,12 @@ class TurnRunner:
                     reply.append(text)
                     if muted:
                         continue
-                    if self._music_did_it():
+                    if held is not None and self._music_did_it():
                         # The music is the answer: the screen is told the turn is over now,
                         # so the music comes up at once, and Claude's sentence goes unsaid.
+                        # Only while nothing has been sent (`held`): once a sentence is on
+                        # its way to the screen, ending "without a word" cut it off mid-word
+                        # or left the browser's own voice to read it over the song.
                         muted = True
                         self._end_quietly("did it")
                         continue
@@ -435,7 +489,7 @@ class TurnRunner:
         record["reply"] = said
         if muted:
             return
-        if outcome_ok and self._music_did_it():
+        if outcome_ok and held is not None and self._music_did_it():
             self._end_quietly("did it")
             return
         if held is not None:
@@ -466,12 +520,12 @@ class TurnRunner:
             self.log.warning("brain.failed", why=outcome_error, chars=len(said))
             self.speaker.cancel()
             record["outcome"] = "failed"
-            emit({"type": "error", "message": SORRY_LOST if said else SORRY_THINKING})
+            self._fail(SORRY_LOST if said else SORRY_THINKING)
             return
         if not said:
             self.speaker.cancel()
             record["outcome"] = "failed"
-            emit({"type": "error", "message": SORRY_THINKING})
+            self._fail(SORRY_THINKING)
             return
         spoken = await self.speaker.finish()
         self.log.info("turn.reply", chars=len(said), spoken=spoken, refused_tools=len(self.context.refused))
@@ -486,7 +540,8 @@ class TurnRunner:
         Then nothing is said: "Now playing Wonderwall by Oasis" over the first bars of
         Wonderwall, with the music held down while she says it, is what Mitchell asked to be
         rid of (2026-12-13). Anything else in the turn (a tool that failed, a question about
-        what is playing, words said before the music tool) is answered aloud as usual.
+        what is playing) is answered aloud as usual, and so is a turn that had already said
+        something before the music tool: the caller asks only while nothing has been sent.
         """
         calls = self.context.tools
         if not calls or not any(call["name"] in SILENT_MUSIC_TOOLS for call in calls):
@@ -497,6 +552,12 @@ class TurnRunner:
             if call["arguments"].get("queue") is True:
                 return False  # added for later: nothing audible happens, so she says so
         return True
+
+    def _fail(self, message: str) -> None:
+        """End the turn with a sentence fit to show and say. A puck that relayed the turn
+        doesn't listen on after it: the next thing it heard was the wall saying this."""
+        mark_done(self.parts.acted, self.turn_id)
+        self.sender.emit({"type": "error", "message": message})
 
     def _end_quietly(self, outcome: str) -> None:
         """End the turn for the screen with nothing said, and tell a puck not to listen on."""
@@ -518,12 +579,42 @@ class TurnRunner:
         self.log.info("turn.reply", chars=len(text), spoken=spoken, refused_tools=0)
         self.sender.emit({"type": "done", "spoken": spoken, "expects_reply": False})
 
-    async def _do_quick(self, command: quick.Quick) -> bool:
+    async def _quiet_ringing(self) -> bool | None:
+        """Quiet every timer that is ringing right now. True: one was, and it is quiet. False:
+        none is ringing, or Hearth couldn't say. None: one is ringing and wouldn't stop.
+
+        Each is cancelled by its own id, taken from Hearth's list a moment before, so a timer
+        that is still counting down is never touched."""
+        registry, context = self.parts.registry, self.context
+        if not (registry.has_hearth_tool("list_timers") and registry.has_hearth_tool("cancel_timer")):
+            return False
+        listed = await registry.run(context, "list_timers", {})
+        ringing = [] if listed.is_error else ringing_timers(told(listed))
+        if not ringing:
+            return False
+        quiet = True
+        for timer_id in ringing:
+            result = await registry.run(context, "cancel_timer", {"id": timer_id})
+            if result.is_error:
+                quiet = False
+        return True if quiet else None
+
+    async def _do_quick(self, command: quick.Quick, words: str) -> bool:
         """Do a command that needs no thinking. False: it didn't work out, and Claude should
         take the words after all (she can say what went wrong)."""
         registry, context = self.parts.registry, self.context
         self.record["quick"] = command.kind + (f":{command.action}" if command.action else "")
         self.log.info("turn.quick", kind=command.kind, action=command.action)
+        if quick.may_mean_ringing(command, words):
+            # "Stop", "quiet", "never mind" while a timer rings are about the ringing: it is
+            # quieted and the music is left alone. They used to pause the music, or do
+            # nothing, and the timer rang on until someone walked to the wall (2026-12-13).
+            quieted = await self._quiet_ringing()
+            if quieted is None:
+                return False  # it is ringing and wouldn't stop: Claude takes the words
+            if quieted:
+                self._end_quietly("timer quieted")
+                return True
         if command.kind == "nothing":
             self._end_quietly("taken back")
             return True
@@ -553,6 +644,8 @@ class TurnRunner:
                     result = await registry.run(context, "tv_button", {"button": command.action, "times": times})
             else:
                 result = await registry.run(context, "lights_power", {"lights": list(command.lights), "on": command.on})
+                if told(result).get("failed"):
+                    return False  # some changed and some didn't: "Okay." would hide those
             if result.is_error:
                 return False  # Claude takes the words and says what went wrong
             await self._say_and_end(QUICK_DONE)

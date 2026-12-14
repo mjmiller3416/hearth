@@ -52,10 +52,14 @@ function locked(): boolean {
 async function requirePin(pin: unknown): Promise<ActionResult | null> {
   if (!(await hasPin())) return fail("Set a parent PIN first.", 409);
   if (locked()) return fail("Too many wrong PINs. Try again in a few minutes.", 429);
-  if (typeof pin !== "string" || !(await checkPin(pin))) {
-    wrong.push(Date.now());
-    return fail("That PIN isn't right.", 403);
-  }
+  // Counted before it is checked, and taken back if it was right. Checking
+  // first let any number of guesses sent at the same moment all pass `locked()`
+  // before the first of them was counted: a four-digit PIN in one burst.
+  const attempt = Date.now();
+  wrong.push(attempt);
+  if (typeof pin !== "string" || !(await checkPin(pin))) return fail("That PIN isn't right.", 403);
+  const mine = wrong.indexOf(attempt);
+  if (mine >= 0) wrong.splice(mine, 1);
   return null;
 }
 
@@ -170,7 +174,9 @@ export async function setPin(input: unknown): Promise<ActionResult> {
   if (!new RegExp(`^\\d{${PIN_MIN},${PIN_MAX}}$`).test(next)) {
     return fail(`A PIN is ${PIN_MIN} to ${PIN_MAX} digits.`);
   }
-  if (await hasPin()) {
+  // Read as a write does (an unreadable file throws): read for display, a disk
+  // blip looked like "no PIN yet" and a new one could be saved without the old.
+  if (await hasPin(true)) {
     const denied = await requirePin(body.current);
     if (denied) return denied;
   }

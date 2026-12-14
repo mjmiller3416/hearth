@@ -422,7 +422,7 @@ export function HomeView() {
       <BigClock instant={instant} timeZone={timeZone} />
       <p className="hidden font-display text-big font-light text-fg wide:block">
         {clock
-          ? now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })
+          ? dateFormat({ weekday: "long", month: "long", day: "numeric" }).format(now)
           : " "}
       </p>
       <WeatherLine weather={weather.data} className="mt-2 wide:mt-3" />

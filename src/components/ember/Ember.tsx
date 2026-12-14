@@ -21,7 +21,7 @@ import {
   type EmberState,
 } from "@/lib/ember/client";
 import { WAKE_WORD } from "@/lib/ember/types";
-import { useDeviceClass, useMounted } from "@/lib/prefs";
+import { useChosenWall, useDeviceClass, useMounted } from "@/lib/prefs";
 import { TimerAlarm } from "./Timers";
 
 // Ember on screen: the microphone button in the bar, and the panel that shows
@@ -46,6 +46,7 @@ const HOLD_MS = 10 * 60_000;
 export function EmberMount() {
   const { lens } = useHousehold();
   const device = useDeviceClass();
+  const theWall = useChosenWall();
   const state = useEmber();
   const configured = state.status?.configured ?? false;
 
@@ -55,11 +56,13 @@ export function EmberMount() {
   }, [lens, device]);
 
   // The wall speaks for the household's Voice PE puck: the puck hears, the
-  // wall shows the turn and says the answer through its own speaker.
+  // wall shows the turn and says the answer through its own speaker. Only the
+  // screen that was told it is the wall (2026-12-13): a browser merely guessed
+  // to be one (any large touch-only screen) answered for the puck as well.
   useEffect(() => {
-    if (!configured || device !== "wall") return;
+    if (!configured || !theWall || device !== "wall") return;
     return watchRelay(device);
-  }, [configured, device]);
+  }, [configured, theWall, device]);
 
   // Someone is being answered: the wall must not wander back to Today meanwhile.
   useIdleHold(state.open || state.phase !== "idle", HOLD_MS);

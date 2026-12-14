@@ -155,7 +155,15 @@ export function CalendarView() {
         rows={6}
       >
         {!clock ? null : (
-          <div className="flex flex-col gap-4 pb-20 wide:h-full wide:pb-0">
+          // While another month or week is on its way the grid still holds the
+          // range before it, faded (as School fades its week): only the days
+          // the two share have their events, and an unfaded grid said the rest
+          // were free.
+          <div
+            className={`flex flex-col gap-4 pb-20 wide:h-full wide:pb-0 ${
+              calendar.switching ? "opacity-40 transition-opacity" : ""
+            }`}
+          >
             <Tile
               tone="glass"
               className="wide:min-h-0 wide:flex-1"

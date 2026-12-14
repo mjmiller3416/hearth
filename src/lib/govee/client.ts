@@ -215,6 +215,15 @@ export async function listScenes(device: GoveeDevice): Promise<GoveeScene[]> {
   return out;
 }
 
+/**
+ * Govee takes two changes a second per light. A mode sends a light three in a
+ * row (on, brightness, white): when Govee answered quickly the third came back
+ * 429, and the light was left bright at its old white and listed as failed. So
+ * changes to one light start at least this far apart; other lights don't wait.
+ */
+const CONTROL_GAP_MS = 550;
+const pace = globalThis as unknown as { __hearthGoveePace?: Map<string, number> };
+
 /** Change one thing on one light. */
 export async function control(
   device: GoveeDevice,
@@ -222,6 +231,10 @@ export async function control(
   instance: string,
   value: number | Record<string, unknown>,
 ): Promise<void> {
+  const last = (pace.__hearthGoveePace ??= new Map<string, number>());
+  const startAt = Math.max(Date.now(), (last.get(device.device) ?? 0) + CONTROL_GAP_MS);
+  last.set(device.device, startAt);
+  if (startAt > Date.now()) await new Promise((resolve) => setTimeout(resolve, startAt - Date.now()));
   await send(CONTROL_PATH, {
     method: "POST",
     body: {

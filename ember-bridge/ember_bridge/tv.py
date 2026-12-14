@@ -336,12 +336,15 @@ def netflix_id(title: Any) -> str:
 
 
 def youtube_id(video: str) -> str | None:
-    """A video id from itself or a youtube.com / youtu.be address; None for search words."""
-    text = video.strip()
-    found = re.search(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})", text)
-    if found:
-        return found.group(1)
-    return text if re.fullmatch(r"[\w-]{11}", text) and re.search(r"[0-9_-]|[A-Z].*[a-z]|[a-z].*[A-Z]", text) else None
+    """A video id from a youtube.com / youtu.be address; None for anything else, which is
+    then searched for.
+
+    A bare id is not taken as one (2026-12-13). It was, when it was 11 characters with a
+    capital or a digit: "Beetlejuice", "Ratatouille" and "Oppenheimer" are that, and were
+    cast as videos that don't exist. A real id said as words finds its video by search.
+    """
+    found = re.search(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})", video.strip())
+    return found.group(1) if found else None
 
 
 def cast_youtube(host: str, video_id: str) -> None:
@@ -374,6 +377,7 @@ class Television:
         clock: Callable[[], float] = time.monotonic,
         wake: Callable[[list[str], str, str], int] = send_wake,
         cast: Callable[[str, str], Any] | None = None,
+        web: httpx.AsyncClient | None = None,
     ) -> None:
         self.wake = wake
         #: Plays a YouTube video on the TV's built-in Chromecast: (host, video id). Runs in a thread.
@@ -384,6 +388,10 @@ class Television:
         self.clock = clock
         self._client = client
         self._owns_client = client is None
+        #: For anything that isn't the TV (YouTube's search). Its own client, because the
+        #: TV's has certificate checks off. A test's one fake client serves both.
+        self._web = web or client
+        self._owns_web = self._web is None
         #: One change at a time: two "turn it on"s at once would press the key twice.
         self._lock = asyncio.Lock()
 
@@ -405,11 +413,24 @@ class Television:
         """Close the connections this object opened."""
         if self._client is not None and self._owns_client:
             await self._client.aclose()
+        if self._web is not None and self._owns_web:
+            await self._web.aclose()
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = _http(None)
         return self._client
+
+    def _web_http(self) -> httpx.AsyncClient:
+        """The client for the open internet, which checks certificates as usual.
+
+        YouTube's search went out on the TV's client until 2026-12-13, and that one has the
+        checks off (the TV's certificate is self-signed): anything on the way could have
+        answered as youtube.com and chosen what plays on the family's TV.
+        """
+        if self._web is None:
+            self._web = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0))
+        return self._web
 
     async def _request(self, method: str, host: str, path: str, token: str, body: Any = None) -> Any:
         """One request to the TV. Raises `_Unreachable` when it doesn't answer."""
@@ -612,9 +633,9 @@ class Television:
         return {"tv": name, "opened": "Netflix", "title_id": title_id, "note": "Netflix may first ask whose profile it is."}
 
     async def play_youtube(self, video: Any) -> dict[str, Any]:
-        """Play a YouTube video (an id, a youtube.com or youtu.be address, or words to search
-        for) by casting it to the TV's built-in Chromecast. It plays signed out, as a phone's
-        cast without a YouTube account would."""
+        """Play a YouTube video (a youtube.com or youtu.be address, or words to search for) by
+        casting it to the TV's built-in Chromecast. It plays signed out, as a phone's cast
+        without a YouTube account would."""
         host, token, name = self._require()
         if not isinstance(video, str) or not video.strip():
             raise TvError("Say which YouTube video: what to search for, or its address.")
@@ -631,7 +652,7 @@ class Television:
     async def _youtube_search(self, words: str) -> str:
         """The first video YouTube's own search page lists for `words` (only the words go out)."""
         try:
-            response = await self._http().get(
+            response = await self._web_http().get(
                 YOUTUBE_SEARCH_URL, params={"search_query": words.strip()[:120]},
                 headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US"}, timeout=8.0,
             )  # fmt: skip

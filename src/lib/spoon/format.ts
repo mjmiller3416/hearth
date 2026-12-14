@@ -1,3 +1,4 @@
+import { dateFormat } from "@/lib/intl";
 import type { PlannedMeal, ShoppingItem } from "./types";
 
 // Client-safe presentation helpers for Enchanted Spoon data, shared by Today
@@ -31,11 +32,11 @@ export function planDay(iso: string | null, today: Date): PlanDay {
   const date = new Date(y, m - 1, d);
   const base = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const offset = Math.round((date.getTime() - base.getTime()) / 86_400_000);
-  const sub = date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const sub = dateFormat({ month: "short", day: "numeric" }).format(date);
   if (offset === 0) return { label: "Tonight", sub, offset };
   if (offset === 1) return { label: "Tomorrow", sub, offset };
   if (offset === -1) return { label: "Yesterday", sub, offset };
-  return { label: date.toLocaleDateString(undefined, { weekday: "long" }), sub, offset };
+  return { label: dateFormat({ weekday: "long" }).format(date), sub, offset };
 }
 
 /**

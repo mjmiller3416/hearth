@@ -252,6 +252,22 @@ def test_a_lights_own_name_picks_it_alone_and_a_room_picks_everything_in_it() ->
         pick_lights(lights, ["fish tank"])
 
 
+def test_only_a_light_word_asks_which_lights_instead_of_picking_one() -> None:
+    """"lights" used to be looked for in the names once nothing else was left of the request,
+    and found the one light with that word in its name: "turn the lights off" switched the
+    Christmas lights and nothing else."""
+    lights = lights_from(HOME)
+    for vague in ("lights", "light", "the lights", "the light", "lamp", "the tree", "tree"):
+        with pytest.raises(GoveeError, match='Say which lights.*"all".*Living room light.*Christmas Lights'):
+            pick_lights(lights, [vague])
+    # One vague name among good ones refuses the lot: nothing is half done.
+    with pytest.raises(GoveeError, match="Say which lights"):
+        pick_lights(lights, ["living room", "lights"])
+    # A light whose whole name is such a word is still that light.
+    lamp = lights_from([{**HOME[0], "deviceName": "Lamp", "device": "AA:99"}, *HOME])
+    assert [l.name for l in pick_lights(lamp, ["the lamp"])] == ["Lamp"]
+
+
 def test_the_christmas_lights_switch_and_say_they_cannot_dim() -> None:
     fake = FakeGovee(HOME)
     client = client_for(fake)

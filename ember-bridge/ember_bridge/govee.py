@@ -313,7 +313,13 @@ def pick_lights(lights: list[Light], wanted: Any) -> list[Light]:
         target = [w for w in _words(want) if w != "the"]
         exact = [light for light in lights if [w for w in _words(light.name) if w != "the"] == target]
         # "kitchen lights" -> every light whose name, or whose room, has the word "kitchen".
-        asked = [w for w in _words(want) if w not in _NOT_A_NAME] or _words(want)
+        asked = [w for w in _words(want) if w not in _NOT_A_NAME]
+        if not exact and not asked:
+            # Only a light word ("lights", "the lamp"): which ones was never said. Until
+            # 2026-12-13 the bare word was then looked for in the names, and "lights" switched
+            # the one light that has the word in its name (the Christmas lights) and no other.
+            names = ", ".join(light.name for light in lights)
+            raise GoveeError(f'Say which lights: their names, or "all". The lights are: {names}.')
         partial = [
             light
             for light in lights

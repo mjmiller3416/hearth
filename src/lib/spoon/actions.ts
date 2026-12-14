@@ -1,4 +1,4 @@
-import { fail, noContent, ok, type ActionResult } from "@/lib/action";
+import { fail, forLog, noContent, ok, type ActionResult } from "@/lib/action";
 import { hasSpoonCredentials } from "@/lib/spoon/config";
 import {
   addShoppingItem,
@@ -42,7 +42,7 @@ export async function mealPlan(): Promise<ActionResult> {
     const meals = mock ? mockMealPlan() : configured ? await getMealPlan() : [];
     return ok({ meals, configured } satisfies MealPlanPayload);
   } catch (err) {
-    console.error("[spoon] meals upstream error:", err);
+    console.error("[spoon] meals upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -55,7 +55,7 @@ export async function mealCard(mealId: string): Promise<ActionResult> {
     const card = mock ? mockMealCard(mealId) : await getMealCard(mealId);
     return ok({ card } satisfies MealCardPayload);
   } catch (err) {
-    console.error("[spoon] meal card upstream error:", err);
+    console.error("[spoon] meal card upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -74,7 +74,7 @@ export async function markCooked(input: unknown): Promise<ActionResult> {
     else await completeMeal(entryId);
     return noContent();
   } catch (err) {
-    console.error("[spoon] complete upstream error:", err);
+    console.error("[spoon] complete upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -87,7 +87,7 @@ export async function shoppingList(): Promise<ActionResult> {
     const items = mock ? mockShoppingList() : configured ? await getShoppingList() : [];
     return ok({ items, configured } satisfies ShoppingListPayload);
   } catch (err) {
-    console.error("[spoon] shopping upstream error:", err);
+    console.error("[spoon] shopping upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -106,7 +106,7 @@ export async function addItem(input: unknown): Promise<ActionResult> {
     const result = mock ? mockAddShoppingItem(name) : await addShoppingItem(name);
     return ok(result satisfies AddShoppingItemResult);
   } catch (err) {
-    console.error("[spoon] add item upstream error:", err);
+    console.error("[spoon] add item upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }

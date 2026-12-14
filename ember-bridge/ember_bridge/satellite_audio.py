@@ -208,8 +208,14 @@ class Endpointer:
         patient: bool = False,
         min_loud_rms: float = MIN_LOUD_RMS,
         talker_after_seconds: float = 0.0,
+        talker_floor: bool | None = None,
     ) -> None:
         self.no_speech_frames = int(no_speech_seconds * 1000 / FRAME_MS)
+        #: Sound much quieter than the talker is the room (`TALKER_SHARE`). None: as `patient`,
+        #: which is how it was asked for until 2026-12-13. That tied it to the end-of-turn
+        #: model having loaded: without the model a puck the server hears lost the fence that
+        #: keeps a TV out of the listening after an answer, and nothing said so.
+        self.talker_floor = patient if talker_floor is None else talker_floor
         #: Talking before this much audio doesn't set the talker's level: music was playing
         #: when the run began, and the first moments are still the music at full volume.
         self.talker_after_frames = int(talker_after_seconds * 1000 / FRAME_MS)
@@ -281,7 +287,7 @@ class Endpointer:
         level = _rms(frame)
         if self.quiet is None:
             self.quiet = min(level, MAX_QUIET_RMS)
-        loud = level >= max(self.min_loud_rms, self.quiet * LOUD_RATIO, self.talker * TALKER_SHARE if self.patient else 0.0)
+        loud = level >= max(self.min_loud_rms, self.quiet * LOUD_RATIO, self.talker * TALKER_SHARE if self.talker_floor else 0.0)
         if self.speech is not None:
             # Fed every frame, loud or not, so its memory of the room stays whole.
             chance = self.speech.feed(frame)

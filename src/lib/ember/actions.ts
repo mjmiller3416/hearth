@@ -1,8 +1,10 @@
 import { fail, noContent, ok, type ActionResult } from "@/lib/action";
 import { zonedFields } from "@/lib/calendar/dates";
 import { resolveTimeZone, zonedWallToUtc } from "@/lib/calendar/recurrence";
+import { lightsChangedElsewhere } from "@/lib/govee/actions";
 import { getHousehold } from "@/lib/household";
 import { emberConfigured } from "./auth";
+import { noteChanged } from "./changes";
 import {
   bridgeOnline,
   cancelTurn,
@@ -33,6 +35,25 @@ const MAX_TEXT = 400;
 /** The most speech one event may carry (64 KB of PCM, as base64). */
 const MAX_AUDIO_B64 = 90_000;
 const DEVICES = new Set(["wall", "phone", "personal"]);
+
+/**
+ * POST /api/ember/bridge/changed : `{ areas: ["lights"] }`. The bridge changed
+ * something WITHOUT one of Hearth's tools, so Hearth can't know: today only
+ * the lights, which it works through Govee itself. Hearth reads them again and
+ * then every screen hears of it with its next timers poll. Answers at once;
+ * the read takes a few seconds.
+ */
+export async function changedByBridge(input: unknown): Promise<ActionResult> {
+  if (!emberConfigured()) return fail("Ember isn't set up.", 404);
+  const areas = (input as { areas?: unknown } | null)?.areas;
+  if (!Array.isArray(areas) || areas.length === 0 || !areas.every((a) => a === "lights")) {
+    return fail("`areas` must be a list of: lights.", 400);
+  }
+  void lightsChangedElsewhere()
+    .then(() => noteChanged(["lights"]))
+    .catch((err) => console.error("[ember] lights changed by the bridge, but the read failed:", err instanceof Error ? err.message : err));
+  return noContent();
+}
 
 /** GET /api/ember/status */
 export async function emberStatus(): Promise<ActionResult> {

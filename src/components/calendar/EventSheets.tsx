@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { CalendarDays, ChevronLeft, Clock, Hourglass, Pencil, Plus, Repeat, Users } from "lucide-react";
+import { createPortal } from "react-dom";
+import { CalendarDays, ChevronLeft, CircleAlert, Clock, Hourglass, Pencil, Plus, Repeat, Users } from "lucide-react";
 import type { CalendarEvent, Member } from "@/lib/calendar/types";
 import type { CalendarEvents } from "@/hooks/useCalendarEvents";
 import { colorVar } from "@/lib/calendar/palette";
@@ -26,6 +27,7 @@ import { EventForm } from "./EventForm";
 //   a day     every event that day, each tappable; Add for that day
 //   an event  what, when and who, with Edit (and Back when it came from a day)
 //   the form  add or edit (EventForm)
+//   a notice  a delete that didn't take, said once the form has closed
 //
 // A day with a single event skips the list and opens that event directly: one
 // tap to the thing you wanted.
@@ -76,7 +78,7 @@ export function useEventSheets({
   );
   const openAdd = useCallback((date: Date) => setView({ kind: "add", date }), []);
 
-  const element = useMemo(() => {
+  const sheet = useMemo(() => {
     if (!view || !now) return null;
     const { members } = calendar;
     switch (view.kind) {
@@ -130,7 +132,36 @@ export function useEventSheets({
     }
   }, [view, now, calendar, events, timeZone, close]);
 
+  const { notice, dismissNotice } = calendar;
+  const element = (
+    <>
+      {sheet}
+      {notice && <Notice text={notice} onDismiss={dismissNotice} />}
+    </>
+  );
+
   return { openDay, openEvent, openAdd, close, element };
+}
+
+/**
+ * A line at the top of the screen, over whatever is open, that goes by itself
+ * or at a touch (the same pill as "Touch the screen so the music can play").
+ * Portaled, like the sheets: it only exists after a tap, so there is a <body>.
+ */
+function Notice({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+  return createPortal(
+    <button
+      type="button"
+      onClick={onDismiss}
+      className="paper fixed left-1/2 top-5 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 animate-fade items-center gap-3 rounded-full px-6 py-3.5 text-left text-body font-semibold text-fg shadow-xl active:scale-95"
+    >
+      <CircleAlert className="size-5 shrink-0 text-bad" strokeWidth={2.4} aria-hidden />
+      <span role="alert" className="min-w-0 truncate">
+        {text}
+      </span>
+    </button>,
+    document.body,
+  );
 }
 
 function DaySheet({
@@ -237,7 +268,7 @@ function EventSheet({
           )
         }
       />
-      <SheetBody className="flex flex-col gap-3.5">
+      <SheetBody contentClassName="space-y-3.5">
         <InfoRow icon={<CalendarDays className="size-5" strokeWidth={2} aria-hidden />}>
           {eventDateLabel(event, timeZone)}
         </InfoRow>
@@ -265,7 +296,7 @@ function EventSheet({
         </InfoRow>
         {event.countdown && (
           <InfoRow icon={<Hourglass className="size-5" strokeWidth={2} aria-hidden />}>
-            Countdown · {countdownLabel(countdownDays(event, now))}
+            Countdown · {countdownLabel(countdownDays(event, now, timeZone))}
           </InfoRow>
         )}
         {event.recurring && (

@@ -369,7 +369,8 @@ is decoded and measured in memory and dropped; nothing is written. OpenCV's YuNe
 faces and SFace turns each into a print of 128 numbers. Teaching keeps 15 clear prints of a
 person in `faces_dir`; watching compares each face with everyone's (mean of the three
 closest, at least 0.45 and 0.07 ahead of the next person) and tells Hearth when the same
-person is in 2 of 3 looks, two faces are there, or nobody has been for 45 s. Hearth gets
+person is in 2 of 3 looks, two faces are there, or the person it named hasn't been seen for
+45 s (nobody there, or only a face it doesn't know). Hearth gets
 names and counts, never a print. Needs `wall_file`, `opencv-python-headless` and the two
 models (YuNet 230 KB, MIT; SFace 37 MB, Apache-2.0; each kept only if its SHA-256 matches):
 

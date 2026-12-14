@@ -1,4 +1,4 @@
-import { fail, ok, type ActionResult } from "@/lib/action";
+import { fail, forLog, ok, type ActionResult } from "@/lib/action";
 import { getScheduleKids, hasTandemCredentials } from "@/lib/tandem/config";
 import { getWeek } from "@/lib/tandem/client";
 import { isScheduleMockEnabled, mockWeek } from "@/lib/tandem/mock";
@@ -27,7 +27,7 @@ export async function scheduleWeek(week: string): Promise<ActionResult> {
       : await getWeek(week);
     return ok({ weekStart, kids, activities, configured } satisfies SchedulePayload);
   } catch (err) {
-    console.error("[tandem] upstream error:", err);
+    console.error("[tandem] upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }

@@ -590,6 +590,23 @@ the wall ends the turn, and the puck's wait ends unplayed. A wall that vanishes 
 treated as ended 30 seconds after the turn's end. The wall's own name-listening pauses
 from the puck's wake until the turn is over, so one "Penelope" gets one answer.
 
+Hearth restarting (a deploy): the wake and the hand-over are each tried again for
+`RELAY_HUB_RETRY_SECONDS` (15). Only a try that certainly never reached Hearth is made
+again (`HubUnavailable.reached` false: a refused connection, a 429, 502 or 503). One that
+may have got through made a turn there, and a second hand-over would have the question
+answered, and its tools run, twice. Once Hearth has been unreachable in this run, "no
+screen" is tried again as well, for the moment between Hearth answering and the wall's
+page reconnecting. After a failure that may have reached Hearth the puck answers by
+itself, as after any failed hand-over; if Hearth did take the turn the wall answers too
+(the cure would be a key on the relay route that lets Hearth know a repeat, not built).
+
+Two limits on a run (2026-12-13): `MAX_RUN_SECONDS` (240) while the bridge is still working
+on it, and `RELAY_MAX_SECONDS` (900) once a screen has the question, because how long the
+wait takes is then the answer's length (a story ran past four minutes and the run ended as
+a timeout with the wall still talking). Hearth unreachable for 240 seconds in a row during
+that wait still ends the run. A stop at the button while the wake is still on its way ends
+the run there; it used to carry on and ask Claude.
+
 Routes: `GET /api/ember/relay?device=wall` (the wall's stream, device cookie) and
 `POST /api/ember/turns/[id]/played` (device cookie); the three bridge routes use the bridge
 token. All five are in `UNCOVERED_ROUTES`. The wall opens its stream in `EmberMount` when
@@ -632,17 +649,23 @@ the puck's own model.
 is not in one, so no event is sent to the puck except through the actions above.
 
 1. The recording starts 1.6 seconds before the name was heard, so "Penelope, what time is
-   it" said in one breath is whole. The ring shows "waiting" and the chime plays. The wall
+   it" said in one breath is whole. That is counted from the moment the detector heard
+   it, also when the words were checked first and the run begins later (the check takes
+   over a second when the graphics card fails on a clip): the name's level and the room's
+   are taken from that moment too. The ring shows "waiting" and the chime plays. The wall
    is told (`{event: "wake"}`) and turns its music down.
 2. End of speech is patient. Talking is loudness and Silero's voice detector as before,
    plus a floor from the talker: sound a quarter as loud as the person who said the name
    is the room (a TV, the kids), not more talking. At 0.5 and 1.0 seconds of quiet the
    end-of-turn model (pipecat's smart-turn v3, about 27 ms a call) is asked whether the
    sentence sounded finished; it ends there when the model says so (0.6 at the first look,
-   0.4 at the second) and at 1.6 seconds whatever it says. Without the model: 1.0 second.
+   0.4 at the second) and at 1.6 seconds whatever it says. Without the model: 1.0 second,
+   and the talker's floor still holds (`talker_floor`; until 2026-12-13 it went with the
+   model, so a model that failed to load took the fence against a TV with it).
 3. The recording goes to the wall as in 9.1, with `heard=named`, and the bridge's turn
-   loop takes the name off the words (`wake.after_name`). The ring shows "thinking" until
-   the wall has played the answer.
+   loop takes the name off the words (`wake.after_name`; a name said twice, "Penelope.
+   Penelope, pause", loses both, but "Penelope, Penelope Cruz was in..." keeps its
+   second). The ring shows "thinking" until the wall has played the answer.
 4. Then she listens again, without the name: `follow_up_seconds` (6) after an answer that
    asked nothing, 5 seconds after one that asked a question. What is heard after a
    question is the answer to it. What is heard after anything else goes out with

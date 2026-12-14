@@ -190,12 +190,15 @@ class Transcriber:
         samples = decode_wav(data)
         if samples.size < SAMPLE_RATE // 10:
             return ""
-        self.load()
-        with self._busy:
-            try:
+        try:
+            # Loading is inside the `try` too: a model that won't load (no file, no memory)
+            # is a recording that couldn't be transcribed, not a crash of the turn, and
+            # `transcribe` then forgets it like any other failure.
+            self.load()
+            with self._busy:
                 return self._transcribe(samples)
-            except Exception as exc:
-                raise SttError(type(exc).__name__) from exc
+        except Exception as exc:
+            raise SttError(type(exc).__name__) from exc
 
     async def transcribe(self, data: bytes) -> str:
         """Transcribe one recording without blocking the event loop. The same recording asked

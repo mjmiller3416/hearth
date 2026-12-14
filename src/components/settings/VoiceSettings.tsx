@@ -246,7 +246,7 @@ function TeachVoice({ person, onClose }: { person: MemberVoice; onClose: () => v
         subtitle={counter ?? (kid ? "A grown-up can read each line first, then repeat it together." : undefined)}
         onClose={stopAll}
       />
-      <SheetBody className="flex flex-col items-center gap-6 py-8 text-center">
+      <SheetBody className="py-8" contentClassName="space-y-6 text-center [&>*]:mx-auto">
         {step === "intro" && (
           <>
             <p className="max-w-[34rem] font-display text-lead text-fg">

@@ -1,3 +1,4 @@
+import { dateFormat } from "@/lib/intl";
 import type { ScheduleActivity } from "./types";
 
 // Date, time, and layout helpers for the Schedule view. Pure and client-safe:
@@ -69,7 +70,7 @@ export function hourLabel(hour: number): string {
 export function weekRangeLabel(monday: string): string {
   const start = parseIsoDate(monday) ?? new Date();
   const end = parseIsoDate(addDays(monday, 4)) ?? new Date();
-  const fmt = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const fmt = (d: Date) => dateFormat({ month: "short", day: "numeric" }, "en-US").format(d);
   const endLabel = start.getMonth() === end.getMonth() ? String(end.getDate()) : fmt(end);
   return `${fmt(start)} – ${endLabel}`;
 }

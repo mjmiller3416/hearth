@@ -1,5 +1,5 @@
 import { emberConfigured } from "./auth";
-import { tellRelay } from "./hub";
+import { tellRelay, type RelayMessage } from "./hub";
 import { fail, noContent, ok, type ActionResult } from "@/lib/action";
 import { getHousehold } from "@/lib/household";
 import { readDataFile, writeDataFile } from "@/lib/settings/dataDir";
@@ -43,6 +43,10 @@ const WATCH_MS = 45_000;
 const SAVE_EVERY_MS = 3_000;
 /** A "forget" the bridge hasn't carried out is sent again after this long. */
 const FORGET_AGAIN_MS = 10_000;
+/** After a read of the file that failed, the next try waits this long. */
+const READ_AGAIN_MS = 5_000;
+/** What the camera last said is told to a wall screen that starts listening within this long. */
+const PRESENCE_FRESH_MS = 120_000;
 const FILE = "camera-check.json";
 
 const VERDICTS: readonly FaceVerdict[] = ["none", "far", "dark", "blurry", "good", "several", "unseen"];
@@ -65,11 +69,18 @@ interface FaceFile {
 interface FaceState extends FaceFile {
   bridgeAskedAt: number;
   waiters: Set<() => void>;
-  /** The file, read once per process: a promise from the first use on. */
+  /** The file, read once per process: a promise from the first use on (null again after a read that failed). */
   loaded: Promise<void> | null;
+  /** The last read of the file failed (and when): nothing is written until one works. */
+  readFailed: boolean;
+  readFailedAt: number;
+  /** Something changed while the file couldn't be read, and is still to be written. */
+  unsaved: boolean;
   savedAt: number;
   watchUntil: number;
   presence: FacePresence | null;
+  /** That last word reached no wall screen (none was listening): see `takeUntoldFacePresence`. */
+  presenceUntold: boolean;
   forgetSentAt: number;
 }
 
@@ -85,9 +96,13 @@ const blank = (): FaceState => ({
   bridgeAskedAt: 0,
   waiters: new Set(),
   loaded: null,
+  readFailed: false,
+  readFailedAt: 0,
+  unsaved: false,
   savedAt: 0,
   watchUntil: 0,
   presence: null,
+  presenceUntold: false,
   forgetSentAt: 0,
 });
 
@@ -128,22 +143,63 @@ function wake(): void {
   for (const done of [...state.waiters]) done();
 }
 
-/** Read `camera-check.json` once per process, so what was running before a restart carries on. */
-function ensureLoaded(): Promise<void> {
-  state.loaded ??= (async () => {
-    const file = await readDataFile<Partial<FaceFile>>(FILE);
-    if (!file) return;
-    // Only fields of the right shape; the screens show these as they are.
+/**
+ * Take what the file holds. Only fields of the right shape; the screens show
+ * these as they are. On the first read nothing is in memory yet and the file
+ * is taken whole. After a read that failed, things may have happened in the
+ * meantime: what memory already has wins (a check or a teaching started since),
+ * and the people waiting to be forgotten are added together.
+ */
+function applyFile(file: Partial<FaceFile>): void {
+  if (state.wantedUntil === 0 && !state.stopped && !state.tally) {
     if (typeof file.wantedUntil === "number" && Number.isFinite(file.wantedUntil)) {
       state.wantedUntil = Math.min(file.wantedUntil, Date.now() + CHECK_MS);
     }
     state.stopped = file.stopped === true;
     if (file.reading && typeof file.reading === "object") state.reading = file.reading;
     if (file.tally && typeof file.tally === "object") state.tally = file.tally;
+  }
+  if (!state.teach && !state.taught) {
     if (file.teach && typeof file.teach === "object" && typeof file.teach.member === "string") state.teach = file.teach;
     if (file.taught && typeof file.taught === "object") state.taught = file.taught;
-    if (file.book && typeof file.book === "object") state.book = file.book;
-    if (Array.isArray(file.forget)) state.forget = file.forget.filter((k): k is string => typeof k === "string").slice(0, 20);
+  }
+  if (!state.book && file.book && typeof file.book === "object") state.book = file.book;
+  if (Array.isArray(file.forget)) {
+    const waiting = file.forget.filter((k): k is string => typeof k === "string");
+    state.forget = [...new Set([...state.forget, ...waiting])].slice(0, 20);
+  }
+}
+
+/**
+ * Read `camera-check.json` once per process, so what was running before a
+ * restart carries on.
+ *
+ * A read that fails (the disk, not a missing file) doesn't count as read: it is
+ * tried again at a later request, callers carry on from memory, and nothing is
+ * written until a read has worked. Until 2026-12-13 one failed read at first
+ * use was remembered as "nothing saved", and the next write replaced the file
+ * with that: pending "forget"s and a running check were lost.
+ */
+function ensureLoaded(): Promise<void> {
+  if (!state.loaded && state.readFailed && Date.now() - state.readFailedAt < READ_AGAIN_MS) return Promise.resolve();
+  state.loaded ??= (async () => {
+    let file: Partial<FaceFile> | null;
+    try {
+      // `forWrite`: a file that is there but can't be read throws, instead of reading as empty.
+      file = await readDataFile<Partial<FaceFile>>(FILE, true);
+    } catch (err) {
+      console.error("[faces] couldn't read the camera state; trying again shortly:", (err as NodeJS.ErrnoException)?.code ?? err);
+      state.readFailed = true;
+      state.readFailedAt = Date.now();
+      state.loaded = null;
+      return;
+    }
+    state.readFailed = false;
+    if (file) applyFile(file);
+    if (state.unsaved) {
+      state.unsaved = false;
+      save(true);
+    }
     if (running()) console.log("[faces] a camera check carried on after a restart");
   })();
   return state.loaded;
@@ -157,6 +213,13 @@ let trailing: ReturnType<typeof setTimeout> | null = null;
  * with one write left pending so the latest numbers always reach the disk.
  */
 function save(now: boolean): void {
+  if (state.readFailed) {
+    // The file is there but couldn't be read: writing now would replace it with
+    // less than it holds. This change stays in memory and is written by
+    // `ensureLoaded` once a read has worked.
+    state.unsaved = true;
+    return;
+  }
   const wait = SAVE_EVERY_MS - (Date.now() - state.savedAt);
   if (!now && wait > 0) {
     trailing ??= setTimeout(() => {
@@ -276,6 +339,10 @@ export async function controlFaceCheck(input: unknown): Promise<ActionResult> {
       if (!memberKeys().has(member)) return fail("That person doesn't live here.", 404);
       if (!status().watching) return fail("The home server isn't watching the camera right now.", 503);
       if (state.book && !state.book.available) return fail("The home server can't learn faces yet: its face model isn't installed.", 409);
+      // A "forget" the bridge hasn't confirmed is sent to it again every few seconds,
+      // and each time it deletes that person's prints: a teaching finished in between
+      // would be wiped by the next one (2026-12-13). It clears within seconds.
+      if (state.forget.includes(member)) return fail("The wall is still forgetting that face. Try again in a moment.", 409);
       state.teach = { member, looks: 0, needed: state.book?.readyAt ?? 15, verdict: null, until: new Date(Date.now() + TEACH_MS).toISOString() };
       state.taught = null;
       // A check gives way: one person at the wall, one job for the camera.
@@ -293,6 +360,9 @@ export async function controlFaceCheck(input: unknown): Promise<ActionResult> {
     case "forget": {
       if (!memberKeys().has(member)) return fail("That person doesn't live here.", 404);
       if (!state.forget.includes(member)) state.forget.push(member);
+      // Forgetting someone ends a teaching of them: it went on, and at fifteen looks
+      // their prints were back (2026-12-13).
+      if (state.teach?.member === member) state.teach = null;
       if (state.book?.members[member]) {
         const { [member]: _gone, ...rest } = state.book.members;
         void _gone;
@@ -427,8 +497,32 @@ export async function receiveFacePresence(input: unknown): Promise<ActionResult>
   if (typeof body.member === "string" && !member) return fail("That person doesn't live here.", 404);
   const several = body.several === true;
   state.presence = { member, several, at: new Date().toISOString() };
+  // `told` is how many wall screens were listening. At 0 the bridge says it again
+  // a few seconds later (ember_bridge/faces.py), and `takeUntoldFacePresence` is
+  // for the screen that starts listening in between.
   const told = tellRelay("wall", { type: "presence", member, several });
+  state.presenceUntold = told === 0;
   return ok({ told });
+}
+
+/**
+ * Who the camera last said is in front of the wall, as the message a wall
+ * screen gets over its relay stream, when that word reached NO screen and is
+ * under two minutes old; else null. For a wall whose relay stream has just
+ * opened: after a deploy it reconnects for up to half a minute, and a person
+ * the camera named in that time was told to nobody (2026-12-13). Taking it
+ * marks it told, so it is handed over once. A word a screen already heard is
+ * never repeated here: a stream that merely reconnected would send whoever
+ * was named a minute ago back to Today from the page they were reading. In
+ * memory only: a restart forgets it.
+ */
+export function takeUntoldFacePresence(): Extract<RelayMessage, { type: "presence" }> | null {
+  const last = state.presence;
+  if (!last || !state.presenceUntold) return null;
+  const age = Date.now() - Date.parse(last.at);
+  if (!(age >= 0 && age < PRESENCE_FRESH_MS)) return null;
+  state.presenceUntold = false;
+  return { type: "presence", member: last.member, several: last.several };
 }
 
 /**

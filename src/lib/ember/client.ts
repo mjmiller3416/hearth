@@ -58,6 +58,13 @@ const CONVERSATION_MS = 90_000;
 /** How long an answer stays on screen after it has been spoken. */
 const LINGER_MS = 7000;
 const STATUS_EVERY_MS = 30_000;
+/**
+ * The longest the browser's own voice is waited on: a slow voice manages about
+ * ten letters a second, so this is well past the end of anything really said.
+ */
+const SPEAK_BASE_MS = 5000;
+const SPEAK_MS_PER_LETTER = 120;
+const SPEAK_MAX_MS = 3 * 60_000;
 
 let state: EmberState = {
   status: null,
@@ -122,12 +129,20 @@ function conversationId(): string | null {
   return conversation && Date.now() - conversation.at < CONVERSATION_MS ? conversation.id : null;
 }
 
-/** Say a sentence with the browser's own voice (when the bridge sent no audio). */
+/**
+ * Say a sentence with the browser's own voice (when the bridge sent no audio).
+ *
+ * Given up on after as long as the words could take (2026-12-13): a browser
+ * can have the speech API with no voice behind it (a kiosk's WebView), or
+ * lose a long sentence part way, and then says neither "ended" nor "failed".
+ * The turn waited on that for good, with the music held down.
+ */
 function speakLocally(text: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (typeof speechSynthesis === "undefined" || !text.trim()) return resolve();
     const utterance = new SpeechSynthesisUtterance(text);
     const finish = () => {
+      clearTimeout(limit);
       signal.removeEventListener("abort", cancel);
       resolve();
     };
@@ -138,6 +153,7 @@ function speakLocally(text: string, signal: AbortSignal): Promise<void> {
     utterance.onend = finish;
     utterance.onerror = finish;
     signal.addEventListener("abort", cancel, { once: true });
+    const limit = setTimeout(cancel, Math.min(SPEAK_MAX_MS, SPEAK_BASE_MS + text.length * SPEAK_MS_PER_LETTER));
     speechSynthesis.speak(utterance);
   });
 }
@@ -169,10 +185,30 @@ async function readEvents<T>(path: string, signal: AbortSignal, onEvent: (e: T) 
   }
 }
 
+/**
+ * Let go of the microphone once nothing needs it: no turn that may still ask
+ * something back, no voice sample being read, no listening for the name. It is
+ * kept open through a conversation on purpose (see Microphone), but until
+ * 2026-12-13 only Stop and Close ever let go of it: after an ordinary answer,
+ * or a tap nobody spoke after, it stayed on until the page was reloaded.
+ */
+function releaseMic(): void {
+  if (wakeWanted || turn || sampling) return;
+  mic?.close();
+}
+
+/** Close the panel now, with nothing left going on. */
+function closePanel(): void {
+  clearTimeout(lingerTimer);
+  set({ open: false, heard: "", reply: "", label: null, error: null });
+  releaseMic();
+}
+
+/** Close the panel once what it shows has had its time on screen. */
 function scheduleClose(): void {
   clearTimeout(lingerTimer);
   lingerTimer = setTimeout(() => {
-    if (state.phase === "idle") set({ open: false, heard: "", reply: "", label: null, error: null });
+    if (state.phase === "idle") closePanel();
   }, LINGER_MS);
 }
 
@@ -272,7 +308,21 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean; relay
     });
 
     const end = ended as Extract<EmberEvent, { type: "done" | "error" | "ignored" }> | null;
-    if (signal.aborted || !end || end.type === "ignored") return;
+    if (signal.aborted) return;
+    if (!end) {
+      // The stream closed without saying how the turn ended: it was cancelled
+      // somewhere else, or Hearth restarted under it. What is still queued is
+      // not the rest of an answer, and nothing else was going to close the panel
+      // (2026-12-13: it stayed up with half an answer, holding the wall's idle return).
+      player?.stop();
+      scheduleClose();
+      return;
+    }
+    if (end.type === "ignored") {
+      // Not for her. A turn that was already showing has nothing left to show.
+      if (!input.quiet) closePanel();
+      return;
+    }
     conversation = { id: made.conversation, at: Date.now() };
     if (end.type === "error") {
       fail(end.message, signal);
@@ -287,7 +337,8 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean; relay
     }
     if (signal.aborted) return;
     conversation = { id: made.conversation, at: Date.now() };
-    if (!end.spoken && !gotAudio && !state.reply) {
+    const nothingSaid = !end.spoken && !gotAudio && !state.reply;
+    if (nothingSaid) {
       // Nothing was said: music was started or changed, and the music is the answer.
       // It comes back up now, not after the pause that follows her talking.
       window.dispatchEvent(new CustomEvent(EMBER_QUIET_END_EVENT));
@@ -296,16 +347,19 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean; relay
     if (input.relayed) {
       // The puck listens for the answer, not this screen.
       report(end.expects_reply);
-      scheduleClose();
-      return;
-    }
-    if (end.expects_reply && mic?.isOpen) {
+    } else if (end.expects_reply && mic?.isOpen) {
       // It asked something back: listen for the answer without another tap.
       turn = null;
       void listenAndAsk();
       return;
     }
-    scheduleClose();
+    // The turn is over: the microphone may go when the panel does.
+    if (turn?.abort === abort) turn = null;
+    // An answer stays up for a moment. With nothing said (the music did it, or the
+    // words weren't for her) there is nothing to leave up: the panel goes at once
+    // (2026-12-13; it used to sit empty for seven seconds).
+    if (nothingSaid) closePanel();
+    else scheduleClose();
   } catch (err) {
     if (!signal.aborted && !input.quiet) {
       console.error("[ember] turn failed:", err);
@@ -329,8 +383,13 @@ type RelayMessage =
   | { type: "stop"; id: string }
   | { type: "presence"; member: string | null; several: boolean };
 
-/** A puck that heard the name but sent nothing more within this long is given up on. */
-const RELAY_LISTEN_MS = 20_000;
+/**
+ * A puck that heard the name but sent nothing more within this long is given
+ * up on. Longer than the bridge's longest run (8 s waiting for speech, then up
+ * to 15 s of recording, then the hand-over): at 20 s, until 2026-12-13, a long
+ * question's "listening" left the screen just before its answer arrived.
+ */
+const RELAY_LISTEN_MS = 30_000;
 
 let relay: AbortController | null = null;
 /** True while the screen shows "listening" for a puck (between `wake` and `turn`/`idle`). */
@@ -439,6 +498,8 @@ async function listenAndAsk(): Promise<void> {
   if (result.kind === "silence") {
     set({ open: false, heard: "", reply: "", label: null });
   }
+  // Nobody spoke: nothing is waiting on the microphone any more.
+  releaseMic();
   resumeWake();
 }
 
@@ -530,6 +591,8 @@ export async function ask(): Promise<void> {
   }
   if (!mic || !player) return;
   pauseWake();
+  // The last answer's panel must not close (and let go of the microphone) under this tap.
+  clearTimeout(lingerTimer);
   try {
     // Both need the tap that got us here.
     await player.unlock();
@@ -658,10 +721,16 @@ export function stop(): void {
   resumeWake();
 }
 
-/** Show the panel with nothing going on (for typing, or to say why it can't listen). */
+/**
+ * Show the panel with nothing going on (for typing, or to say why it can't listen).
+ * A wall has no way to type into it, so there it only says why and then closes
+ * by itself (2026-12-13): left open it kept the wall from going back to Today,
+ * and nobody was there to close it.
+ */
 export function openPanel(): void {
   clearTimeout(lingerTimer);
   set({ open: true, error: null });
+  if (context.device === "wall") scheduleClose();
 }
 
 /** Close the panel without stopping anything that isn't there. */

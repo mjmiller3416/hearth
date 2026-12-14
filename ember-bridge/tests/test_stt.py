@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import threading
+import wave
 from typing import Any
 
 import pytest
@@ -74,3 +76,47 @@ def test_the_card_is_only_used_when_asked_for() -> None:
     assert plain.device == "cpu" and plain.hint == ""
     card = Counting(device="cuda", gpu_model="large-v3-turbo", hint="Penelope,")
     assert (card.device, card.gpu_model, card.hint) == ("cuda", "large-v3-turbo", "Penelope,")
+
+
+def half_a_second() -> bytes:
+    """A WAV as the hub sends one: 16 kHz, mono, 16-bit."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16_000)
+        wav.writeframes(b"\x01\x00" * 8_000)
+    return out.getvalue()
+
+
+class WontLoad(Transcriber):
+    """A transcriber whose model can't be loaded for a while (no file, no memory left)."""
+
+    def __init__(self) -> None:
+        super().__init__("small.en", EmberLogger("ember-test", "error"))
+        self.broken = True
+        self.loads = 0
+
+    def load(self) -> None:
+        self.loads += 1
+        if self.broken:
+            raise RuntimeError("the model file is missing")
+
+    def _transcribe(self, samples: Any) -> str:
+        return "what time is it"
+
+
+def test_a_model_that_will_not_load_is_a_failed_transcription_and_is_tried_again() -> None:
+    stt = WontLoad()
+    clip = half_a_second()
+
+    async def scenario() -> str:
+        # An SttError like any other, so the turn says "couldn't make that out" (or ignores a
+        # wake recording) where it used to end as a crash.
+        with pytest.raises(SttError):
+            await stt.transcribe(clip)
+        assert stt._recent == {}, "the failed load is not remembered for the next minute"
+        stt.broken = False
+        return await stt.transcribe(clip)
+
+    assert asyncio.run(scenario()) == "what time is it" and stt.loads == 2

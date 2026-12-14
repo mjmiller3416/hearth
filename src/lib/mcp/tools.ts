@@ -127,6 +127,7 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "POST /api/ember/bridge/volume": "The bridge reporting the wall's volume; its own token, never a tool.",
   "POST /api/usage": "The screens recording how they are used; nothing for ChatGPT to do.",
   "GET /api/ember/bridge/usage": "The bridge collecting the screens' record of use; its own token, never a tool.",
+  "POST /api/ember/bridge/changed": "The bridge saying it changed the lights itself, so the screens catch up; its own token, never a tool.",
   "POST /api/allowance/pin":
     "The parent PIN guards the wall's screens; the connector is already limited to a parent by its connect password.",
 };
@@ -513,14 +514,28 @@ export const TOOLS: ToolDef[] = [
     async run(args) {
       const target = readTarget(args);
       if (!target) return fail("Give the event's target from list_events.");
-      if (args.whole_series !== true && (await eventRepeats(target))) {
-        return fail(
-          "This event repeats, and deleting it removes the whole series: every occurrence, past " +
-            "and future, on everyone's calendars. Nothing was deleted. If that is what they want, " +
-            "call delete_event again with whole_series: true. To skip a single date, it has to be " +
-            "done in Google Calendar on a phone.",
-          409,
-        );
+      if (args.whole_series !== true) {
+        const repeats = await eventRepeats(target);
+        // Not known is not "no" (2026-12-13): only an event that was checked
+        // and doesn't repeat is deleted without `whole_series`. A lookup that
+        // failed used to read as "doesn't repeat", and the delete that
+        // followed could take a whole series with it.
+        if (repeats === null) {
+          return fail(
+            "Hearth couldn't check whether this event repeats just now, so nothing was deleted. " +
+              "Try again in a minute.",
+            502,
+          );
+        }
+        if (repeats) {
+          return fail(
+            "This event repeats, and deleting it removes the whole series: every occurrence, past " +
+              "and future, on everyone's calendars. Nothing was deleted. If that is what they want, " +
+              "call delete_event again with whole_series: true. To skip a single date, it has to be " +
+              "done in Google Calendar on a phone.",
+            409,
+          );
+        }
       }
       return deleteEvent(target);
     },

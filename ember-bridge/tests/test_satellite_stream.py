@@ -13,6 +13,7 @@ import asyncio
 import base64
 import io
 import json
+import threading
 import time
 import wave
 from contextlib import asynccontextmanager
@@ -20,9 +21,10 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
+import ember_bridge.satellite as satellite_module
 from ember_bridge.config import Config, SatelliteConfig
 from ember_bridge.govee import GoveeClient
-from ember_bridge.hub import HubClient
+from ember_bridge.hub import HubClient, HubUnavailable
 from ember_bridge.log import EmberLogger
 from ember_bridge.satellite import (
     PREROLL_SECONDS,
@@ -897,3 +899,356 @@ def test_the_heard_you_sound_is_only_for_a_name_that_is_in_the_words(hub: FakeHu
     (day,) = list((tmp_path / "usage").iterdir())
     kept = [json.loads(line) for line in (day / "log.jsonl").read_text().splitlines()]
     assert [line["name_in_words"] for line in kept] == [False, True]
+
+
+# ---------------------------------------------------------------------------- the review of 2026-12-13
+# Faults found by reading the code, none of them seen on the real puck. Each of these tests
+# failed before its fix, except "a Hearth that stays away", which guards the fix before it.
+
+
+def test_the_button_during_a_slow_wake_ends_the_run(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: Any) -> None:
+    """Hearth is restarting when the name is heard, and the wake is still being tried when the
+    button is pressed. The wait for the wake used to swallow the stop: the run carried on,
+    took "no screen" for its answer and asked Claude for something the person had stopped."""
+    monkeypatch.setattr(satellite_module, "RELAY_HUB_RETRY_EVERY", 0.1)
+    puck = FakePuck()
+    hub.relay_screens = 1
+    hub.relay_down = 100_000  # for as long as this test runs
+    brain = FakeBrain(lambda words: reply("Nobody is listening to this."))
+    stt = ScriptedStt("Penelope, what time is it", "Penelope, what time is it")
+
+    async def scenario() -> Any:
+        async with serving(streaming(config), puck, brain, stt) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await until(lambda: "speech_end" in run.marks, what="the question never ended")
+            await asyncio.sleep(0.2)  # the run is waiting for the wake to get through
+            await puck.press_stop()
+            await settled(rig.satellite)
+            await asyncio.sleep(0.5)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "stopped"
+    assert brain.asked == [] and "RUN_START" not in puck.names(), "a stopped run went on to answer"
+
+
+def test_a_deploy_while_the_question_is_said_still_reaches_the_wall(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: Any) -> None:
+    """Hearth restarts after the wake got through. The hand-over's first tries get the host's
+    502; when Hearth answers again the wall's page has not reconnected yet ("no screen").
+    That is waited out as the wake waits it out, and the puck's own speaker stays out of it."""
+    monkeypatch.setattr(satellite_module, "RELAY_HUB_RETRY_EVERY", 0.1)
+    puck = FakePuck()
+    hub.relay_screens = 1
+    brain = FakeBrain(lambda words: reply("The puck should not answer this."))
+    stt = ScriptedStt("Penelope, what time is it", "Penelope, what time is it")
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, brain, stt) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await until(lambda: hub.relay_events == [("wall", "wake")], what="the wall was never woken")
+            hub.relay_down, hub.relay_screens = 2, 0
+            await puck.say(A_QUESTION)
+            await until(lambda: hub.relay_down == 0, what="the hand-over was never tried")
+            await asyncio.sleep(0.25)  # Hearth is back; the wall's page is still reconnecting
+            hub.relay_screens = 1
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "answered on screen"
+    assert len(hub.relayed) == 1 and brain.asked == [] and puck.fetches == []
+    assert ("wall", "idle") not in hub.relay_events
+
+
+def test_a_hand_over_whose_answer_was_lost_is_not_made_again(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: Any) -> None:
+    """Hearth took the question, and its answer to the hand-over was lost on the way back (a
+    read timeout). Handed over again, every second, it became a second turn and a third:
+    answered that many times, its tools run that many times. Only a try that never reached
+    Hearth is made again; after this one the puck answers by itself, as after any failure."""
+    monkeypatch.setattr(satellite_module, "RELAY_HUB_RETRY_EVERY", 0.1)
+    monkeypatch.setattr(satellite_module, "RELAY_HUB_RETRY_SECONDS", 1.0)
+    puck = FakePuck()
+    hub.relay_screens = 1
+    brain = FakeBrain(lambda words: reply("Milk is on the list."))
+    stt = ScriptedStt("Penelope, add milk to the list", "Penelope, add milk to the list")
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, brain, stt) as rig:
+            real = rig.parts.hub.relay_turn
+
+            async def answer_lost(*args: Any, **kwargs: Any) -> Any:
+                await real(*args, **kwargs)
+                raise HubUnavailable("ReadTimeout")  # sent, so it may have got there: `reached`
+
+            rig.parts.hub.relay_turn = answer_lost
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await puck.wait_fetched()
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert len(hub.relayed) == 1, "handed over once"
+    assert run.outcome == "answered" and len(brain.asked) == 1
+
+
+def test_a_hand_over_that_never_got_there_is_made_again(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: Any) -> None:
+    """The other half, which has to keep working: Hearth restarting (no connection, the
+    host's own 502) never had the question, and is asked again until it is back."""
+    monkeypatch.setattr(satellite_module, "RELAY_HUB_RETRY_EVERY", 0.1)
+    puck = FakePuck()
+    hub.relay_screens = 1
+    brain = FakeBrain(lambda words: reply("x"))
+    tries: list[int] = []
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, brain, ScriptedStt()) as rig:
+            real = rig.parts.hub.relay_turn
+
+            async def restarting(*args: Any, **kwargs: Any) -> Any:
+                tries.append(1)
+                if len(tries) < 3:
+                    raise HubUnavailable("HTTP 502", reached=False)
+                return await real(*args, **kwargs)
+
+            rig.parts.hub.relay_turn = restarting
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert len(tries) == 3 and len(hub.relayed) == 1
+    assert run.outcome == "answered on screen" and brain.asked == [] and not MIC_CLOSERS & set(puck.names())
+
+
+def test_a_long_answer_on_the_wall_outlasts_the_run_limit(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: Any) -> None:
+    """The run's time limit is for a run the bridge is still working on. Once the question is
+    on a screen the wait is as long as the answer: a story used to end the run as a timeout
+    with the wall still talking (no listening after it, the button no longer her stop)."""
+    monkeypatch.setattr(satellite_module, "MAX_RUN_SECONDS", 1.5)
+    puck = FakePuck()
+    hub.relay_screens = 1
+    hub.relay_after = 2.5  # the wall takes longer to say it than a whole run may take
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE, timeout=8)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "answered on screen" and run.marks["played_on_screen"] > 2.0
+
+
+def test_a_hearth_that_stays_away_while_the_wall_talks_still_ends_the_run(hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: Any) -> None:
+    """The longer wait is for a screen that is talking, not for a Hearth that is gone: with
+    Hearth unreachable for as long as a run may take, the run ends as it always did."""
+    monkeypatch.setattr(satellite_module, "MAX_RUN_SECONDS", 1.0)
+    puck = FakePuck()
+    hub.relay_screens = 1
+    hub.relay_auto = None
+
+    async def scenario() -> Any:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), ScriptedStt()) as rig:
+
+            async def gone(*args: Any, **kwargs: Any) -> Any:
+                raise HubUnavailable("ConnectError", reached=False)
+
+            rig.parts.hub.relay_played = gone
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_phase(PHASE_IDLE, timeout=8)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "timeout" and len(hub.relayed) == 1
+
+
+class RacingPuck(FakePuck):
+    """A puck where something else happens just as the bridge sets its volume number."""
+
+    #: Clicks of the dial that land just ahead of the next number the bridge sets.
+    clicks_at_set = 0
+    #: Its player reports its state once more (playing, idle: the same volume) ahead of each.
+    chatters = False
+
+    async def set_volume(self, level: float) -> None:
+        if self.chatters and self._on_volume is not None:
+            self._on_volume(self.volume)
+        clicks, self.clicks_at_set = self.clicks_at_set, 0
+        if clicks:
+            self.turn_dial(clicks)
+        await super().set_volume(level)
+
+
+def test_a_click_while_the_ring_is_set_back_still_turns_the_wall(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any, monkeypatch: Any) -> None:
+    """Two clicks, a pause, two more just as the bridge sets the puck's number to the wall's
+    level. The later clicks used to be left with nothing to carry them (and the echo of the
+    bridge's own number, arriving after them, counted as a turn the other way)."""
+    monkeypatch.setattr(satellite_module, "DIAL_SETTLE_SECONDS", 0.2)
+    puck = RacingPuck()
+    hub.relay_screens = 1
+    tablet = FakeTablet(46)
+
+    async def scenario() -> tuple[int, float]:
+        wall = wall_for(tablet, tmp_path)
+        async with serving(streaming(config), puck, FakeBrain(lambda words: reply("x")), ScriptedStt(), wall=wall):
+            await until(lambda: puck.volume_sets == [0.46], what="the puck was never told the wall's level")
+            puck.clicks_at_set = 2
+            puck.turn_dial(2)
+            await until(lambda: tablet.level == 53, what="the first clicks never reached the wall")
+            await until(lambda: tablet.level == 60, what="the later clicks never reached the wall")
+            await until(lambda: puck.volume == 0.6, what="the puck's number didn't follow the wall")
+            await asyncio.sleep(0.5)
+            await wall.aclose()
+            return tablet.level, puck.volume
+
+    assert asyncio.run(scenario()) == (60, 0.6)
+
+
+def test_a_report_that_is_not_the_dial_does_not_turn_the_wall(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any, monkeypatch: Any) -> None:
+    """The puck's player reports its state for other reasons too (playing, idle), the volume
+    unchanged. One of those just ahead of the echo of a number the bridge had set made the
+    echo count as a turn of the dial: "volume 20" by voice took the wall on down to nothing."""
+    monkeypatch.setattr(satellite_module, "DIAL_SETTLE_SECONDS", 0.2)
+    puck = RacingPuck()
+    hub.relay_screens = 1
+    tablet = FakeTablet(46)
+
+    async def scenario() -> tuple[int, float]:
+        wall = wall_for(tablet, tmp_path)
+        async with serving(streaming(config), puck, FakeBrain(lambda words: reply("x")), ScriptedStt(), wall=wall) as rig:
+            await until(lambda: puck.volume_sets == [0.46], what="the puck was never told the wall's level")
+            puck.chatters = True
+            await rig.parts.registry.wall.set(20)
+            await until(lambda: puck.volume == 0.2, what="the puck's number didn't follow the wall")
+            await asyncio.sleep(0.6)
+            await wall.aclose()
+            return tablet.level, puck.volume
+
+    assert asyncio.run(scenario()) == (20, 0.2)
+
+
+class HeldStt(QuickStt):
+    """Speech to text that is slow with the first clip it is handed (the graphics card failed
+    on it and the CPU answered): its answer waits until the test lets it go."""
+
+    def __init__(self, *answers: str | Exception) -> None:
+        super().__init__(*answers)
+        self.release = asyncio.Event()
+
+    async def transcribe(self, data: bytes) -> str:
+        first = not self.heard
+        answer = await super().transcribe(data)
+        if first:
+            await self.release.wait()
+        return answer
+
+
+def test_a_slow_words_check_still_records_from_before_the_name(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """A weak name's words are checked before the run begins. The recording used to open
+    1.6 seconds before the run's start, not before the name: after a slow check that was the
+    command without her name, and the name's level was measured on the command."""
+    puck = FakePuck()
+    hub.relay_screens = 1
+    # The check's own clip, then what the run's early look makes of the recording so far.
+    stt = HeldStt("Penelope.", "Penelope, what time is it")
+
+    async def scenario() -> tuple[Any, bytes]:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), stt, ear=WeakEar()) as rig:
+            await puck.say(quiet(2.5) + name() + quiet(0.3), pace=0.002)
+            await until(lambda: len(stt.heard) == 1, what="the weak name was never checked")
+            # The check takes its time; the person has gone on to say what they want.
+            await puck.say(talking(1.5), pace=0.001)
+            assert rig.satellite.current is None, "no run before the words say it was her name"
+            stt.release.set()
+            await until(lambda: isinstance(rig.satellite.current, StreamRun), what="the run never began")
+            run = rig.satellite.current
+            opened = bytes(run._pcm)
+            await puck.say(quiet(1.0), pace=0.001)
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run, opened
+
+    run, opened = asyncio.run(scenario())
+    assert name() in opened, "the recording opens before the name"
+    assert len(opened) >= int((PREROLL_SECONDS + 1.5) * 16000) * 2, "and holds everything said since"
+    # The name's own level (a 15000-peak tone), not the level of what was said after it.
+    assert run.endpointer.talker > 9000
+    assert run.outcome == "answered on screen" and "early_words" in run.marks
+    ((turn_id, query),) = hub.relayed
+    assert query["heard"] == "named" and seconds_of(hub.turns[turn_id].body) >= PREROLL_SECONDS + 1.5
+
+
+def test_a_second_question_to_a_puck_that_answers_itself_is_the_same_conversation(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """A puck the server hears is not handed its conversation back by the firmware: the
+    bridge remembers it. It did after an answer a screen said, and not after one the puck
+    said itself, so "and in London?" a moment later began a new conversation."""
+    puck = FakePuck()
+    hub.relay_screens = 0
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+    stt = ScriptedStt("Penelope, what time is it", "Penelope, and in London")
+
+    async def scenario() -> None:
+        async with serving(streaming(config), puck, brain, stt) as rig:
+            for count in (1, 2):
+                await say_the_name(puck, rig.satellite)
+                await puck.say(A_QUESTION)
+                await puck.wait_for(Event.RUN_END, count=count)
+                await puck.wait_fetched(count)
+                await settled(rig.satellite)
+                # The firmware's own run closed the microphone: it is asked for again.
+                await puck.wait_called("ember_listen", count=count + 1, timeout=8)
+                await until(lambda: puck.mic_open, what="the stream never came back")
+
+    asyncio.run(scenario())
+    assert [words for _conversation, words in brain.asked] == ["what time is it", "and in London"]
+    assert brain.asked[0][0] == brain.asked[1][0], "the second question carries the first one's conversation on"
+
+
+class NotingUsage(UsageLog):
+    """The record of use, noting the thread each line was written on."""
+
+    def __init__(self, folder: str, days: int, log: EmberLogger) -> None:
+        super().__init__(folder, days, log)
+        self.threads: list[threading.Thread] = []
+
+    def record(self, kind: str, ident: str, fields: dict[str, Any], audio: bytes | None = None) -> None:
+        self.threads.append(threading.current_thread())
+        super().record(kind, ident, fields, audio)
+
+
+def test_the_record_of_use_is_written_off_the_event_loop(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    """A line of the record is a WAV written to disk and, now and then, the old days deleted.
+    Done on the event loop it held up the microphone, which arrives there every 32 ms."""
+    puck = FakePuck()
+    hub.relay_screens = 1
+    usage = NotingUsage(str(tmp_path / "usage"), 30, EmberLogger("ember-test", "error"))
+    stt = QuickStt("we'll be right back after this", "Penelope.")
+
+    async def scenario() -> None:
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), stt, usage=usage, ear=WeakEar()) as rig:
+            # A TV the detector half took for her name: not begun, and kept.
+            await puck.say(quiet(2.5) + name() + quiet(0.3), pace=0.002)
+            await until(lambda: len(usage.threads) == 1, what="the refused name was never kept")
+            # Her name, and then nothing: a run that came to nothing, kept too.
+            await say_the_name(puck, rig.satellite)
+            await puck.say(quiet(8.5))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            await until(lambda: len(usage.threads) == 2, what="the run was never kept")
+
+    asyncio.run(scenario())
+    assert threading.main_thread() not in usage.threads
+    (day,) = list((tmp_path / "usage").iterdir())
+    kept = [json.loads(line) for line in (day / "log.jsonl").read_text().splitlines()]
+    assert [line["outcome"] for line in kept] == ["not her name", "nothing said"]
+    assert all((day / line["audio"]).read_bytes()[:4] == b"RIFF" for line in kept)

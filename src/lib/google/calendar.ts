@@ -7,10 +7,17 @@ import {
   getMemberCalendarTargets,
   resolveEventColorsFor,
 } from "@/lib/calendar/config";
+import { forLog } from "@/lib/action";
 import { addMonths, startOfMonth } from "@/lib/calendar/dates";
 import { resolveTimeZone, zonedWallToUtc } from "@/lib/calendar/recurrence";
 import { getAccessToken, isGoogleConfigured } from "./token";
-import { getMockEvents, isMockEnabled } from "./mock";
+import {
+  getMockEvents,
+  isMockEnabled,
+  mockGroupIdOf,
+  MOCK_SERIES_EVENT_ID,
+  MOCK_UNREACHABLE_EVENT_ID,
+} from "./mock";
 
 // Google Calendar client (Phase 1 #1–#4, extended in Phase 1.5). Uses
 // events.list with a `syncToken` for incremental polls (Phase 1 #3) and requests
@@ -77,7 +84,13 @@ interface CalendarStore {
   events: Map<string, CalendarEvent>;
   syncToken: string | null;
   windowKey: string;
+  /** What the next sync is timed from. A write sets it to 0 to ask for one on the next read. */
   lastSyncAt: number;
+  /**
+   * When Google last really answered for this calendar. Never reset, so it is
+   * how old the copy is when a later read fails and the copy is served instead.
+   */
+  readAt: number;
 }
 
 const stores = new Map<string, CalendarStore>();
@@ -228,11 +241,13 @@ async function fullSync(
     const ev = normalize(raw, cal.id, cal.defaultMemberKey);
     if (ev) events.set(ev.id, ev);
   }
+  const at = Date.now();
   const store: CalendarStore = {
     events,
     syncToken: nextSyncToken ?? null,
     windowKey: win.key,
-    lastSyncAt: Date.now(),
+    lastSyncAt: at,
+    readAt: at,
   };
   stores.set(cal.id, store);
   return store;
@@ -257,6 +272,7 @@ async function incrementalSync(
   }
   if (nextSyncToken) store.syncToken = nextSyncToken;
   store.lastSyncAt = Date.now();
+  store.readAt = store.lastSyncAt;
 }
 
 /** Bring one calendar's store up to date, full- or incremental-syncing as needed. */
@@ -378,6 +394,14 @@ function overlaps(ev: CalendarEvent, start: Date, end: Date, tz: string): boolea
   return s < end.getTime() && e > start.getTime();
 }
 
+// How long the copies in memory may stand in for Google when NOT ONE calendar
+// could be read. A blip is a failed poll or two (the wall polls every minute).
+// Past this it is an outage, and serving the copies hid it: with the household
+// account's access to Google revoked, or Google down for hours, the wall and
+// the connector's list_events went on answering 200 from the last sync until
+// the process restarted, and nothing said the events were old (2026-12-13).
+const HELD_COPY_MAX_MS = 5 * 60_000;
+
 /**
  * Every wall-ready event overlapping [start, end): fetched across all read
  * calendars, filtered to coordinated events, and with fan-out copies collapsed
@@ -389,11 +413,23 @@ function overlaps(ev: CalendarEvent, start: Date, end: Date, tz: string): boolea
  */
 export async function getEvents(start: Date, end: Date): Promise<CalendarEvent[]> {
   const read = await getEventsWithStatus(start, end);
-  // Not one calendar could be read and there was nothing in memory to fall
-  // back on: that is an outage, not an empty calendar. Throwing makes the route
-  // answer 502, and the wall keeps what it last showed instead of going blank.
-  if (read.calendarCount > 0 && read.unreadableCount === read.calendarCount) {
-    throw new Error("no calendar could be read");
+  if (read.calendarCount > 0) {
+    // Not one calendar could be read and there was nothing in memory to fall
+    // back on: that is an outage, not an empty calendar. Throwing makes the route
+    // answer 502, and the wall keeps what it last showed instead of going blank.
+    if (read.unreadableCount === read.calendarCount) {
+      throw new Error("no calendar could be read");
+    }
+    // Not one calendar could be read and even the freshest copy in memory is
+    // older than a blip: that is an outage too (see HELD_COPY_MAX_MS). One
+    // calendar read fresh is enough to keep answering; the others' copies ride
+    // along with it.
+    if (
+      read.failedCount === read.calendarCount &&
+      (read.newestSyncAt === null || Date.now() - read.newestSyncAt > HELD_COPY_MAX_MS)
+    ) {
+      throw new Error("no calendar could be read, and the copies in memory are too old to serve");
+    }
   }
   return read.events;
 }
@@ -408,11 +444,15 @@ export interface EventsRead {
   /** Of those, the ones with nothing in memory to show at all. */
   unreadableCount: number;
   /**
-   * When the stalest calendar that WAS read was last synced from Google (epoch
-   * ms), or null when nothing was read. A direct (out-of-window) fetch counts as
-   * synced now.
+   * When the stalest calendar whose events are in `events` was last read from
+   * Google (epoch ms), or null when there is none. A direct (out-of-window)
+   * fetch counts as read now. A calendar served from memory counts with the
+   * time of that copy: until 2026-12-13 it was left out, so an answer holding a
+   * day-old copy was reported as fresh as the calendars beside it.
    */
   oldestSyncAt: number | null;
+  /** The same for the freshest of them. */
+  newestSyncAt: number | null;
 }
 
 /**
@@ -428,10 +468,18 @@ export async function getEventsWithStatus(start: Date, end: Date): Promise<Event
       failedCount: 0,
       unreadableCount: 0,
       oldestSyncAt: Date.now(),
+      newestSyncAt: Date.now(),
     };
   }
   if (!isGoogleConfigured()) {
-    return { events: [], calendarCount: 0, failedCount: 0, unreadableCount: 0, oldestSyncAt: null };
+    return {
+      events: [],
+      calendarCount: 0,
+      failedCount: 0,
+      unreadableCount: 0,
+      oldestSyncAt: null,
+      newestSyncAt: null,
+    };
   }
 
   const calendars = readCalendars();
@@ -449,7 +497,7 @@ export async function getEventsWithStatus(start: Date, end: Date): Promise<Event
           return {
             ok: true,
             held: true,
-            syncedAt: store.lastSyncAt,
+            syncedAt: store.readAt,
             events: [...store.events.values()].filter((ev) => overlaps(ev, start, end, tz)),
           };
         }
@@ -460,28 +508,32 @@ export async function getEventsWithStatus(start: Date, end: Date): Promise<Event
         // the last good sync are still in memory: keep showing those rather
         // than dropping that person's events for a minute. It still counts as
         // failed (`ok: false`), so the Home Base feed reports the read as
-        // partial. With nothing in memory (a 404/403 on a calendar that was
-        // never shared with the household account) it is skipped, and logged
-        // so the bad share can be found. The next poll retries either way.
+        // partial, and it carries the time of that last sync (`syncedAt`), so
+        // nothing downstream takes the copy for a fresh read. With nothing in
+        // memory (a 404/403 on a calendar that was never shared with the
+        // household account) it is skipped, and logged so the bad share can
+        // be found. The next poll retries either way.
         const held = inWindow ? stores.get(cal.id) : undefined;
-        console.error(`[calendar] ${held ? "serving the last sync of" : "skipping"} ${cal.id}:`, err);
+        console.error(`[calendar] ${held ? "serving the last sync of" : "skipping"} ${cal.id}:`, forLog(err));
         return {
           ok: false,
           held: Boolean(held),
-          syncedAt: null,
+          syncedAt: held ? held.readAt : null,
           events: held ? [...held.events.values()].filter((ev) => overlaps(ev, start, end, tz)) : ([] as CalendarEvent[]),
         };
       }
     }),
   );
 
-  const synced = perCalendar.filter((c) => c.ok).map((c) => c.syncedAt as number);
+  // Every calendar whose events are in the answer, read just now or from memory.
+  const synced = perCalendar.map((c) => c.syncedAt).filter((t): t is number => t !== null);
   return {
     events: presentEvents(perCalendar.flatMap((c) => c.events)),
     calendarCount: calendars.length,
     failedCount: perCalendar.filter((c) => !c.ok).length,
     unreadableCount: perCalendar.filter((c) => !c.held).length,
     oldestSyncAt: synced.length ? Math.min(...synced) : null,
+    newestSyncAt: synced.length ? Math.max(...synced) : null,
   };
 }
 
@@ -746,12 +798,18 @@ async function deleteOne(calendarId: string, eventId: string): Promise<void> {
  * an immediate poll doesn't briefly resurrect the event. Where it failed the
  * copy is still on that calendar, so the store keeps it (the wall goes on
  * showing what is really there) and is re-read in full on the next request.
- * Mock mode is a no-op success (nothing lives server-side).
+ * Mock mode is a no-op success (nothing lives server-side): it removes nothing
+ * and counts the copies the synthetic feed holds for the group, so a test can
+ * see that the whole event was meant. An event the mock made itself is in no
+ * feed and counts 0.
  */
 export async function deleteHearthGroup(
   hearthGroupId: string,
 ): Promise<{ deleted: number; failures: { calendarId: string; status: number }[] }> {
-  if (isMockEnabled() || !isGoogleConfigured()) return { deleted: 0, failures: [] };
+  if (isMockEnabled()) {
+    return { deleted: (await findHearthCopiesChecked(hearthGroupId)).copies.length, failures: [] };
+  }
+  if (!isGoogleConfigured()) return { deleted: 0, failures: [] };
 
   const failures: { calendarId: string; status: number }[] = [];
   let deleted = 0;
@@ -874,28 +932,47 @@ export interface SourceFields {
    * series, the series' id when it is one occurrence. Null when it doesn't repeat.
    */
   seriesId: string | null;
+  /**
+   * The Hearth group this event is one copy of (its private `hearthGroupId`),
+   * or null for an event made elsewhere. A caller holding only a copy's real
+   * ids must act on the group, never on that one copy (2026-12-13: the
+   * connector's list_events hands out every copy's ids).
+   */
+  hearthGroupId: string | null;
   description?: string;
   location?: string;
   reminders?: GoogleEventInput["reminders"];
 }
 
 /**
- * Read the recurrence flag and carry-forward body (description/location/
- * reminders) of one event via events.get. Returns null if it's gone (404/410).
- * Null in mock (the caller then treats it as a non-recurring event with no
- * carry-forward). Used to (a) block editing a repeating event server-side and
- * (b) copy a phone-made event's body onto newly-created per-person copies.
+ * Read the recurrence flag, the Hearth group and the carry-forward body
+ * (description/location/reminders) of one event via events.get. Returns null
+ * if it's gone (404/410). In mock: never recurring, no carry-forward, and the
+ * group of a copy from the synthetic feed (plus the two reserved ids in
+ * mock.ts). Used to (a) block editing a repeating event server-side, (b) copy
+ * a phone-made event's body onto newly-created per-person copies and (c) tell
+ * a Hearth copy from a phone-made event when only its real ids are given.
  */
 export async function getSourceFields(
   calendarId: string,
   eventId: string,
 ): Promise<SourceFields | null> {
-  if (isMockEnabled()) return { recurring: false, seriesId: null }; // mock events are never recurring
+  if (isMockEnabled()) {
+    if (eventId === MOCK_UNREACHABLE_EVENT_ID) {
+      throw new CalendarWriteError("mock: the calendar didn't answer", 503);
+    }
+    const series = eventId === MOCK_SERIES_EVENT_ID;
+    return {
+      recurring: series,
+      seriesId: series ? eventId : null,
+      hearthGroupId: mockGroupIdOf(calendarId, eventId),
+    };
+  }
   if (!isGoogleConfigured()) return null;
 
   const url =
     `${CALENDAR_API}/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}` +
-    `?fields=recurringEventId,recurrence,description,location,reminders`;
+    `?fields=recurringEventId,recurrence,description,location,reminders,extendedProperties/private`;
   const call = async (token: string) =>
     fetch(url, {
       headers: { authorization: `Bearer ${token}` },
@@ -920,12 +997,14 @@ export async function getSourceFields(
     description?: string;
     location?: string;
     reminders?: { useDefault?: boolean; overrides?: { method: "popup"; minutes: number }[] };
+    extendedProperties?: { private?: Record<string, string> };
   };
   const overrides = raw.reminders?.overrides;
   const isSeries = Array.isArray(raw.recurrence);
   return {
     recurring: Boolean(raw.recurringEventId) || isSeries,
     seriesId: raw.recurringEventId ?? (isSeries ? eventId : null),
+    hearthGroupId: raw.extendedProperties?.private?.hearthGroupId || null,
     description: raw.description,
     location: raw.location,
     reminders: overrides?.length ? { useDefault: false, overrides } : undefined,

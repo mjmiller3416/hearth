@@ -7,7 +7,8 @@ follows `GET /api/ember/bridge/faces`, a long-poll that answers when the mode ch
   look once a second. Each face is compared with the face prints of the people who taught the
   wall; when the same person is seen in two of three looks, Hearth is told (`POST
   /api/ember/bridge/faces/presence`) and the wall switches to their page. Two faces: the
-  family's view. Nobody for 45 seconds: back to it.
+  family's view. That person not seen for 45 seconds (nobody there, or only a face the wall
+  doesn't know): back to it.
 - **teach**: someone pressed Teach for a person in Settings → Faces. While they look at the
   wall, fifteen clear looks are each turned into a face print (SFace, 128 numbers), added to
   that person's file in `faces_dir` on this machine, and the counts posted to Hearth.
@@ -87,8 +88,12 @@ MATCH_THRESHOLD = 0.45
 MATCH_MARGIN = 0.07
 #: Of the last three looks, this many must name the same person before the wall is told.
 AGREE_LOOKS = 2
-#: With nobody in front for this long, the wall is told nobody is there.
+#: When the person the wall was told about hasn't been seen for this long, it is told nobody
+#: is there.
 GONE_SECONDS = 45.0
+#: A change the wall didn't get (Hearth unreachable, or no wall screen listening) is said
+#: again no sooner than this.
+RETELL_SECONDS = 3.0
 
 #: How often a still is taken, by mode.
 LOOK_SECONDS = {"check": 1.0, "teach": 0.5, "watch": 1.0}
@@ -104,6 +109,19 @@ RETRY_SECONDS = 3.0
 OLD_HUB_SECONDS = 60.0
 #: The counts of who is known are posted this often, so a restarted Hearth learns them again.
 BOOK_EVERY_SECONDS = 120.0
+#: Watching goes on only while Hearth keeps saying so: with no answer from it for this long
+#: the camera goes off until it answers again. Hearth's own watch lasts 45 seconds from a
+#: wall screen's last "I'm awake".
+WATCH_LEASE_SECONDS = 60.0
+#: A mode the bridge gave up on because the camera wouldn't start or a look failed is tried
+#: again after this long, if Hearth still wants it.
+GIVE_UP_SECONDS = 60.0
+#: An answer from Hearth that came sooner than this and changed nothing is followed by a
+#: pause this long, so no mismatch between the two can become a flat-out loop of requests.
+QUICK_ANSWER_SECONDS = 1.0
+#: While idle, the camera is checked to be off (and switched off again if the last try
+#: failed) this often.
+IDLE_SECONDS = 30.0
 #: Fully's setting that runs its camera.
 CAMERA_SWITCH = "motionDetection"
 
@@ -268,6 +286,10 @@ class FaceBook:
                 continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    # A list or a number is JSON too; without this it was an AttributeError
+                    # that stopped the bridge at start (2026-12-13).
+                    raise ValueError("not an object")
                 prints = [list(map(float, p)) for p in data.get("prints", []) if isinstance(p, list) and len(p) == 128]
             except (OSError, ValueError, TypeError):
                 self.log.warning("faces.book_unreadable", member=key)
@@ -368,19 +390,31 @@ class FaceBook:
 
 class Presence:
     """Turns look after look into "this person is here", with some patience: the same person
-    in AGREE_LOOKS of the last three looks, two faces in as many, or no face at all for
-    GONE_SECONDS. `look` returns the change to tell Hearth as (member, several), or None."""
+    in AGREE_LOOKS of the last three looks, two faces in as many, or what the wall was told
+    not seen for GONE_SECONDS. `look` returns the change to tell Hearth as (member, several),
+    or None.
 
-    def __init__(self) -> None:
+    "Not seen" means that person (or, after "several", two faces) wasn't in a look: nobody
+    there, or only a face the wall can't name. Until 2026-12-13 it meant no face at all, so
+    when the person it had named walked off and someone it was never taught stood there, the
+    wall kept the first person's page for as long as the second stayed.
+    """
+
+    def __init__(self, told: str | None = None) -> None:
         self.recent: deque[str | None] = deque(maxlen=3)
-        #: What Hearth was last told: a member's key, "several", or None (nobody).
-        self.told: str | None = None
-        self.face_at = 0.0
+        #: What Hearth was last told: a member's key, "several", None (nobody), or "?" when
+        #: that isn't known (a new session, or a change that didn't arrive): whatever is seen
+        #: next is then said, "nobody" included.
+        self.told: str | None = told
+        #: When what Hearth was told was last seen to be so (None before the first look).
+        self.seen_at: float | None = None
+        #: Nothing is said before this (set by `untold`).
+        self.not_before = 0.0
 
     def look(self, faces: int, names: list[str | None], now: float | None = None) -> tuple[str | None, bool] | None:
         now = time.monotonic() if now is None else now
-        if faces:
-            self.face_at = now
+        if self.seen_at is None:
+            self.seen_at = now
         if faces >= 2:
             seen: str | None = "several"
         elif faces == 1:
@@ -388,13 +422,22 @@ class Presence:
         else:
             seen = None
         self.recent.append(seen)
+        if seen is not None and seen == self.told:
+            self.seen_at = now
+        if now < self.not_before:
+            return None
         if seen not in (None, "unknown") and list(self.recent).count(seen) >= AGREE_LOOKS and self.told != seen:
-            self.told = seen
+            self.told, self.seen_at = seen, now
             return (None, True) if seen == "several" else (seen, False)
-        if faces == 0 and self.told is not None and now - self.face_at >= GONE_SECONDS:
+        if self.told is not None and seen in (None, "unknown") and now - self.seen_at >= GONE_SECONDS:
             self.told = None
             return (None, False)
         return None
+
+    def untold(self, now: float | None = None) -> None:
+        """The last change didn't reach a wall screen: say what is seen again, soon."""
+        self.told = "?"
+        self.not_before = (time.monotonic() if now is None else now) + RETELL_SECONDS
 
 
 @dataclass
@@ -490,11 +533,25 @@ class FaceCheck:
         self._detector: Any = None
         self.book = FaceBook(Path(faces_dir), self.log)
         self.mode: dict[str, Any] = _idle()
-        #: A check or teaching the bridge itself ended (its own limit): ignored until Hearth's
-        #: mode moves on.
+        #: The key of a mode the bridge ended itself (its own time limit, a camera that won't
+        #: start, a look that failed): ignored until Hearth's mode moves on, or, when
+        #: `_expired_until` is set, until then.
         self._expired: str | None = None
+        self._expired_until: float | None = None
         self._changed = asyncio.Event()
-        self._camera_on = False
+        #: True or False once the tablet has said so; None while it isn't known (before the
+        #: first "off", and after any call to the tablet that failed).
+        self._camera_on: bool | None = None
+        #: The looks of the teaching under way and whose they are. Here, not inside the
+        #: session, so a "forget" for that person can drop them.
+        self._teach: list[Any] = []
+        self._teach_for: str | None = None
+        #: Held while a person's prints are written or deleted, so a "forget" and the end of
+        #: a teaching of the same person happen one after the other.
+        self._book_lock = asyncio.Lock()
+        #: When Hearth last answered the follower, and when the counts were last posted.
+        self._heard_at = time.monotonic()
+        self._book_at = 0.0
         self.unavailable = ""
         if not wall.configured:
             self.unavailable = "wall_file isn't set, or the file is missing"
@@ -519,14 +576,35 @@ class FaceCheck:
         return self.look_seconds if self.look_seconds is not None else LOOK_SECONDS.get(mode, 1.0)
 
     def set_mode(self, mode: dict[str, Any]) -> None:
-        """What Hearth wants now. A mode the bridge has already ended itself stays ended."""
-        if mode["key"] == self._expired:
-            mode = _idle()
-        elif mode["key"] != "idle":
-            self._expired = None
+        """What Hearth wants now. A mode the bridge has already ended itself stays ended until
+        Hearth's mode moves on (to idle too), or until its time to try again has come.
+
+        Until 2026-12-13 only another mode cleared an ended one, and every mode's key is a
+        constant ("watch:", "check:", "teach:<member>"): Hearth going idle and asking again
+        an hour later was ignored, so one camera hiccup ended watching until the bridge was
+        restarted.
+        """
+        if self._expired is not None:
+            retry = self._expired_until is not None and time.monotonic() >= self._expired_until
+            if mode["key"] == self._expired and not retry:
+                mode = _idle()
+            else:
+                self._expired, self._expired_until = None, None
+        self._become(mode)
+
+    def _become(self, mode: dict[str, Any]) -> None:
         if mode["key"] != self.mode["key"]:
             self.mode = mode
             self._changed.set()
+
+    def _end_mode(self, key: str, retry_after: float | None = None) -> None:
+        """The bridge ends a mode itself and goes idle. With `retry_after`, the mode is taken
+        up again after that many seconds if Hearth still wants it (a camera that wouldn't
+        start); without, only once Hearth's mode has moved on (the bridge's own time limit)."""
+        if key != "idle":
+            self._expired = key
+            self._expired_until = None if retry_after is None else time.monotonic() + retry_after
+        self._become(_idle())
 
     # ------------------------------------------------------------------ following Hearth
 
@@ -537,74 +615,132 @@ class FaceCheck:
             self.log.debug("faces.book_post_failed", why=str(exc)[:120])
 
     async def _follow(self, stopping: asyncio.Event) -> None:
-        """Keep `self.mode` in step with Hearth, and carry out any "forget"."""
-        book_at = 0.0
+        """Keep `self.mode` in step with Hearth, and carry out any "forget".
+
+        Nothing but the bridge stopping ends this (2026-12-13): an error nobody foresaw used
+        to end it without a word, and the camera then did whatever Hearth had last asked.
+        """
         while not stopping.is_set():
-            if time.monotonic() - book_at > BOOK_EVERY_SECONDS:
-                await self._post_book()
-                book_at = time.monotonic()
             try:
-                answer = await self.hub.face_mode(self.mode["key"], WAIT_SECONDS)
+                await self._follow_once(stopping)
             except asyncio.CancelledError:
                 raise
-            except HubRefused as exc:
-                self.log.warning("faces.refused", status=exc.status)
-                self.set_mode(_idle())
-                await _sleep_or_stop(stopping, OLD_HUB_SECONDS if exc.status == 404 else RETRY_SECONDS)
-                continue
-            except HubUnavailable as exc:
-                # Hearth restarting, usually. Keep doing what it last asked, ask again soon,
-                # and tell it who is known once it answers (a restart forgets).
-                self.log.debug("faces.hub_unavailable", why=str(exc))
-                book_at = 0.0
+            except Exception as exc:
+                self.log.error("faces.follow_failed", why=type(exc).__name__, detail=str(exc)[:200])
+                self._watch_lease()
                 await _sleep_or_stop(stopping, RETRY_SECONDS)
-                continue
-            forget = [k for k in answer.get("forget") or [] if isinstance(k, str) and _KEY.match(k)]
-            if forget:
-                for key in forget:
+
+    async def _follow_once(self, stopping: asyncio.Event) -> None:
+        """One request to Hearth for the mode, and what its answer asks for."""
+        if time.monotonic() - self._book_at > BOOK_EVERY_SECONDS:
+            await self._post_book()
+            self._book_at = time.monotonic()
+        # A mode the bridge ended itself is still the one it "has": Hearth then holds the
+        # request until its own mode changes. Sending "idle" there made Hearth answer at once
+        # with the ended mode, over and over, with no pause (2026-12-13).
+        have = self._expired or self.mode["key"]
+        asked = time.monotonic()
+        try:
+            answer = await self.hub.face_mode(have, WAIT_SECONDS)
+        except HubRefused as exc:
+            self.log.warning("faces.refused", status=exc.status)
+            self._become(_idle())
+            await _sleep_or_stop(stopping, OLD_HUB_SECONDS if exc.status == 404 else RETRY_SECONDS)
+            return
+        except HubUnavailable as exc:
+            # Hearth restarting, usually. Keep doing what it last asked (watching only for so
+            # long), ask again soon, and tell it who is known once it answers (a restart
+            # forgets).
+            self.log.debug("faces.hub_unavailable", why=str(exc))
+            self._book_at = 0.0
+            self._watch_lease()
+            await _sleep_or_stop(stopping, RETRY_SECONDS)
+            return
+        self._heard_at = time.monotonic()
+        forget = [k for k in answer.get("forget") or [] if isinstance(k, str) and _KEY.match(k)]
+        if forget:
+            for key in forget:
+                async with self._book_lock:  # not while a teaching's prints are being written
                     self.book.forget(key)
-                    self.log.info("faces.forgot", member=key)
-                await self._post_book()
-            self.set_mode(mode_of(answer))
+                    if key == self._teach_for:
+                        # Looks gathered before the "forget" must not come back as prints
+                        # when the teaching reaches fifteen (2026-12-13). Emptied in place:
+                        # a look that is being taken right now holds this same list.
+                        self._teach.clear()
+                self.log.info("faces.forgot", member=key)
+            await self._post_book()
+        before = self.mode["key"]
+        self.set_mode(mode_of(answer))
+        if not forget and self.mode["key"] == before and time.monotonic() - asked < QUICK_ANSWER_SECONDS:
+            await _sleep_or_stop(stopping, QUICK_ANSWER_SECONDS)
+
+    def _watch_lease(self) -> None:
+        """Stop watching when Hearth hasn't answered for WATCH_LEASE_SECONDS.
+
+        Hearth's own watch runs out 45 seconds after a wall screen last asked; while Hearth
+        can't be reached the bridge never hears that, and the camera stayed on for as long as
+        the outage lasted (2026-12-13). A check or a teaching carries on through a restart on
+        purpose and has its own limit. Hearth's next answer starts the watch again.
+        """
+        quiet = time.monotonic() - self._heard_at
+        if self.mode["mode"] == "watch" and quiet > WATCH_LEASE_SECONDS:
+            self.log.warning("faces.watch_lease_over", seconds=round(quiet))
+            self._become(_idle())
 
     # ------------------------------------------------------------------ the camera
 
     async def _camera(self, on: bool) -> bool:
-        if on == self._camera_on:
+        """Switch the tablet's camera on or off. True when the tablet said it did.
+
+        A call that fails leaves the camera not known to be either way (a timed-out "on" can
+        still have reached the tablet), so the next "off" is really sent. Until 2026-12-13 a
+        failure was remembered as "off", and an "off" that failed was never tried again.
+        """
+        if self._camera_on is on:
             return True
+        self._camera_on = None  # not known while the call is in the air, or if it is cancelled there
         ok = await self.wall.set_switch(CAMERA_SWITCH, on)
-        self._camera_on = on and ok
-        return ok or not on
+        self._camera_on = on if ok else None
+        return ok
+
+    async def camera_off(self) -> None:
+        """The camera off, unless the tablet has already said it is. For the bridge's shutdown:
+        `run` switches it off as it ends, but a cancel that lands in the middle of that call
+        (service.py cancels its tasks as it stops) left the camera on (2026-12-13)."""
+        if self.available and self._camera_on is not False:
+            await self._camera(False)
 
     async def run(self, stopping: asyncio.Event) -> None:
         """Follow Hearth and run the camera as it asks, until `stopping` is set."""
         if not self.available:
             return
-        # A crash may have left the camera on.
-        await self.wall.set_switch(CAMERA_SWITCH, False)
+        # A crash may have left the camera on: the first idle pass below switches it off.
+        self._camera_on = None
         follower = asyncio.create_task(self._follow(stopping), name="ember-faces-follow")
         try:
             while not stopping.is_set():
+                # Cleared before the mode is read, never after an await: a mode that arrived
+                # while the camera was being switched off was wiped out here and sat unseen
+                # for the whole wait (2026-12-13).
+                self._changed.clear()
                 if self.mode["mode"] == "idle":
                     await self._camera(False)
-                    self._changed.clear()
-                    await _wait_any(stopping, self._changed, 30.0)
+                    await _wait_any(stopping, self._changed, IDLE_SECONDS)
                     continue
                 try:
                     await self._session(stopping)
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:  # a bad still or model: the camera off, this mode over, carry on
+                except Exception as exc:  # a bad still or model: the camera off, this mode over for now, carry on
                     self.log.error("faces.session_failed", why=type(exc).__name__, detail=str(exc)[:200])
                     await self._camera(False)
-                    self._expired = self.mode["key"]
-                    self.set_mode(_idle())
+                    self._end_mode(self.mode["key"], GIVE_UP_SECONDS)
                     await _sleep_or_stop(stopping, RETRY_SECONDS)
         finally:
             follower.cancel()
             await asyncio.gather(follower, return_exceptions=True)
-            await self.wall.set_switch(CAMERA_SWITCH, False)
-            self._camera_on = False
+            self._camera_on = None  # whatever was last heard, say it once more on the way out
+            await self._camera(False)
 
     async def check(self, stopping: asyncio.Event) -> dict[str, Any]:
         """One camera check by itself, with no follower (tests). Returns its summary."""
@@ -620,10 +756,11 @@ class FaceCheck:
         if self._detector is None:
             self._detector = await asyncio.to_thread(self._make_detector)
         tally: CheckTally | None = None
-        teach: list[Any] = []
-        teach_for: str | None = None
+        self._teach, self._teach_for = [], None
         teach_started = 0.0
-        presence = Presence()
+        # What Hearth was last told isn't known here (an earlier session may have named
+        # someone who has since left), so the first thing seen is said, "nobody" included.
+        presence = Presence(told="?")
         last: dict[str, Any] | None = None
 
         def end_check(why: str) -> None:
@@ -640,16 +777,15 @@ class FaceCheck:
                 if self.mode["mode"] == "check":
                     tally = CheckTally()
                     end_check("camera_wont_start")
-                self._expired = self.mode["key"]
-                self.set_mode(_idle())
+                self._end_mode(self.mode["key"], GIVE_UP_SECONDS)
                 return last
             await _sleep_or_stop(stopping, self.warm_up_seconds)
             while not stopping.is_set() and self.mode["mode"] != "idle":
                 mode, member, key = self.mode["mode"], self.mode["member"], self.mode["key"]
                 if mode != "check":
                     end_check("mode_changed")
-                if mode != "teach" or member != teach_for:
-                    teach, teach_for, teach_started = [], (member if mode == "teach" else None), time.monotonic()
+                if mode != "teach" or member != self._teach_for:
+                    self._teach, self._teach_for, teach_started = [], (member if mode == "teach" else None), time.monotonic()
                 began = time.monotonic()
                 if mode == "check":
                     if tally is None:
@@ -657,8 +793,7 @@ class FaceCheck:
                         self.log.info("faces.check_started")
                     if time.monotonic() - tally.started > self.max_seconds:
                         end_check("bridge_limit")
-                        self._expired = key
-                        self.set_mode(_idle())
+                        self._end_mode(key)
                         break
                     answer = await self._look_check(tally)
                     if answer is not None and answer.get("ended"):
@@ -666,10 +801,9 @@ class FaceCheck:
                         self.set_mode(mode_of(answer))
                 elif mode == "teach" and member:
                     if time.monotonic() - teach_started > self.max_seconds:
-                        self._expired = key
-                        self.set_mode(_idle())
+                        self._end_mode(key)
                         break
-                    await self._look_teach(member, teach)
+                    await self._look_teach(member, self._teach)
                 elif mode == "watch":
                     await self._look_watch(presence)
                 await _sleep_or_stop(stopping, max(0.0, self._interval(mode) - (time.monotonic() - began)))
@@ -726,7 +860,8 @@ class FaceCheck:
                 teach.append(reading.prints[0])
         done = len(teach) >= TEACH_LOOKS
         if done:
-            total = await asyncio.to_thread(self.book.add, member, list(teach))
+            async with self._book_lock:  # a "forget" for this person waits, then wins
+                total = await asyncio.to_thread(self.book.add, member, list(teach))
             self.log.info("faces.taught", member=member, looks=len(teach), prints=total)
             teach.clear()
             await self._post_book()
@@ -754,10 +889,17 @@ class FaceCheck:
             scores=best.scores if best else None,
         )  # fmt: skip
         try:
-            await self.hub.post_face_presence(member, several)
+            told = await self.hub.post_face_presence(member, several)
         except (HubUnavailable, HubRefused) as exc:
             self.log.warning("faces.presence_post_failed", why=str(exc)[:120])
-            presence.told = "?"  # say it again at the next look that agrees
+            presence.untold()  # say it again at a look that agrees
+            return
+        if told == 0:
+            # Hearth took it but no wall screen was listening (its page reconnects for up to
+            # half a minute after a deploy). Until 2026-12-13 that change was never said
+            # again, and the person stood at a wall that didn't know them.
+            self.log.debug("faces.presence_unheard", member=member, several=several)
+            presence.untold()
 
 
 async def _sleep_or_stop(stopping: asyncio.Event, seconds: float) -> None:

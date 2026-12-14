@@ -26,6 +26,13 @@ def _hidden(key: str) -> bool:
 
 _LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
 
+# httpx writes every request's whole address at info level ("HTTP Request: GET http://..."),
+# and the wall tablet's address carries its password (wall.py). Nothing shows those lines
+# while the root logger is left alone, but one `logging.basicConfig` anywhere (a library's,
+# a debugging session's) would put the password in the journal. Off here, for good (2026-12-13).
+for _library in ("httpx", "httpcore"):
+    logging.getLogger(_library).setLevel(logging.WARNING)
+
 
 def _show(value: Any) -> str:
     """One field value on one line, quoted when it holds spaces."""

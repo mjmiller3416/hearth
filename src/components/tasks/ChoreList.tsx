@@ -33,29 +33,37 @@ function ChoreRow({
 
   if (done) {
     return (
-      <li className="flex min-h-12 items-center gap-3.5 py-1">
-        <span
-          className="flex size-9 shrink-0 animate-pop items-center justify-center rounded-full shadow-[0_0_0_2px_rgba(255,255,255,0.75)]"
-          style={{
-            backgroundColor: `var(${colorVar(color)})`,
-            color: textOn(color) === "dark" ? ON_LIGHT : "#ffffff",
-          }}
-          aria-hidden
-        >
-          <Check className="size-5" strokeWidth={3.25} />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-body text-fg-faint line-through">{chore.name}</span>
-        {showUndo && (
-          <button
-            type="button"
-            onClick={onUndo}
-            disabled={!canUndo}
-            aria-label={`Undo: ${chore.name}`}
-            className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 px-3.5 text-small font-semibold text-fg active:scale-95 disabled:opacity-40"
+      <li className="py-1">
+        <div className="flex min-h-10 items-center gap-3.5">
+          <span
+            className="flex size-9 shrink-0 animate-pop items-center justify-center rounded-full shadow-[0_0_0_2px_rgba(255,255,255,0.75)]"
+            style={{
+              backgroundColor: `var(${colorVar(color)})`,
+              color: textOn(color) === "dark" ? ON_LIGHT : "#ffffff",
+            }}
+            aria-hidden
           >
-            <RotateCcw className="size-4" strokeWidth={2.5} aria-hidden />
-            Undo
-          </button>
+            <Check className="size-5" strokeWidth={3.25} />
+          </span>
+          <span className="min-w-0 flex-1 truncate text-body text-fg-faint line-through">{chore.name}</span>
+          {showUndo && (
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              aria-label={`Undo: ${chore.name}`}
+              className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-full bg-fill-2 px-3.5 text-small font-semibold text-fg active:scale-95 disabled:opacity-40"
+            >
+              <RotateCcw className="size-4" strokeWidth={2.5} aria-hidden />
+              Undo
+            </button>
+          )}
+        </div>
+        {/* An Undo that didn't take: the chore is still done, and says why. */}
+        {error && (
+          <p className="pl-[3.1rem] pt-0.5 text-small text-bad" role="status">
+            {error}
+          </p>
         )}
       </li>
     );

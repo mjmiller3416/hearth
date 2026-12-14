@@ -44,11 +44,22 @@ function valid(raw: unknown): SpotifyLink | null {
   };
 }
 
-/** The link, or null when no account is signed in. */
+/**
+ * The link, or null when no account is signed in. The file is read once and
+ * held, so the one read must not mistake a disk error for "nobody is signed
+ * in": that answer used to be held until the next restart, with music shown
+ * as not connected the whole time. A failed read answers null this once and
+ * is tried again on the next call.
+ */
 export async function readLink(): Promise<SpotifyLink | null> {
   if (!held.loaded) {
-    held.link = valid(await readDataFile<unknown>(FILE));
-    held.loaded = true;
+    try {
+      held.link = valid(await readDataFile<unknown>(FILE, true));
+      held.loaded = true;
+    } catch (err) {
+      console.error("[music] couldn't read the Spotify sign-in; trying again next time:", err instanceof Error ? err.message : err);
+      return null;
+    }
   }
   return held.link;
 }

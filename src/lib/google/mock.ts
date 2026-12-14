@@ -187,3 +187,26 @@ export function getMockEvents(start: Date, end: Date): CalendarEvent[] {
     return s < end.getTime() && e > start.getTime();
   });
 }
+
+/**
+ * The Hearth group a synthetic event is a copy of, by its real calendar and
+ * event id: null for an event that isn't in the feed or isn't a Hearth event.
+ * It is what the real events.get reports in `extendedProperties.private`, so
+ * "these ids turn out to be a Hearth copy" can be exercised offline.
+ */
+export function mockGroupIdOf(calendarId: string, eventId: string): string | null {
+  const now = Date.now();
+  const span = 90 * 86_400_000;
+  return (
+    getMockEvents(new Date(now - span), new Date(now + span)).find(
+      (e) => e.calendarId === calendarId && e.id === eventId,
+    )?.hearthGroupId ?? null
+  );
+}
+
+// Two event ids the feed never produces, for what it can't show: an event that
+// repeats, and a calendar that doesn't answer when asked about one (the
+// connector's delete_event must refuse the first without `whole_series` and
+// delete nothing after the second). Used by scripts/test-mcp.mjs.
+export const MOCK_SERIES_EVENT_ID = "mock-series";
+export const MOCK_UNREACHABLE_EVENT_ID = "mock-unreachable";

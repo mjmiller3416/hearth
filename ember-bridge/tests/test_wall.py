@@ -181,3 +181,21 @@ def test_a_ring_quieter_than_the_room_changes_nothing(tmp_path: Path) -> None:
         return [await wall.set_boost(40), tablet.level, await wall.set_boost(0), tablet.level]
 
     assert asyncio.run(scenario()) == [80, 80, 80, 80]
+
+
+def test_a_ring_that_ends_while_the_tablet_is_away_is_ended_again(tmp_path: Path) -> None:
+    """The tablet's Wi-Fi blinks as a ring ends: the room's level is not forgotten and the
+    tablet is not left at the timer's level. The next try puts the room's level back."""
+    tablet = FakeTablet(20)
+    wall = wall_for(tablet, tmp_path)
+
+    async def scenario() -> list[Any]:
+        out: list[Any] = [await wall.set_boost(60), tablet.level]
+        tablet.down = True
+        out += [await wall.set_boost(0), wall.boost]  # no answer: still held up, still remembered
+        tablet.down = False
+        out += [await wall.get(fresh=True), tablet.level]  # the room's level is still 20
+        out += [await wall.set_boost(0), wall.boost, tablet.level]
+        return out
+
+    assert asyncio.run(scenario()) == [20, 60, None, 60, 20, 60, 20, 0, 20]

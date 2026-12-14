@@ -42,8 +42,14 @@ def test_old_days_are_deleted(tmp_path: Path) -> None:
         day.mkdir(parents=True)
         (day / "log.jsonl").write_text("{}\n")
     (folder / "notes").mkdir()  # not a day: left alone
+    # Nor are these, though each is ten characters long and sorts before every day: only a
+    # folder named like a date is ever deleted.
+    for name in ("0000000000", "1999backup", "2020-1-1-x"):
+        (folder / name).mkdir()
+        (folder / name / "keep.txt").write_text("someone put this here")
     assert UsageLog(str(folder), 30, LOG).prune() == 1
     assert not old.exists() and recent.exists() and (folder / "notes").exists()
+    assert all((folder / name / "keep.txt").exists() for name in ("0000000000", "1999backup", "2020-1-1-x"))
 
 
 def test_a_record_that_cannot_be_written_costs_nothing(tmp_path: Path) -> None:

@@ -337,7 +337,30 @@ export async function listSpeakers(): Promise<ActionResult> {
   }
 }
 
-/** PUT /api/music/speakers : choose the speaker music goes to when nobody names one ({ id }, or { id: null } for none). */
+/**
+ * True when a pause or a resume that Spotify refused with a 403 had nothing
+ * to do: it answers "Restriction violated" to a pause when the music is
+ * already paused and to a resume when it is already playing. Said twice, or
+ * pressed on a bar a few seconds behind, that used to come back as the long
+ * "not Premium, or not on the allowed list" sentence (2026-12-13).
+ */
+async function alreadyThatWay(err: unknown, wantPlaying: boolean): Promise<boolean> {
+  if (!(err instanceof SpotifyError) || err.status !== 403 || err.reason === "PREMIUM_REQUIRED") return false;
+  try {
+    const state = await getPlayer();
+    return wantPlaying ? state?.is_playing === true : state?.is_playing !== true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * PUT /api/music/speakers : choose the speaker music goes to when nobody names
+ * one ({ id }, or { id: null } for none). A screen sends its `name` as well:
+ * Spotify lists a Hearth screen under an id that is never the one its in-page
+ * player reports (since 2026-12-11), so by id alone "make this the usual
+ * speaker" could not find the screen it was pressed on.
+ */
 export async function setDefaultSpeaker(input: unknown): Promise<ActionResult> {
   const denied = await gate();
   if (denied) return denied;
@@ -347,8 +370,10 @@ export async function setDefaultSpeaker(input: unknown): Promise<ActionResult> {
     return noContent();
   }
   if (typeof id !== "string" || !id) return fail("Send the speaker's `id`, or null for none.", 400);
+  const name = tidy((input as { name?: unknown } | null)?.name, 80);
   try {
-    const speaker = (await usableSpeakers()).find((d) => d.id === id);
+    const showing = await usableSpeakers();
+    const speaker = showing.find((d) => d.id === id) ?? (name ? showing.find((d) => plain(d.name) === plain(name)) : undefined);
     if (!speaker) return fail("That speaker isn't showing right now. Open Spotify on it and try again.", 404);
     await updateLink((link) => (link ? { ...link, speaker: { id: speaker.id, name: speaker.name } } : link));
     return noContent();
@@ -387,7 +412,9 @@ async function songsAfter(pick: RawItem): Promise<string[]> {
       if (t.uri === pick.uri || seen.has(name)) continue;
       if (t.explicit === true && !explicitAllowed()) continue;
       // Only songs where that artist really is on it (search also matches by mention).
-      if (!(t.artists ?? []).some((a) => a.name.toLowerCase() === artist.toLowerCase())) continue;
+      // Quotes are taken off both sides: `artist` lost its own for the query, and
+      // "Weird Al" Yankovic then matched none of his own songs, so one played alone.
+      if (!(t.artists ?? []).some((a) => a.name.replace(/"/g, "").toLowerCase() === artist.toLowerCase())) continue;
       seen.add(name);
       songs.push(t.uri);
     }
@@ -475,7 +502,11 @@ export async function controlMusic(input: unknown): Promise<ActionResult> {
   try {
     switch (action) {
       case "pause":
-        await pausePlayback();
+        try {
+          await pausePlayback();
+        } catch (err) {
+          if (!(await alreadyThatWay(err, false))) throw err;
+        }
         break;
       case "next":
       case "previous":
@@ -489,7 +520,11 @@ export async function controlMusic(input: unknown): Promise<ActionResult> {
         // Carry on where it was; if Spotify has let go of every speaker, pick one as for a new request.
         const state = await getPlayer();
         if (state?.device && !args.speaker) {
-          await resumePlayback();
+          try {
+            await resumePlayback();
+          } catch (err) {
+            if (!(await alreadyThatWay(err, true))) throw err;
+          }
         } else {
           const where = await pickSpeaker(args.speaker);
           if (!where.ok) return where.result;

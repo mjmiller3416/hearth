@@ -65,8 +65,9 @@ function isoOrNull(value: unknown): string | null {
 function parseGlance(input: unknown): OfficeGlance | null {
   if (!input || typeof input !== "object") return null;
   const raw = input as Record<string, unknown>;
-  // Mission Control numbers the shape (`schema`); one Hearth doesn't know is refused, not guessed at.
-  if (raw.schema !== undefined && raw.schema !== OFFICE_SCHEMA) return null;
+  // Mission Control numbers the shape (`schema`, sent since its first push);
+  // one Hearth doesn't know, or none at all, is refused, not guessed at.
+  if (raw.schema !== OFFICE_SCHEMA) return null;
   const generatedAt = isoOrNull(raw.generated_at);
   if (!generatedAt || !Array.isArray(raw.staff)) return null;
   const needs = (raw.needs_you && typeof raw.needs_you === "object" ? raw.needs_you : {}) as Record<string, unknown>;

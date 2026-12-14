@@ -51,9 +51,19 @@ export function concernsFamily(event: CalendarEvent): boolean {
  * Whole-day count from `now` to the event's start day. 0 means today, 1
  * tomorrow. Negative once the day has passed. Uses local day boundaries so a
  * countdown ticks over at midnight where the wall hangs.
+ *
+ * `now` is the household's wall clock (`zonedNow`), so a TIMED event's day has
+ * to be read in the household zone too: pass `tz`. Without it the start's day
+ * is the device's own, and on a device in another zone an evening event counted
+ * a day out (2026-12-13). An all-day start is a floating date, never zoned.
  */
-export function countdownDays(event: CalendarEvent, now: Date): number {
-  const startDay = startOfDay(parseBoundary(event.start)).getTime();
+export function countdownDays(event: CalendarEvent, now: Date, tz?: string): number {
+  const start = parseBoundary(event.start);
+  let startDay = startOfDay(start).getTime();
+  if (!event.allDay && tz) {
+    const f = zonedFields(start, tz);
+    startDay = new Date(f.y, f.m - 1, f.d).getTime();
+  }
   const today = startOfDay(now).getTime();
   return Math.round((startDay - today) / 86_400_000);
 }
@@ -61,16 +71,18 @@ export function countdownDays(event: CalendarEvent, now: Date): number {
 /**
  * The soonest still-upcoming countdown event (today or later), or null. Drives
  * the single-line strip above the grid (Phase 1.5 #21) — one event, not a list.
+ * `tz` as for `countdownDays`.
  */
 export function soonestCountdown(
   events: CalendarEvent[],
   now: Date,
+  tz?: string,
 ): CalendarEvent | null {
   let best: CalendarEvent | null = null;
   let bestDays = Infinity;
   for (const ev of events) {
     if (!ev.countdown) continue;
-    const days = countdownDays(ev, now);
+    const days = countdownDays(ev, now, tz);
     if (days < 0) continue; // already passed
     if (days < bestDays) {
       best = ev;

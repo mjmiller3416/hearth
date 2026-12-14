@@ -124,6 +124,25 @@ export function useDeviceClass(): DeviceClass {
   return useSyncExternalStore(subscribeDevice, detect, () => "personal");
 }
 
+/**
+ * True only on a screen that has been TOLD it is the shared one (`hearth.device`
+ * stored as "wall": Settings → This screen is → Shared, as the real wall's is),
+ * never on one merely guessed to be. For what only the household's one wall
+ * may do: speak a puck's answers, switch to whoever the camera sees, keep the
+ * Bluetooth speaker awake, take the wall tablet's volume levels. The guess
+ * (`useDeviceClass`) is right for layout and the on-screen keyboard, but any
+ * large touch-only browser gets it, and until 2026-12-13 such a browser also
+ * answered for the puck out of its own speakers. False during SSR and hydration.
+ */
+export function useChosenWall(): boolean {
+  return usePref("device") === "wall";
+}
+
+/** The same, read now (browser only; for code outside React). */
+export function isChosenWall(): boolean {
+  return getPref("device") === "wall";
+}
+
 /** True once running in the browser (false during SSR and hydration). */
 export function useMounted(): boolean {
   return useSyncExternalStore(

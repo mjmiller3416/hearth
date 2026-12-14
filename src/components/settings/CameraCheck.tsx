@@ -77,6 +77,9 @@ export function CameraCheck() {
         setError(body?.error ?? "That didn’t work. Try again in a minute.");
       }
       if (action === "start" && res.ok) setPace(1000);
+    } catch {
+      // No answer at all (Wi-Fi, or Hearth restarting): say so, or the button just springs back.
+      setError("Couldn’t reach Hearth. Try again in a minute.");
     } finally {
       setBusy(false);
       void refetch();

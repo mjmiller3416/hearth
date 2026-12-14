@@ -65,11 +65,15 @@ async function readStored(forWrite = false): Promise<Stored> {
   return { schedules, ran };
 }
 
-// One read-modify-write at a time (the page saving while a schedule runs).
-let chain: Promise<unknown> = Promise.resolve();
+// One read-modify-write at a time (the page saving while a schedule runs). The
+// queue is kept on `globalThis`, like the loop below: the build gives the
+// instrumentation hook (which runs the schedules) its own copy of this module,
+// so a module-level queue was two queues, and a save landing on a due tick
+// could lose either the edit or the note that the schedule had run.
+const queue = globalThis as unknown as { __hearthLightScheduleWrites?: Promise<unknown> };
 function serial<T>(fn: () => Promise<T>): Promise<T> {
-  const next = chain.then(fn, fn);
-  chain = next.catch(() => {});
+  const next = (queue.__hearthLightScheduleWrites ?? Promise.resolve()).then(fn, fn);
+  queue.__hearthLightScheduleWrites = next.catch(() => {});
   return next;
 }
 
@@ -95,6 +99,16 @@ export async function saveLightSchedules(body: unknown): Promise<ActionResult> {
     const stored = await readStored(true);
     const keep = new Set(schedules.map((s) => s.id));
     const ran = Object.fromEntries(Object.entries(stored.ran).filter(([id]) => keep.has(id)));
+    // The catch-up window is for a restart, not for a save: "All off at 10:00
+    // PM" made or changed at 10:03 would otherwise switch the house off twenty
+    // seconds later. A schedule made or changed after its minute has passed
+    // waits for its next day. (Made in its own minute, it still runs.)
+    const before = new Map(stored.schedules.map((s) => [s.id, JSON.stringify(s)]));
+    const clock = householdClock(new Date());
+    for (const { schedule, key } of dueSchedules({ schedules, ran }, new Date())) {
+      const [h, m] = schedule.at.split(":").map(Number);
+      if (clock.minutes - (h * 60 + m) >= 1 && before.get(schedule.id) !== JSON.stringify(schedule)) ran[schedule.id] = key;
+    }
     await writeDataFile(FILE, { schedules, ran } satisfies Stored);
     return ok({ schedules } satisfies LightSchedulesPayload);
   });

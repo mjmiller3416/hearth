@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import stat
 from pathlib import Path
@@ -55,21 +56,43 @@ class FakeTablet:
 
 
 class FakeHub:
-    """The hub's camera calls. A check is wanted for `wanted_for` readings."""
+    """The hub's camera calls. A check is wanted for `wanted_for` readings.
 
-    def __init__(self, wanted_for: int = 3, modes: list[dict[str, Any]] | None = None) -> None:
+    `face_mode` behaves as Hearth does: it answers at once when the bridge has another mode
+    than Hearth's (or a "forget" is waiting), and otherwise holds the request until the mode
+    changes (`want`) or `hold` seconds have passed.
+    """
+
+    def __init__(self, wanted_for: int = 3, modes: list[dict[str, Any]] | None = None, hold: float = 5.0) -> None:
         self.readings: list[dict[str, Any]] = []
         self.presence: list[tuple[str | None, bool]] = []
         self.books: list[dict[str, Any]] = []
         self.wanted_for = wanted_for
-        #: What `face_mode` answers, in turn (the last one repeats).
+        #: What Hearth wants: the first is its mode now. One that carries "forget" is
+        #: answered once, then the next takes over.
         self.modes = modes or [{"wanted": False}]
+        self.hold = hold
+        #: The `have` of every request, in order.
         self.asked: list[str] = []
+        #: How many wall screens hear a presence (0: none is listening).
+        self.screens = 1
+
+    def want(self, *modes: dict[str, Any]) -> None:
+        """Hearth's mode from now on."""
+        self.modes = list(modes)
 
     async def face_mode(self, have: str, wait: int) -> dict[str, Any]:
         self.asked.append(have)
-        answer = self.modes.pop(0) if len(self.modes) > 1 else self.modes[0]
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.001)
+        held = 0.0
+        while True:
+            answer = self.modes[0]
+            if answer.get("forget") or faces_mod.mode_of(answer)["key"] != have or held >= self.hold:
+                break
+            await asyncio.sleep(0.005)
+            held += 0.005
+        if answer.get("forget") and len(self.modes) > 1:
+            self.modes.pop(0)
         return answer
 
     async def post_face_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
@@ -78,8 +101,9 @@ class FakeHub:
             return {"wanted": True, "mode": "check", "key": "check:"}
         return {"wanted": False, "ended": "stopped"}
 
-    async def post_face_presence(self, member: str | None, several: bool) -> None:
+    async def post_face_presence(self, member: str | None, several: bool) -> int | None:
         self.presence.append((member, several))
+        return self.screens
 
     async def post_face_book(self, summary: dict[str, Any]) -> None:
         self.books.append(summary)
@@ -111,18 +135,18 @@ class FakeDetector:
         )  # fmt: skip
 
 
-def wall_for(tablet: FakeTablet, tmp_path: Path) -> Any:
+def wall_for(tablet: FakeTablet, tmp_path: Path, handler: Any = None) -> Any:
     from ember_bridge.wall import WallVolume
 
     settings = tmp_path / "wall.json"
     settings.write_text(json.dumps({"tablet_ip": "192.0.2.20", "remote_admin_password": SECRET}))
-    client = httpx.AsyncClient(transport=httpx.MockTransport(tablet.handle))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler or tablet.handle))
     return WallVolume(str(settings), LOG, client=client)
 
 
 def check_for(hub: Any, wall: Any, detector: Any, tmp_path: Path, **kw: Any) -> FaceCheck:
-    return FaceCheck(hub, wall, Path("/nowhere.onnx"), LOG, detector=lambda: detector, look_seconds=0.0,
-                     warm_up_seconds=0.0, faces_dir=tmp_path / "faces", **kw)  # fmt: skip
+    options = {"look_seconds": 0.0, "warm_up_seconds": 0.0, "faces_dir": tmp_path / "faces", **kw}
+    return FaceCheck(hub, wall, Path("/nowhere.onnx"), LOG, detector=lambda: detector, **options)
 
 
 # ---------------------------------------------------------------------- the camera check
@@ -281,11 +305,12 @@ def test_teaching_a_person_keeps_prints_here_and_tells_hearth_only_counts(tmp_pa
         async def post_face_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
             self.readings.append(reading)
             if reading.get("teach", {}).get("done"):
+                self.want({"wanted": False, "key": "idle"})
                 return {"wanted": False}
             return {"wanted": True, "mode": "teach", "member": "ollie", "key": "teach:ollie"}
 
     tablet = FakeTablet()
-    hub = TeachHub(modes=[{"wanted": True, "mode": "teach", "member": "ollie", "key": "teach:ollie"}, {"wanted": False, "key": "idle"}])
+    hub = TeachHub(modes=[{"wanted": True, "mode": "teach", "member": "ollie", "key": "teach:ollie"}])
     check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(who=["ollie"]), tmp_path)
     asyncio.run(_run_until(check, lambda: any(r.get("teach", {}).get("done") for r in hub.readings)))
     progress = [r["teach"]["looks"] for r in hub.readings]
@@ -330,6 +355,370 @@ def test_forget_from_hearth_deletes_the_file(tmp_path: Path) -> None:
     asyncio.run(_run_until(check, lambda: not (tmp_path / "faces" / "ollie.json").exists()))
     assert not (tmp_path / "faces" / "ollie.json").exists()
     assert hub.books and "ollie" not in hub.books[-1]["members"]
+
+
+# ---------------------------------------------------------------------- what the 2026-12-13 review found
+
+WATCH = {"wanted": True, "mode": "watch", "key": "watch:"}
+TEACH = {"wanted": True, "mode": "teach", "member": "ollie", "key": "teach:ollie"}
+IDLE = {"wanted": False, "key": "idle"}
+
+
+def _switch(request: httpx.Request) -> str | None:
+    """"true" or "false" when the request switches the camera, else None."""
+    query = dict(request.url.params)
+    return query.get("value") if query.get("cmd") == "setBooleanSetting" else None
+
+
+class WontStartOnce(FakeTablet):
+    """Says no to the first "on"."""
+
+    refused = 0
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if _switch(request) == "true" and not self.refused:
+            self.refused += 1
+            return httpx.Response(200, json={"status": "Error", "statustext": "no camera"})
+        return super().handle(request)
+
+
+class SlowOff(FakeTablet):
+    """Takes its time over an "off" while `slow` is set."""
+
+    slow = False
+    offs_started = 0
+
+    async def handle_slowly(self, request: httpx.Request) -> httpx.Response:
+        if self.slow and _switch(request) == "false":
+            self.offs_started += 1
+            await asyncio.sleep(0.3)
+        return self.handle(request)
+
+
+class Running:
+    """`check.run` as a task, for the length of an `async with`."""
+
+    def __init__(self, check: FaceCheck) -> None:
+        self.check = check
+        self.stopping = asyncio.Event()
+
+    async def __aenter__(self) -> "Running":
+        self.task = asyncio.create_task(self.check.run(self.stopping))
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        self.stopping.set()
+        await asyncio.wait_for(self.task, 5.0)
+
+
+async def _until(done: Any, seconds: float = 3.0) -> bool:
+    for _ in range(int(seconds / 0.01)):
+        if done():
+            return True
+        await asyncio.sleep(0.01)
+    return bool(done())
+
+
+def test_a_mode_the_bridge_gave_up_on_is_not_asked_for_flat_out_and_comes_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The camera wouldn't start once. The bridge then asked Hearth for the mode with no pause
+    (it said it had "idle", Hearth answered "watch" at once, the bridge ignored it, and again),
+    and never watched after: only another mode cleared the one it had given up on, and Hearth
+    going idle isn't one."""
+    monkeypatch.setattr(faces_mod, "QUICK_ANSWER_SECONDS", 0.2)
+
+    async def scenario() -> None:
+        # Hearth holds a request 0.05 s here (25 s for real) when the bridge has its mode.
+        tablet, hub = WontStartOnce(), FakeHub(modes=[WATCH], hold=0.05)
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(), tmp_path)
+        async with Running(check):
+            assert await _until(lambda: tablet.refused == 1)
+            before = len(hub.asked)
+            await asyncio.sleep(0.5)
+            assert len(hub.asked) - before <= 6, f"{len(hub.asked) - before} requests in half a second"
+            assert hub.asked[-1] == "watch:" and not tablet.camera
+            # Hearth's watch runs out, and later a wall screen asks again.
+            hub.want(IDLE)
+            assert await _until(lambda: hub.asked[-1] == "idle")
+            hub.want(WATCH)
+            assert await _until(lambda: tablet.camera), "the bridge never watched again"
+
+    asyncio.run(scenario())
+
+
+def test_a_camera_that_would_not_start_is_tried_again_while_hearth_still_wants_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wall that is awake all day keeps Hearth's mode at "watch": it never moves on, so the
+    bridge has to try again by itself."""
+    monkeypatch.setattr(faces_mod, "GIVE_UP_SECONDS", 0.3)
+    monkeypatch.setattr(faces_mod, "QUICK_ANSWER_SECONDS", 0.02)
+
+    async def scenario() -> None:
+        tablet, hub = WontStartOnce(), FakeHub(modes=[WATCH], hold=0.1)
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(), tmp_path)
+        async with Running(check):
+            assert await _until(lambda: tablet.camera), "it was never tried again"
+            assert tablet.refused == 1
+
+    asyncio.run(scenario())
+
+
+def test_watching_stops_while_hearth_cannot_be_reached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hearth's own watch ends 45 s after a wall last asked. The bridge can't hear that while
+    Hearth is unreachable, and the camera stayed on for the whole outage."""
+    monkeypatch.setattr(faces_mod, "WATCH_LEASE_SECONDS", 0.3)
+    monkeypatch.setattr(faces_mod, "RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(faces_mod, "QUICK_ANSWER_SECONDS", 0.02)
+
+    class GoesAway(FakeHub):
+        down = False
+
+        async def face_mode(self, have: str, wait: int) -> dict[str, Any]:
+            if self.down:
+                self.asked.append(have)
+                await asyncio.sleep(0.001)
+                raise HubUnavailable("ConnectError")
+            return await super().face_mode(have, wait)
+
+    async def scenario() -> None:
+        tablet, hub = FakeTablet(), GoesAway(modes=[WATCH], hold=0.05)
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(), tmp_path)
+        async with Running(check):
+            assert await _until(lambda: tablet.camera)
+            hub.down = True
+            assert await _until(lambda: not tablet.camera), "the camera stayed on with Hearth gone"
+            assert check.mode["mode"] == "idle"
+            hub.down = False
+            assert await _until(lambda: tablet.camera), "watching didn't start again when Hearth came back"
+
+    asyncio.run(scenario())
+
+
+def test_an_on_whose_answer_was_lost_is_followed_by_an_off(tmp_path: Path) -> None:
+    """A timed-out "on" can still have reached the tablet. It was remembered as "off", so no
+    "off" was sent and the camera ran until the bridge stopped."""
+
+    class LostAnswer(FakeTablet):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if _switch(request) == "true":
+                self.camera = True
+                self.switches.append(True)
+                raise httpx.ReadTimeout("the answer never came")
+            return super().handle(request)
+
+    async def scenario() -> None:
+        tablet, hub = LostAnswer(), FakeHub(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(), tmp_path)
+        async with Running(check):
+            assert await _until(lambda: True in tablet.switches)
+            assert await _until(lambda: not tablet.camera), "no off followed the on that timed out"
+            assert tablet.switches[-2:] == [True, False]
+
+    asyncio.run(scenario())
+
+
+def test_an_off_that_failed_is_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(faces_mod, "IDLE_SECONDS", 0.1)
+
+    class StaysOn(FakeTablet):
+        #: How many "off"s it says no to.
+        deaf = 1
+
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if _switch(request) == "false" and self.camera and self.deaf:
+                self.deaf -= 1
+                return httpx.Response(200, json={"status": "Error"})
+            return super().handle(request)
+
+    async def scenario() -> None:
+        tablet, hub = StaysOn(), FakeHub(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(), tmp_path)
+        async with Running(check):
+            assert await _until(lambda: tablet.camera)
+            hub.want(IDLE)
+            assert await _until(lambda: tablet.deaf == 0)
+            assert await _until(lambda: not tablet.camera), "the off was never tried again"
+
+    asyncio.run(scenario())
+
+
+def test_a_cancel_in_the_middle_of_the_last_off_still_ends_with_the_camera_off(tmp_path: Path) -> None:
+    """As the bridge stops, `run` sees the stop and switches the camera off, and service.py
+    cancels its tasks: a cancel that lands inside that last call left the camera on.
+    `camera_off` is what the shutdown calls after."""
+
+    async def scenario() -> None:
+        tablet, hub = SlowOff(), FakeHub(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path, tablet.handle_slowly), FakeDetector(), tmp_path)
+        stopping = asyncio.Event()
+        task = asyncio.create_task(check.run(stopping))
+        assert await _until(lambda: tablet.camera)
+        tablet.slow = True
+        stopping.set()
+        assert await _until(lambda: tablet.offs_started == 1)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert tablet.camera, "the cancel came too late to show anything"
+        await check.camera_off()
+        assert not tablet.camera
+        await check.camera_off()  # and nothing more is sent once it is known to be off
+        assert tablet.offs_started == 2
+
+    asyncio.run(scenario())
+
+
+def test_an_error_nobody_foresaw_does_not_end_the_following(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(faces_mod, "RETRY_SECONDS", 0.05)
+
+    class Odd(FakeHub):
+        async def face_mode(self, have: str, wait: int) -> dict[str, Any]:
+            if not self.asked:
+                self.asked.append(have)
+                raise RuntimeError("something new")
+            return await super().face_mode(have, wait)
+
+    async def scenario() -> None:
+        tablet, hub = FakeTablet(), Odd(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(), tmp_path)
+        async with Running(check):
+            assert await _until(lambda: tablet.camera), "the follower ended with the first error"
+
+    asyncio.run(scenario())
+
+
+def test_the_person_named_is_gone_when_only_someone_unknown_is_left() -> None:
+    """Ollie walks off and someone the wall was never taught stands there: the wall kept
+    Ollie's page for as long as they stayed."""
+    p = Presence()
+    p.look(1, ["ollie"], now=0.0)
+    assert p.look(1, ["ollie"], now=1.0) == ("ollie", False)
+    gone = 1.0 + faces_mod.GONE_SECONDS
+    assert all(p.look(1, [None], now=float(t)) is None for t in range(2, int(gone)))
+    assert p.look(1, [None], now=gone) == (None, False)
+    assert p.look(1, [None], now=gone + 1.0) is None  # said once
+    # Seen again in time, he stays.
+    q = Presence()
+    q.look(1, ["ollie"], now=0.0)
+    q.look(1, ["ollie"], now=1.0)
+    assert q.look(1, ["ollie"], now=40.0) is None
+    assert q.look(1, [None], now=1.0 + faces_mod.GONE_SECONDS) is None
+
+
+def test_a_presence_that_does_not_know_what_was_told_says_nobody_too() -> None:
+    p = Presence(told="?")
+    assert p.look(0, [], now=10.0) is None
+    assert p.look(0, [], now=10.0 + faces_mod.GONE_SECONDS) == (None, False)
+    assert p.look(0, [], now=11.0 + faces_mod.GONE_SECONDS) is None
+    # Someone who is there is named as ever, with no "nobody" first.
+    q = Presence(told="?")
+    assert q.look(1, ["ollie"], now=0.0) is None
+    assert q.look(1, ["ollie"], now=1.0) == ("ollie", False)
+
+
+def test_a_change_that_was_not_heard_is_said_again_but_not_at_every_look() -> None:
+    p = Presence()
+    p.look(1, ["ollie"], now=0.0)
+    assert p.look(1, ["ollie"], now=1.0) == ("ollie", False)
+    p.untold(now=1.0)
+    assert p.look(1, ["ollie"], now=2.0) is None
+    assert p.look(1, ["ollie"], now=1.0 + faces_mod.RETELL_SECONDS) == ("ollie", False)
+    assert p.look(1, ["ollie"], now=2.0 + faces_mod.RETELL_SECONDS) is None
+
+
+def test_a_new_watch_tells_the_wall_when_nobody_is_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier watch may have named someone who left while the camera was off: each watch
+    began as if the wall had been told "nobody", so it never was."""
+    monkeypatch.setattr(faces_mod, "GONE_SECONDS", 0.0)
+    FaceBook(tmp_path / "faces", LOG).add("ollie", [look_of("ollie") for _ in range(TEACH_LOOKS)])
+    hub = FakeHub(modes=[WATCH])
+    check = check_for(hub, wall_for(FakeTablet(), tmp_path), FakeDetector(who=[None]), tmp_path)
+    asyncio.run(_run_until(check, lambda: bool(hub.presence), seconds=2.0))
+    assert hub.presence == [(None, False)]
+
+
+def test_a_presence_no_wall_screen_heard_is_said_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a deploy the wall's page takes up to half a minute to listen again. Hearth then
+    answers `told: 0`; the bridge dropped that answer and the person was never named."""
+    monkeypatch.setattr(faces_mod, "RETELL_SECONDS", 0.05)
+    FaceBook(tmp_path / "faces", LOG).add("ollie", [look_of("ollie") for _ in range(TEACH_LOOKS)])
+
+    async def scenario() -> None:
+        hub = FakeHub(modes=[WATCH])
+        hub.screens = 0
+        check = check_for(hub, wall_for(FakeTablet(), tmp_path), FakeDetector(who=["ollie"]), tmp_path, look_seconds=0.01)
+        async with Running(check):
+            assert await _until(lambda: len(hub.presence) >= 2), "it was said once and never again"
+            said = len(hub.presence)
+            hub.screens = 1
+            assert await _until(lambda: len(hub.presence) == said + 1)
+            await asyncio.sleep(0.3)
+            assert len(hub.presence) == said + 1  # heard now: not said again
+        assert set(hub.presence) == {("ollie", False)}
+
+    asyncio.run(scenario())
+
+
+def test_a_forget_in_the_middle_of_a_teaching_drops_the_looks_gathered_so_far(tmp_path: Path) -> None:
+    """The looks were kept, and at fifteen they became that person's prints again."""
+
+    class ForgetMidway(FakeHub):
+        async def post_face_reading(self, reading: dict[str, Any]) -> dict[str, Any]:
+            self.readings.append(reading)
+            if len(self.readings) == 4:
+                self.want({**TEACH, "forget": ["ollie"]}, TEACH)
+            if reading.get("teach", {}).get("done"):
+                self.want(IDLE)
+                return {"wanted": False}
+            return TEACH
+
+    hub = ForgetMidway(modes=[TEACH])
+    check = check_for(hub, wall_for(FakeTablet(), tmp_path), FakeDetector(who=["ollie"]), tmp_path, look_seconds=0.01)
+    asyncio.run(_run_until(check, lambda: any(r.get("teach", {}).get("done") for r in hub.readings)))
+    progress = [r["teach"]["looks"] for r in hub.readings]
+    drops = [i for i, (a, b) in enumerate(zip(progress, progress[1:])) if b < a]
+    assert len(drops) == 1, f"the count never started over: {progress}"
+    # Every print kept is from after the forget.
+    assert progress[drops[0] + 1 :] == list(range(1, TEACH_LOOKS + 1))
+    assert FaceBook(tmp_path / "faces", LOG).summary()["members"]["ollie"]["prints"] == TEACH_LOOKS
+
+
+def test_a_mode_that_arrives_while_the_camera_is_being_switched_off_is_not_missed(tmp_path: Path) -> None:
+    """The "something changed" flag was cleared after that call, so a mode that came during
+    it waited out the whole idle wait (30 s) before anything happened."""
+
+    async def scenario() -> None:
+        tablet, hub = SlowOff(), FakeHub(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path, tablet.handle_slowly), FakeDetector(), tmp_path)
+        async with Running(check):
+            assert await _until(lambda: tablet.camera)
+            tablet.slow = True
+            hub.want(IDLE)
+            assert await _until(lambda: tablet.offs_started == 1)  # the "off" is in the air
+            hub.want(WATCH)
+            assert await _until(lambda: tablet.switches.count(True) == 2, 2.0), "the mode sat unseen"
+            tablet.slow = False
+
+    asyncio.run(scenario())
+
+
+def test_a_prints_file_of_the_wrong_shape_is_skipped(tmp_path: Path) -> None:
+    """JSON that isn't an object stopped the bridge at start."""
+    folder = tmp_path / "faces"
+    FaceBook(folder, LOG).add("ollie", [look_of("ollie") for _ in range(TEACH_LOOKS)])
+    (folder / "lincoln.json").write_text("[1, 2, 3]")
+    (folder / "maryann.json").write_text('"prints"')
+    (folder / "mitchell.json").write_text('{"prints": 7}')
+    book = FaceBook(folder, LOG)
+    assert set(book.summary()["members"]) == {"ollie"}
+    assert book.match(look_of("ollie")).key == "ollie"
+
+
+def test_the_tablets_password_never_reaches_a_log_through_httpx(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """httpx writes each request's whole address at info level, and the tablet's holds its
+    password. Nothing shows those lines while the root logger is left alone; anything that
+    set it up would have. ember_bridge/log.py switches them off."""
+    caplog.set_level(logging.INFO)
+    tablet = FakeTablet()
+    assert asyncio.run(wall_for(tablet, tmp_path).set_switch(CAMERA_SWITCH, True)) and tablet.camera
+    assert SECRET not in caplog.text and "HTTP Request" not in caplog.text
 
 
 # ---------------------------------------------------------------------- the real models

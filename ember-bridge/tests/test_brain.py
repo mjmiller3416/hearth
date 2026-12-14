@@ -334,6 +334,51 @@ def test_a_process_that_dies_on_the_question_is_retried_once_then_reported(rig: 
     asyncio.run(main())
 
 
+#: A stand-in CLI that calls one of the bridge's tools, the way the real one does (over the
+#: address in its --mcp-config), and then dies before it has said a word.
+CALLS_A_TOOL_THEN_DIES = """
+import json, sys, urllib.request
+from pathlib import Path
+
+argv = sys.argv[1:]
+with (Path.cwd().parent / "fake-claude.jsonl").open("a") as log:
+    log.write(json.dumps({"argv": argv}) + "\\n")
+server = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())["mcpServers"]["ember"]
+for line in sys.stdin:
+    init = {"type": "system", "subtype": "init", "tools": ["WebFetch", "WebSearch", "mcp__ember__get_shopping_list"],
+            "mcp_servers": [{"name": "ember", "status": "connected"}], "agents": [], "skills": [], "model": "fake"}
+    print(json.dumps(init), flush=True)
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "add_shopping_item", "arguments": {"name": "milk"}}}
+    request = urllib.request.Request(
+        server["url"], data=json.dumps(call).encode(), method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **server["headers"]},
+    )
+    urllib.request.urlopen(request, timeout=10).read()
+    sys.exit(3)
+"""
+
+
+def test_a_process_that_dies_after_calling_a_tool_is_not_asked_again(rig: Rig, tmp_path: Path) -> None:
+    """The retry is for a process that died before it did anything. One that had already
+    called a tool would call it again on the second try: the milk on the list twice."""
+    fake = tmp_path / "calls_then_dies.py"
+    fake.write_text(CALLS_A_TOOL_THEN_DIES)
+    script = tmp_path / "claude"
+    script.write_text(f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n')
+    script.chmod(0o755)
+
+    async def main() -> None:
+        async with rig:
+            assert rig.brain is not None
+            context = TurnContext("t_1")
+            events = [e async for e in rig.brain.ask(TURN, "add milk to the list", context)]
+            assert events[-1].kind == "done" and not events[-1].ok and not any(e.kind == "text" for e in events)
+            assert context.calls == 1 and [call["name"] for call in context.tools] == ["add_shopping_item"]
+            assert len(rig.launches()) == 1, "asked once: a second try would have added it again"
+
+    asyncio.run(main())
+
+
 def test_the_clis_own_api_error_text_is_never_spoken(rig: Rig) -> None:
     async def main() -> None:
         async with rig:

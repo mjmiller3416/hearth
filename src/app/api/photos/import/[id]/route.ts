@@ -1,5 +1,5 @@
 import { toResponse } from "@/lib/action";
-import { keepPhoto } from "@/lib/photos/actions";
+import { keepPhoto, photoBytes } from "@/lib/photos/actions";
 import { requirePhotosToken } from "@/lib/photos/auth";
 
 // PUT /api/photos/import/<id> : the bulk importer adds one photo under a
@@ -11,7 +11,8 @@ export async function PUT(req: Request, ctx: RouteContext<"/api/photos/import/[i
   const denied = await requirePhotosToken(req);
   if (denied) return denied;
   const { id } = await ctx.params;
-  const bytes = new Uint8Array(await req.arrayBuffer());
+  const bytes = await photoBytes(req);
+  if (!(bytes instanceof Uint8Array)) return toResponse(bytes);
   return toResponse(
     await keepPhoto(bytes, { id, takenAt: req.headers.get("x-photo-taken"), byPerson: false }),
   );

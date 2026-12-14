@@ -53,6 +53,23 @@ interface Cache {
   mode?: { mode: LightMode; rooms: string[] | "all" } | null;
   /** A background re-read of every light is running. */
   refreshing?: boolean;
+  /**
+   * How many times Hearth has changed each light. A read that began before a
+   * change must not land after it and put the old state back: the page then
+   * showed the light as it was for the next 20 to 30 seconds, and the next
+   * tap went the wrong way.
+   */
+  changes?: Map<string, number>;
+  /**
+   * When each light's read last failed. A light that won't answer still
+   * counts as looked at for `knownSnapshot`: without this, one unreadable
+   * light sent every poll of the bar's switch (every 30 s, every wide screen)
+   * into a full read of the house, about three times Govee's daily allowance.
+   */
+  failed?: Map<string, number>;
+  /** When something other than Hearth last changed the lights, and the read that follows it. */
+  elsewhereAt?: number;
+  elsewhere?: Promise<void>;
 }
 const g = globalThis as unknown as { __hearthLights?: Cache };
 function cache(): Cache {
@@ -94,16 +111,27 @@ async function stateOf(d: GoveeDevice): Promise<GoveeState> {
   const c = cache();
   const hit = c.states.get(d.device);
   if (hit && Date.now() - hit.at < STATE_TTL_MS) return hit.state;
+  const changesBefore = c.changes?.get(d.device) ?? 0;
   try {
     const state = await readState(d);
+    // Changed while this read was on its way: what the change set is newer.
+    if ((c.changes?.get(d.device) ?? 0) !== changesBefore) return c.states.get(d.device)?.state ?? state;
     c.states.set(d.device, { at: Date.now(), state });
+    c.failed?.delete(d.device);
     return state;
   } catch (e) {
     // One light that won't answer shouldn't blank the page: show its last
     // known state if there is one, else call it offline.
     console.error("[lights] state failed for one light:", e instanceof Error ? e.message : e);
-    return hit?.state ?? { online: false };
+    (c.failed ??= new Map()).set(d.device, Date.now());
+    return c.states.get(d.device)?.state ?? { online: false };
   }
+}
+
+/** What Hearth now believes about a light it has just changed. */
+function believe(c: Cache, d: GoveeDevice, apply: (s: GoveeState) => GoveeState): void {
+  c.states.set(d.device, { at: Date.now(), state: apply(c.states.get(d.device)?.state ?? {}) });
+  (c.changes ??= new Map()).set(d.device, (c.changes.get(d.device) ?? 0) + 1);
 }
 
 function view(d: GoveeDevice, s: GoveeState): LightView {
@@ -146,8 +174,10 @@ async function knownSnapshot(): Promise<LightView[]> {
   const list = await devices();
   if (lightsMockOn()) return snapshot();
   const c = cache();
-  if (list.some((d) => !c.states.has(d.device))) return snapshot();
-  const oldest = Math.min(...list.map((d) => c.states.get(d.device)?.at ?? 0));
+  // When each light was last looked at, whether or not it answered.
+  const lookedAt = (d: GoveeDevice) => Math.max(c.states.get(d.device)?.at ?? 0, c.failed?.get(d.device) ?? 0);
+  if (list.some((d) => lookedAt(d) === 0)) return snapshot();
+  const oldest = Math.min(...list.map(lookedAt));
   if (Date.now() - oldest > KNOWN_TTL_MS && !c.refreshing) {
     c.refreshing = true;
     void snapshot()
@@ -157,6 +187,45 @@ async function knownSnapshot(): Promise<LightView[]> {
       });
   }
   return list.map((d) => view(d, c.states.get(d.device)?.state ?? { online: false }));
+}
+
+/** How long after a change made elsewhere before Govee's own answer shows it. */
+const ELSEWHERE_SETTLE_MS = 1500;
+
+/**
+ * The lights were changed by something other than Hearth: Penelope, whose
+ * bridge talks to Govee itself. Read every light again, so the bar's switch
+ * and the Lights page stop showing what was true before she was asked (after
+ * "Penelope, lights off" the switch read "All off" for up to ten minutes,
+ * 2026-12-13). Resolves once the read is done, for the caller to tell the
+ * screens. Several changes close together are one read: each call puts the
+ * read off, and a call during the read has it done once more.
+ */
+export async function lightsChangedElsewhere(): Promise<void> {
+  if (!configured()) return;
+  const c = cache();
+  // A mode Hearth set is no longer what the house is doing.
+  c.mode = null;
+  c.elsewhereAt = Date.now();
+  c.elsewhere ??= (async () => {
+    try {
+      for (;;) {
+        const asked = c.elsewhereAt ?? 0;
+        const wait = asked + ELSEWHERE_SETTLE_MS - Date.now();
+        if (wait > 0) {
+          await new Promise((resolve) => setTimeout(resolve, wait));
+          continue;
+        }
+        // Known, but old: `stateOf` reads each one again.
+        for (const [id, hit] of c.states) c.states.set(id, { at: 1, state: hit.state });
+        await snapshot().catch((e) => console.error("[lights] read after a change elsewhere failed:", e instanceof Error ? e.message : e));
+        if ((c.elsewhereAt ?? 0) === asked) return;
+      }
+    } finally {
+      c.elsewhere = undefined;
+    }
+  })();
+  await c.elsewhere;
 }
 
 /**
@@ -293,8 +362,7 @@ export async function changeLights(body: unknown): Promise<ActionResult> {
       } else {
         if (wasOff) await control(d, CAP.onOff, "powerSwitch", 1);
         await control(d, change.capability, change.instance, value);
-        const before = c.states.get(d.device)?.state ?? {};
-        c.states.set(d.device, { at: Date.now(), state: change.apply(before, value) });
+        believe(c, d, (s) => change.apply(s, value));
       }
     } catch (e) {
       failed.push({ id: d.device, name: d.name, error: e instanceof GoveeError ? e.message : "Govee didn't answer." });
@@ -448,8 +516,7 @@ export async function runLightAction(action: LightAction | "toggle", rooms: stri
             }
           } else {
             await control(d, step.capability, step.instance, step.value);
-            const before = c.states.get(d.device)?.state ?? {};
-            c.states.set(d.device, { at: Date.now(), state: step.apply(before) });
+            believe(c, d, step.apply);
           }
         }
       } catch (e) {

@@ -238,6 +238,9 @@ export async function startFakeSpotify(port) {
           state.player.item = track("ctx1", "First Song", "Some Artist", "Some Album");
         } else if (!state.player.item) {
           return apiError(res, 404, "Player command failed: No active device found", "NO_ACTIVE_DEVICE");
+        } else if (state.player.is_playing) {
+          // As Spotify does: a resume with nothing to resume is refused, not ignored.
+          return apiError(res, 403, "Player command failed: Restriction violated", "UNKNOWN");
         }
         activate(state, device.id);
         state.player.is_playing = true;
@@ -245,6 +248,7 @@ export async function startFakeSpotify(port) {
       }
       case "PUT /me/player/pause": {
         if (!target()) return;
+        if (!state.player.is_playing) return apiError(res, 403, "Player command failed: Restriction violated", "UNKNOWN");
         state.player.is_playing = false;
         return empty(res);
       }

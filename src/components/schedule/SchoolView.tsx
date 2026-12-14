@@ -14,6 +14,7 @@ import { useIdleReset } from "@/hooks/useIdleReset";
 import { useNow } from "@/hooks/useNow";
 import { zonedNow } from "@/lib/calendar/dates";
 import { colorVar } from "@/lib/calendar/palette";
+import { dateFormat } from "@/lib/intl";
 import { useMounted } from "@/lib/prefs";
 import type { ScheduleActivity, ScheduleKid } from "@/lib/tandem/types";
 import {
@@ -97,8 +98,11 @@ export function SchoolView() {
             <IconButton label="Previous week" onClick={() => step(-1)}>
               <ChevronLeft className="size-6" strokeWidth={2.25} aria-hidden />
             </IconButton>
+            {/* Named for the week it goes back to: on a weekend that is next
+                week, and "This week", greyed out under a heading that said
+                "Next week", read as a button that wouldn't work. */}
             <Button size="sm" onClick={() => { setOffset(0); setPickedDay(null); }} disabled={offset === 0}>
-              This week
+              {weekLabel(today, restingMonday(today)) ?? "This week"}
             </Button>
             <IconButton label="Next week" onClick={() => step(1)}>
               <ChevronRight className="size-6" strokeWidth={2.25} aria-hidden />
@@ -126,7 +130,7 @@ export function SchoolView() {
                     }`}
                   >
                     <span className="text-tiny font-semibold uppercase">
-                      {date?.toLocaleDateString("en-US", { weekday: "short" })}
+                      {date ? WEEKDAY_SHORT.format(date) : null}
                     </span>
                     <span className="mt-1 font-display text-lead">{date?.getDate()}</span>
                     <span
@@ -173,6 +177,9 @@ export function SchoolView() {
     </Page>
   );
 }
+
+/** "Mon", "Tue": one formatter for every day pill and column heading. */
+const WEEKDAY_SHORT = dateFormat({ weekday: "short" }, "en-US");
 
 /** "This week" / "Next week" / "Last week" relative to today, else null. */
 function weekLabel(today: string, monday: string): string | null {
@@ -254,7 +261,7 @@ function WeekGrid({
             >
               <div className="flex items-baseline justify-center gap-2">
                 <span className="text-small font-semibold uppercase tracking-wide text-fg-soft">
-                  {date?.toLocaleDateString("en-US", { weekday: "short" })}
+                  {date ? WEEKDAY_SHORT.format(date) : null}
                 </span>
                 <span
                   className={`rounded-full px-2.5 py-0.5 font-display text-lead font-medium leading-none ${

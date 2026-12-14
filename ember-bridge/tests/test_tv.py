@@ -305,6 +305,56 @@ def test_youtube_is_searched_then_cast(tmp_path: Path) -> None:
     assert "AUTH" not in search[0].headers  # the TV's token never goes to YouTube
 
 
+def test_a_title_that_happens_to_look_like_a_video_id_is_searched_for(tmp_path: Path) -> None:
+    """Eleven characters with a capital passed as a YouTube id: "Beetlejuice", "Ratatouille"
+    and "Oppenheimer" were cast as videos that don't exist."""
+    for title in ("Beetlejuice", "Ratatouille", "Oppenheimer", "dQw4w9WgXcQ"):
+        assert youtube_id(title) is None
+    fake = FakeTv(on=True)
+    sent: list[tuple[str, str]] = []
+    tv = tv_for(fake, tmp_path, cast=lambda host, video: sent.append((host, video)))
+    assert asyncio.run(tv.play_youtube("Beetlejuice"))["video_id"] == "Xq8uLs0e1ug"
+    assert sent == [("192.0.2.30", "Xq8uLs0e1ug")]
+    search = [r for r in fake.requests if r.url.path == "/results"]
+    assert len(search) == 1 and search[0].url.params["search_query"] == "Beetlejuice"
+
+
+def test_youtubes_search_never_goes_out_on_the_tvs_unchecked_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The TV's client has certificate checks off (its certificate is self-signed). The search
+    used the same client, so whatever answered as youtube.com was believed."""
+    fake = FakeTv(on=True)
+    made: list[tuple[dict[str, Any], list[str]]] = []
+    real = httpx.AsyncClient
+
+    def make(**options: Any) -> httpx.AsyncClient:
+        paths: list[str] = []
+        made.append((options, paths))
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            return fake.handle(request)
+
+        return real(transport=httpx.MockTransport(handle))
+
+    settings = tmp_path / "tv.json"
+    settings.write_text(json.dumps({"host": "192.0.2.30", "auth_token": TOKEN, "device_id": "penelope-x", "name": "the living room TV"}))
+    clock = FakeClock()
+    monkeypatch.setattr(httpx, "AsyncClient", make)
+    tv = Television(str(settings), EmberLogger("ember-test", "error"), sleep=clock.sleep, clock=clock, cast=lambda host, video: None)
+
+    async def play() -> dict[str, Any]:
+        try:
+            return await tv.play_youtube("bing crosby white christmas")
+        finally:
+            await tv.aclose()
+
+    assert asyncio.run(play())["video_id"] == "Xq8uLs0e1ug"
+    searched = [options for options, paths in made if "/results" in paths]
+    assert len(searched) == 1 and searched[0].get("verify", True) is not False
+    unchecked = [paths for options, paths in made if options.get("verify") is False]
+    assert len(unchecked) == 1 and unchecked[0] and "/results" not in unchecked[0]  # the TV's own, and only the TV's
+
+
 def test_app_names() -> None:
     assert find_app("amazon prime").name == "Prime Video" and find_app("HBO Max").name == "Max"
     assert find_app("paramount plus").name == "Paramount+" and find_app("the Netflix app").name == "Netflix"

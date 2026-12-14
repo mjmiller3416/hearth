@@ -60,8 +60,9 @@ export function pinFromEnv(): boolean {
   return envPin() !== null;
 }
 
-export async function hasPin(): Promise<boolean> {
-  return envPin() !== null || (await read()).pin !== null;
+/** `strict`: throw when the file can't be read, instead of taking it for empty. */
+export async function hasPin(strict = false): Promise<boolean> {
+  return envPin() !== null || (await read(strict)).pin !== null;
 }
 
 /** Constant-time check of a presented PIN. False when no PIN exists. */

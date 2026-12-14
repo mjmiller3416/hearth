@@ -3,6 +3,7 @@
 // Filled from every timers poll (`volume` in /api/ember/timers, see
 // TimersProvider), so a change reaches a screen within one poll.
 
+import { isChosenWall } from "@/lib/prefs";
 import { gainFor, type ScreenVolume, type SoundKind } from "./types";
 
 let current: ScreenVolume | null = null;
@@ -10,9 +11,19 @@ let current: ScreenVolume | null = null;
 let ringing = false;
 const listeners = new Set<() => void>();
 
-/** The latest levels from the server. Listeners hear only real changes. */
+/**
+ * The latest levels from the server. Listeners hear only real changes.
+ *
+ * Kept only on the wall itself (2026-12-13). The levels are the wall TABLET's:
+ * its media volume, and how far above the room's level the bridge is holding
+ * it for a ringing timer. Every screen gets them in its timers poll, and a
+ * laptop or phone used to apply them to its own sound: its voice and music
+ * turned down during a ring it was never turned up for, and its Spotify player
+ * moved to the wall's resting level. Anywhere else nothing is known, so every
+ * gain is 1 and the music player is left where its owner put it.
+ */
 export function setScreenVolume(next: ScreenVolume | null | undefined): void {
-  const value = next ?? null;
+  const value = isChosenWall() ? (next ?? null) : null;
   if (JSON.stringify(value) === JSON.stringify(current)) return;
   current = value;
   for (const listener of listeners) listener();

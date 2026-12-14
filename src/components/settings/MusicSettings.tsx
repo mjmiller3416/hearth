@@ -105,20 +105,28 @@ function Connected({
   const reloadSpeakers = speakers.refetch;
   const list = speakers.data?.speakers ?? null;
   const [leaving, setLeaving] = useState(false);
+  // A choice or a disconnect that didn't take: said, instead of the buttons just springing back.
+  const [problem, setProblem] = useState<string | null>(null);
 
   const choose = useCallback(
     async (id: string | null) => {
-      await fetch("/api/music/speakers", {
+      setProblem(null);
+      const res = await fetch("/api/music/speakers", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id }),
-      }).catch(() => {});
+      }).catch(() => null);
+      if (!res?.ok) {
+        setProblem(res?.status === 404 ? "That speaker isn’t showing any more. Look again." : "That didn’t save. Try again in a minute.");
+      }
       await Promise.all([refetch(), reloadSpeakers()]);
     },
     [refetch, reloadSpeakers],
   );
   const disconnect = async () => {
-    await fetch("/api/music/connect", { method: "DELETE" }).catch(() => {});
+    setProblem(null);
+    const res = await fetch("/api/music/connect", { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) setProblem("Couldn’t disconnect just now. Try again in a minute.");
     setLeaving(false);
     await refetch();
   };
@@ -139,7 +147,7 @@ function Connected({
         {ends && (
           <p className="text-small text-fg-faint">Spotify asks for the sign-in again about every six months: next by {ends}.</p>
         )}
-        {error && <p className="text-small text-bad">{error}</p>}
+        {(problem ?? error) && <p className="text-small text-bad">{problem ?? error}</p>}
       </div>
 
       <div className="flex flex-col gap-2.5 border-t border-line pt-5">
@@ -217,17 +225,19 @@ function ThisScreen({ usualName, refresh }: { usualName: string | null; refresh:
     const id = await whenScreenSpeakerReady(30_000);
     if (!id) return;
     // Spotify can take a moment to list a screen that has only just registered.
+    // The name goes too: Spotify lists a screen under an id of its own, never
+    // the one the in-page player reports, so by id alone this never matched.
     for (let attempt = 0; attempt < 5; attempt++) {
       const res = await fetch("/api/music/speakers", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id }),
+        body: JSON.stringify({ id, name }),
       }).catch(() => null);
       if (res?.ok) break;
       await new Promise((r) => setTimeout(r, 2000));
     }
     await refresh();
-  }, [refresh]);
+  }, [refresh, name]);
 
   const words =
     !on || speaker.status === "off"

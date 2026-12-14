@@ -89,12 +89,26 @@ def test_a_long_run_is_cut_at_a_comma() -> None:
 def test_speakable_removes_marks_links_and_emoji() -> None:
     assert speakable("**Tacos** tonight! 🌮") == "Tacos tonight!"
     assert speakable("- milk\n- eggs") == "milk eggs"
-    assert speakable("1. Feed the dog") == "Feed the dog"
+    assert speakable("* Feed the dog") == "Feed the dog"
     assert speakable("See [the menu](https://example.com/menu?x=1) for more.") == "See the menu for more."
     assert speakable("It is at https://www.example.com/a/b today.") == "It is at example.com today."
     assert speakable("`code` and # heading") == "code and heading"
     assert speakable(" *** ") == ""
     assert speakable("🎉") == ""
+
+
+def test_a_number_that_opens_a_reply_is_said() -> None:
+    # It was dropped as a list's mark until 2026-12-13: "When did we land on the moon?" was
+    # answered "Neil Armstrong walked on the moon that July."
+    assert speakable("1969. Neil Armstrong walked on the moon that July.") == "1969. Neil Armstrong walked on the moon that July."
+    assert speakable("42. Six times seven is forty-two.") == "42. Six times seven is forty-two."
+    assert pieces_of("1969. Neil Armstrong walked on the moon that July. It was a Sunday.") == [
+        "1969. Neil Armstrong walked on the moon that July. ",
+        "It was a Sunday.",
+    ]
+    # A numbered list keeps its numbers, which is how a person reads one out; "1)" is said as "1.".
+    assert speakable("1. Feed the dog\n2. Clean your room") == "1. Feed the dog 2. Clean your room"
+    assert speakable("1) Feed the dog\n2) Clean your room") == "1. Feed the dog 2. Clean your room"
 
 
 @pytest.mark.parametrize(

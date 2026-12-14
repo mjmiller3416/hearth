@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { appConfig, IDLE_HOME_MS, NIGHT_END, NIGHT_START } from "@/lib/config";
 import { zonedFields } from "@/lib/calendar/dates";
-import { getPref, setPref, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
+import { getPref, setPref, useChosenWall, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
 import {
   clockLabel,
   isScreenOff,
@@ -14,7 +14,7 @@ import {
   SCREEN_WAKE_EVENT,
 } from "@/lib/screenSchedule";
 import { keepSpeakerAwake } from "@/lib/speakerKeeper";
-import { idleHeld, useIdleHold, useIdleReset } from "@/hooks/useIdleReset";
+import { idleHeld, idleHoldLeft, useIdleHold, useIdleReset } from "@/hooks/useIdleReset";
 import { FACE_PRESENCE_EVENT } from "@/lib/ember/types";
 import { useClock } from "@/hooks/useNow";
 import { useTimeZone } from "@/components/common/TimeZone";
@@ -127,13 +127,16 @@ const FACE_PENDING_MAX_MS = 2 * 60_000;
  * page someone was using): the camera only speaks when who is in
  * front changes, so a word dropped under a hand was never said again (the
  * first person taught stood there and nothing happened, 2026-12-13). A page
- * that opens asks Hearth who is in front now, for the same reason. Walls only;
+ * that opens asks Hearth who is in front now, for the same reason. Only the
+ * screen told it is the wall (`useChosenWall`: the camera is the wall tablet's,
+ * so a browser merely guessed to be a wall must not be switched by it, or keep
+ * the camera on by asking, 2026-12-13);
  * Settings → Screens → Faces can turn it off per screen (`hearth.faceSwitch` = "off").
  */
 export function FaceSwitch() {
-  const device = useDeviceClass();
+  const theWall = useChosenWall();
   const switchPref = usePref("faceSwitch");
-  const enabled = device === "wall" && switchPref !== "off";
+  const enabled = theWall && switchPref !== "off";
   const router = useRouter();
   const pathname = usePathname();
   const pathRef = useRef(pathname);
@@ -260,12 +263,13 @@ export function FaceSwitch() {
  * A shared screen keeps its Bluetooth speaker awake (lib/speakerKeeper): the
  * speaker switches itself off after 15 quiet minutes and only its own button
  * brings it back. On unless Settings turned it off for this screen. Phones and
- * laptops never do it.
+ * laptops never do it, and neither does a screen only guessed to be a wall
+ * (2026-12-13): the speaker is the wall tablet's.
  */
 export function SpeakerKeeper() {
-  const device = useDeviceClass();
+  const theWall = useChosenWall();
   const choice = usePref("speakerAwake");
-  const on = device === "wall" && choice !== "off";
+  const on = theWall && choice !== "off";
 
   useEffect(() => {
     keepSpeakerAwake(on);
@@ -328,8 +332,15 @@ export function ScreenSleep() {
   // to be left alone). The clock ticks once a minute, so the black arrives two
   // to three quiet minutes after the last touch.
   const [usedAt, setUsedAt] = useState(0);
-  const inUse = clock !== null && clock.getTime() - usedAt < SCREEN_WAKE_MS;
-  const asleep = off && wokenIn !== windowId && !inUse;
+  const sinceUsed = clock !== null ? clock.getTime() - usedAt : Number.POSITIVE_INFINITY;
+  const inUse = sinceUsed < SCREEN_WAKE_MS;
+  // Something on it is being read or heard rather than touched (a recipe,
+  // Penelope answering): the black waits for that too, by the rule every idle
+  // reset waits by, so no longer than the hold's own limit after the last use
+  // (2026-12-13). Going dark again after a wake always waited for it; the first
+  // black of the night went by touches alone and came up over an answer.
+  const held = idleHoldLeft(sinceUsed) > 0;
+  const asleep = off && wokenIn !== windowId && !inUse && !held;
   const asleepNow = useRef(false);
   useLayoutEffect(() => {
     asleepNow.current = asleep;
@@ -359,9 +370,16 @@ export function ScreenSleep() {
   useIdleReset(() => setWokenIn(null), { timeoutMs: SCREEN_WAKE_MS, enabled: off && !asleep });
 
   // A ringing timer or Ember answering to its name wakes it too (wakeScreen()).
+  // Heard whether or not the black is up (2026-12-13): a wake that came just
+  // before it (her name a minute before the off hours, or while a touch was
+  // still keeping the screen lit) used to be lost, and the black then came up
+  // over what had asked for the screen. Before the black, it counts as the
+  // screen being used, as a touch does.
   useEffect(() => {
-    if (!asleep) return;
-    const wake = () => setWokenIn(windowId);
+    const wake = () => {
+      if (asleep) setWokenIn(windowId);
+      else setUsedAt(Date.now());
+    };
     window.addEventListener(SCREEN_WAKE_EVENT, wake);
     return () => window.removeEventListener(SCREEN_WAKE_EVENT, wake);
   }, [asleep, windowId]);

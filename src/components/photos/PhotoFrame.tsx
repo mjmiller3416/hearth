@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Maximize2 } from "lucide-react";
+import { dateFormat } from "@/lib/intl";
 import type { PhotoInfo } from "@/lib/photos/types";
 import { PhotoViewer } from "./PhotoViewer";
 
@@ -87,28 +88,37 @@ export function PhotoFrame({
     [photos, daySeed],
   );
   // Where the slideshow is, and the photo it just left (kept underneath while
-  // the new one fades in). `step` only ever wraps when read.
+  // the new one fades in). `step` is wrapped into the list when it is written
+  // (2026-12-13): left to grow, it stood for a different photo as soon as the
+  // list changed length, so after "Don't show" (or a photo added) the frame
+  // jumped somewhere else in the order instead of on to the next one. Reads
+  // still wrap, for the render between a shorter list and the next write.
   const [shown, setShown] = useState<{ step: number; from: string | null }>({ step: 0, from: null });
   const [viewing, setViewing] = useState(false);
   const count = order.length;
-  const idAt = (step: number) => (count > 0 ? order[((step % count) + count) % count].id : null);
+  const wrap = (step: number) => (count > 0 ? ((step % count) + count) % count : 0);
+  const idAt = (step: number) => (count > 0 ? order[wrap(step)].id : null);
 
   /** Show the photo at `step`, remembering the one being left. */
-  const go = (step: number) => setShown((s) => ({ step, from: idAt(s.step) }));
+  const go = (step: number) => setShown((s) => ({ step: wrap(step), from: idAt(s.step) }));
 
   useEffect(() => {
     if (count < 2 || viewing) return;
     const t = setInterval(
-      () => setShown((s) => ({ step: s.step + 1, from: order[((s.step % count) + count) % count].id })),
+      () =>
+        setShown((s) => {
+          const at = ((s.step % count) + count) % count;
+          return { step: (at + 1) % count, from: order[at].id };
+        }),
       ADVANCE_MS,
     );
     return () => clearInterval(t);
   }, [count, viewing, order]);
 
   if (count === 0) return null;
-  const current = order[((shown.step % count) + count) % count];
+  const current = order[wrap(shown.step)];
   const taken = current.takenAt
-    ? new Date(current.takenAt).toLocaleDateString(undefined, { month: "long", year: "numeric" })
+    ? dateFormat({ month: "long", year: "numeric" }).format(new Date(current.takenAt))
     : null;
 
   return (

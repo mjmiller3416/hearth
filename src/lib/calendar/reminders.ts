@@ -527,10 +527,14 @@ export async function checkAppointmentReminders(start: Date, end: Date): Promise
  * reminder is recalculated and saved; an event moved to all-day or to 8 a.m. or
  * earlier is flagged. Reported, never fatal to the edit. `before` is what the
  * copies looked like before the edit, so lost reminders can be reported too.
+ * `unwritten` is the calendars the edit failed to write to: a copy there is
+ * missing from `after` but still on its calendar with her reminders, so it is
+ * not reported as lost (the edit's own `failures` already names the calendar).
  */
 export async function recheckAfterEdit(
   before: { calendarId: string; eventId: string; hadPreset: boolean }[],
   after: { calendarId: string; eventId: string }[],
+  unwritten: string[] = [],
 ) {
   if (!remindersAvailable()) return null;
   const report: { calendar_id: string; event_id: string; outcome: string; message: string }[] = [];
@@ -560,8 +564,12 @@ export async function recheckAfterEdit(
     }
   }
   const afterKeys = new Set(after.map((c) => `${c.calendarId}/${c.eventId}`));
+  // Until 2026-12-13 a copy whose patch merely failed was called "a copy the
+  // edit removed", and the connector was told to set reminders again that
+  // were still there.
+  const stillThere = new Set(unwritten);
   for (const b of before) {
-    if (b.hadPreset && !afterKeys.has(`${b.calendarId}/${b.eventId}`)) {
+    if (b.hadPreset && !afterKeys.has(`${b.calendarId}/${b.eventId}`) && !stillThere.has(b.calendarId)) {
       report.push({
         calendar_id: b.calendarId,
         event_id: b.eventId,

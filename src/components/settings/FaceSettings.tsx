@@ -66,6 +66,9 @@ export function FaceSettings() {
       } else if (body.action === "teach") {
         setPace(700);
       }
+    } catch {
+      // No answer at all (Wi-Fi, or Hearth restarting): say so, or the button just springs back.
+      setError("Couldn’t reach Hearth. Try again in a minute.");
     } finally {
       setBusy(null);
       setConfirming(null);

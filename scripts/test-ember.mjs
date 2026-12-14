@@ -43,6 +43,7 @@ const TEST_ENV = {
   HEARTH_MEALS_MOCK: "1",
   HEARTH_SCHEDULE_MOCK: "1",
   HEARTH_WEATHER_MOCK: "1",
+  HEARTH_LIGHTS_MOCK: "1",
   HOUSEHOLD_TIMEZONE: "America/New_York",
   SPOTIFY_CLIENT_ID: FAKE_CLIENT.id,
   SPOTIFY_CLIENT_SECRET: FAKE_CLIENT.secret,
@@ -372,12 +373,35 @@ async function run() {
     const turn3 = await waiting3;
     check("a recording that opens with her name says so", third.status === 201 && turn3?.heard === "named");
     if (turn3) await post(turn3.id, [{ type: "done", spoken: false, expects_reply: false }]);
+    // A turn that ended without a word (the music did it): the wall reports it
+    // and closes its panel in the same moment, and the puck's wait ends there.
+    const thirdId = (await third.json()).id;
+    const quietWait = asBridge(`/api/ember/bridge/relay/${thirdId}?wait=10`).then((r) => r.json());
+    await sleep(200);
+    const quietPlayed = await asDevice(`/api/ember/turns/${thirdId}/played`, json({ expects_reply: false }));
+    const quietEnd = await quietWait;
+    check("a turn that ended without a word is reported played, and the puck stops waiting",
+      quietPlayed.status === 204 && quietEnd.played === true && quietEnd.expects_reply === false, JSON.stringify(quietEnd));
     const waiting4 = next(10);
     await sleep(200);
     await handOver("&heard=loudly");
     const turn4 = await waiting4;
     check("any other value is dropped", turn4 !== null && !("heard" in turn4));
     if (turn4) await post(turn4.id, [{ type: "done", spoken: false, expects_reply: false }]);
+
+    // A puck's answer is read by every open wall: each gets all of the speech.
+    const waiting5 = next(10);
+    await sleep(200);
+    const fifth = await (await handOver()).json();
+    const turn5 = await waiting5;
+    const piece = Buffer.alloc(4800).toString("base64");
+    if (turn5) await post(turn5.id, [{ type: "audio", rate: 24000, b64: piece }, { type: "audio", rate: 24000, b64: piece }, { type: "done", spoken: true, expects_reply: false }]);
+    const firstWall = await readAll(fifth.id);
+    const secondWall = await readAll(fifth.id);
+    const whole = (r) => r.events.filter((e) => e.type === "audio" && e.b64 === piece).length;
+    check("two walls following a puck's turn each get the whole answer", whole(firstWall) === 2 && whole(secondWall) === 2, `${whole(firstWall)} and ${whole(secondWall)}`);
+    const justEnded = await (await asBridge(`/api/ember/bridge/relay/${fifth.id}?wait=1`)).json();
+    check("an answer the wall is still saying isn't called ended", justEnded.played === false && justEnded.ended === false, JSON.stringify(justEnded));
 
     wall.close();
     await wall.done;
@@ -703,6 +727,42 @@ async function run() {
     check("the screens see the last presence", (await status()).presence?.several === true);
     abort.abort();
 
+    // Said while no wall was listening (its page reconnects for half a minute
+    // after a deploy): the next wall to open its stream is handed it, once.
+    /** Open a wall's relay stream for `ms` and return what it was sent. */
+    const listen = async (ms) => {
+      const heard = [];
+      const stopper = new AbortController();
+      const reading = (async () => {
+        const res = await asDevice("/api/ember/relay?device=wall", { signal: stopper.signal });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { value, done: finished } = await reader.read();
+          if (finished) break;
+          buffer += decoder.decode(value, { stream: true });
+          let cut;
+          while ((cut = buffer.indexOf("\n\n")) >= 0) {
+            const block = buffer.slice(0, cut);
+            buffer = buffer.slice(cut + 2);
+            for (const line of block.split("\n")) if (line.startsWith("data: ")) heard.push(JSON.parse(line.slice(6)));
+          }
+        }
+      })().catch(() => {});
+      await sleep(ms);
+      stopper.abort();
+      await reading;
+      await sleep(200);
+      return heard;
+    };
+    await sleep(300);
+    const unheard = await (await asBridge("/api/ember/bridge/faces/presence", json({ member: "lincoln", several: false }))).json();
+    const late = await listen(800);
+    check("said to no screen (told 0) → the next wall to listen is handed it",
+      unheard.told === 0 && late.some((m) => m.type === "presence" && m.member === "lincoln" && m.several === false), JSON.stringify({ unheard, late }));
+    check("only once: a stream that merely reconnects isn't told again", !(await listen(500)).some((m) => m.type === "presence"));
+
     // Forget: the bridge is told (even without a change of mode) until its book no longer has them.
     const forgot = await (await asDevice("/api/ember/faces", json({ action: "forget", member: "lincoln" }))).json();
     check("forget → gone from the screens at once", !("lincoln" in (forgot.book?.members ?? {})));
@@ -713,6 +773,26 @@ async function run() {
     await asBridge("/api/ember/bridge/faces/book", json({ ready_at: 15, members: {} }));
     const cleared = await mode("idle");
     check("once the book drops them the forget is done; nobody known → idle", cleared.forget.length === 0 && cleared.mode === "idle", JSON.stringify(cleared));
+
+    // Forgetting someone who is being taught ends the teaching, and they
+    // can't be taught again until the bridge has really forgotten them (each
+    // repeat of the "forget" deletes their prints again).
+    await asBridge("/api/ember/bridge/faces/book", json({ ready_at: 15, available: true, members: { ollie: { prints: 15, ready: true } } }));
+    await asDevice("/api/ember/faces", json({ action: "watch" }));
+    await mode("idle");
+    const teaching = await asDevice("/api/ember/faces", json({ action: "teach", member: "ollie" }));
+    const gone = await (await asDevice("/api/ember/faces", json({ action: "forget", member: "ollie" }))).json();
+    const afterForget = await mode("teach:ollie");
+    check("forgetting someone ends a teaching of them, and the bridge hears at once",
+      teaching.status === 200 && gone.teach === null && afterForget.mode !== "teach" && afterForget.forget.includes("ollie"), JSON.stringify({ gone: gone.teach, afterForget }));
+    check("teaching them again waits for the forget → 409",
+      (await asDevice("/api/ember/faces", json({ action: "teach", member: "ollie" }))).status === 409);
+    await asBridge("/api/ember/bridge/faces/book", json({ ready_at: 15, available: true, members: { lincoln: { prints: 15, ready: true } } }));
+    await asDevice("/api/ember/faces", json({ action: "watch" }));
+    await mode("idle");
+    const retaught = await asDevice("/api/ember/faces", json({ action: "teach", member: "ollie" }));
+    check("once the bridge's book has dropped them they can be taught again", retaught.status === 200, String(retaught.status));
+    await asDevice("/api/ember/faces", json({ action: "stop_teach" }));
   }
 
   console.log("The room's volume (Settings → Volume)");
@@ -741,11 +821,13 @@ async function run() {
     const old = await put({ fixed: { music: 84 } });
     check("an old screen's fixed music level changes nothing", old.status === 200 && (await old.json()).settings.alarm === 70);
     check("day and night can't start together", (await put({ schedule: { dayAt: "23:59" } })).status === 400);
+    check("whichever of the two is moved", (await put({ schedule: { nightAt: "00:00" } })).status === 400 &&
+      (await put({ schedule: { dayAt: "06:30", nightAt: "06:30" } })).status === 400);
 
     const asked = await asDevice("/api/volume", json({ master: 35 }));
     check("the slider is accepted once the bridge is connected", asked.status === 200, String(asked.status));
     const todo = await (await asBridge(`/api/ember/bridge/volume?known=${woke.version}&period=${encodeURIComponent(woke.scheduled.key)}&wait=5`)).json();
-    check("the bridge is handed the level asked for", todo.request?.master === 35 && typeof todo.request.id === "string", JSON.stringify(todo));
+    check("the bridge is handed the level asked for", todo.request?.master === 35 && typeof todo.request.id === "string" && todo.request.at === undefined, JSON.stringify(todo));
     const reported = await asBridge("/api/ember/bridge/volume", json({ master: 35, hardware: 70, done: todo.request.id }));
     check("the bridge reports the levels", reported.status === 200);
     const after = await (await asDevice("/api/volume")).json();
@@ -797,6 +879,33 @@ async function run() {
     check("a label is cut short and the unknown kind is gone",
       mine[1]?.label?.length === 80 && mine[1].label.startsWith("Recipe x") && !mine.some((e) => e.kind === "keystroke"), JSON.stringify(mine));
     check("a bad day is refused", (await asBridge("/api/ember/bridge/usage?day=yesterday")).status === 400);
+    // A screen whose clock is wrong: the event's time names its file, so the server's is used.
+    await asDevice("/api/usage", json({ screen: "uitest02", device: "wall", events: [
+      { at: "2031-01-01T12:00:00.000Z", kind: "tap", path: "/", label: "from the future" },
+      { at: "2019-01-01T12:00:00.000Z", kind: "tap", path: "/", label: "from the past" },
+    ] }));
+    const clocks = await (await asBridge(`/api/ember/bridge/usage?day=${day}`)).json();
+    const theirs = (clocks.events ?? []).filter((e) => e.screen === "uitest02");
+    check("a screen with the wrong clock is recorded under today",
+      theirs.length === 2 && theirs.every((e) => Math.abs(Date.parse(e.at) - Date.now()) < 60_000) && !clocks.days.some((d) => d.startsWith("2031") || d.startsWith("2019")),
+      JSON.stringify({ theirs, days: clocks.days }));
+  }
+
+  console.log("What the bridge changed by itself");
+  {
+    // The lights are the bridge's own (Govee), so Hearth only knows when told.
+    const stamps = async () => (await (await asDevice("/api/ember/timers")).json()).changed ?? {};
+    const before = (await stamps()).lights ?? 0;
+    const said = await asBridge("/api/ember/bridge/changed", json({ areas: ["lights"] }));
+    check("the bridge says it changed the lights → 204", said.status === 204, String(said.status));
+    check("only the bridge may say so", (await asDevice("/api/ember/bridge/changed", json({ areas: ["lights"] }))).status === 401);
+    check("anything but the lights → 400", (await asBridge("/api/ember/bridge/changed", json({ areas: ["shopping"] }))).status === 400);
+    let told = false;
+    for (let i = 0; i < 40 && !told; i++) {
+      await sleep(250);
+      told = ((await stamps()).lights ?? 0) > before;
+    }
+    check("Hearth reads the lights again, then the screens hear of it", told);
   }
 
   console.log("A turn nobody takes");
@@ -899,6 +1008,10 @@ async function music() {
     const chosen = await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "dev-tv" }) });
     check("the usual speaker can be chosen", chosen.status === 204 && (await status()).defaultSpeaker?.name === "Living Room TV");
     check("a speaker that isn't showing can't be", (await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "dev-gone" }) })).status === 404);
+    // A Hearth screen's own id is never the one Spotify lists it under, so it sends its name too.
+    const byName = await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "the-in-page-players-id", name: "Kitchen" }) });
+    check("a screen whose own id Spotify doesn't list is found by its name", byName.status === 204 && (await status()).defaultSpeaker?.name === "Kitchen", String(byName.status));
+    await asDevice("/api/music/speakers", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "dev-tv" }) });
     const song = await tool("play_music", { query: "Bohemian Rhapsody", kind: "track", artist: "Queen" }, null);
     const songSent = spotify.seen("PUT", "/v1/me/player/play").at(-1);
     check("a song with no speaker named goes to the usual one", song.body?.ok === true && song.body.result.speaker === "Living Room TV" &&
@@ -929,6 +1042,8 @@ async function music() {
     check("pause", paused.body?.ok === true && state.player.is_playing === false);
     const resumed = await tool("control_music", { action: "resume" }, null);
     check("resume", resumed.body?.ok === true && state.player.is_playing === true);
+    const resumedTwice = await tool("control_music", { action: "resume" }, null);
+    check("resume when it is already playing is fine (Spotify refuses it with a 403)", resumedTwice.body?.ok === true && state.player.is_playing === true, JSON.stringify(resumedTwice.body));
     await tool("control_music", { action: "next" }, null);
     check("next", state.player.item.name === "Next Song");
     const louder = await tool("control_music", { action: "louder" }, null);
@@ -945,6 +1060,8 @@ async function music() {
     check("what's playing, in words Ember can say", asked.body?.result?.item?.name === "Next Song" && asked.body.result.speaker === "Kitchen" && asked.body.result.playing === true, JSON.stringify(asked.body));
     const touch = await asDevice("/api/music/control", json({ action: "pause" }));
     check("a tap on the screen pauses it", touch.status === 200 && state.player.is_playing === false);
+    const touchAgain = await asDevice("/api/music/control", json({ action: "pause" }));
+    check("pausing what is already paused is fine too", touchAgain.status === 200 && state.player.is_playing === false, String(touchAgain.status));
     const token = await asDevice("/api/music/token");
     const body = await token.json();
     check("a paired screen can get the short-lived token to play music itself", token.status === 200 && /^access-/.test(body.token) && token.headers.get("cache-control") === "no-store");

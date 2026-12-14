@@ -80,6 +80,10 @@ export interface Turn {
    * her. Null for everything else.
    */
   heard: "named" | "open" | null;
+  /** When the first piece of speech was sent to the screen, or null. */
+  speechAt?: number | null;
+  /** How long the speech sent so far takes to play, in ms. */
+  speechMs?: number;
 }
 
 /**
@@ -143,11 +147,28 @@ function notify(turn: Turn): void {
   for (const wake of [...turn.listeners]) wake();
 }
 
+/**
+ * When a turn's reply has been said, as far as the hub can tell: the bridge
+ * sends the speech much faster than it plays, so `done` arrives while the
+ * screen still has most of a long answer to say. Measuring from `done` called
+ * a 40-second answer "ended, nothing played" while the wall was mid-sentence,
+ * and the puck then didn't listen for the reply (2026-12-13).
+ */
+function saidBy(turn: Turn): number {
+  const playedOut = turn.speechAt ? turn.speechAt + (turn.speechMs ?? 0) : 0;
+  return Math.max(turn.endedAt ?? 0, playedOut);
+}
+
 /** Add events to a turn (ignored once it has ended). */
 function append(turn: Turn, events: EmberEvent[]): void {
   for (const event of events) {
     if (turn.state === "ended") break;
     turn.events.push(event);
+    if (event.type === "audio" && event.rate > 0) {
+      // 16-bit mono: two bytes a sample, four base64 characters for three bytes.
+      turn.speechAt ??= Date.now();
+      turn.speechMs = (turn.speechMs ?? 0) + ((event.b64.length * 3) / 4 / 2 / event.rate) * 1000;
+    }
     if (isEnd(event)) {
       turn.state = "ended";
       turn.endedAt = Date.now();
@@ -169,8 +190,9 @@ function sweep(): void {
     } else if (turn.state === "claimed" && now - turn.touchedAt > SILENT_MS) {
       append(turn, [{ type: "error", message: "I lost my train of thought. Try that again." }]);
     }
-    const gone =
-      (turn.endedAt !== null && now - turn.endedAt > KEEP_ENDED_MS) || now - turn.createdAt > KEEP_ANY_MS;
+    // An ended turn is kept until its speech has had time to play: the screen
+    // still has to say it has finished (`markPlayed`).
+    const gone = turn.endedAt !== null ? now - saidBy(turn) > KEEP_ENDED_MS : now - turn.createdAt > KEEP_ANY_MS;
     if (gone && turn.listeners.size === 0) hub.turns.delete(turn.id);
   }
 }
@@ -241,6 +263,10 @@ export function createTurn(input: {
 export function nextTurn(waitMs: number, signal: AbortSignal): Promise<Turn | null> {
   hub.bridgeSeenAt = Date.now();
   sweep();
+  // The request has already gone away: an abort that has happened never fires
+  // the listener below, so this would wait on as a ghost and could be handed a
+  // turn that nobody receives (it then ends "I lost my train of thought").
+  if (signal.aborted) return Promise.resolve(null);
   while (hub.queue.length > 0) {
     const turn = hub.turns.get(hub.queue.shift()!);
     if (turn && turn.state === "queued" && !turn.cancelled) {
@@ -307,6 +333,10 @@ export function relayTurn(input: {
   heard?: "named" | "open" | null;
 }): CreateResult {
   if (relayScreens(input.device) === 0) return { ok: false, status: 409, error: "No screen is speaking for the puck." };
+  // The bridge is the one calling, so it is there, whatever its last poll for
+  // work says: straight after Hearth restarts that poll may not have come back
+  // yet, and the puck's question was refused as "can't reach my brain".
+  hub.bridgeSeenAt = Date.now();
   const created = createTurn({ kind: "audio", audio: input.audio, text: null, wake: false, device: input.device, speaker: input.speaker, conversation: input.conversation });
   if (!created.ok) return created;
   created.turn.relayed = true;
@@ -339,25 +369,30 @@ export function whenPlayed(id: string, waitMs: number, signal: AbortSignal): Pro
     if (turn.played) return turn.played;
     // Ended without anything to play: an error the screen says itself, or a stop.
     if (turn.cancelled) return "ended" as const;
-    // Ended long ago and no screen said so: the screen went away mid-turn.
-    if (turn.endedAt !== null && Date.now() - turn.endedAt > PLAYED_GRACE_MS) return "ended" as const;
+    // Its speech should have finished long ago and no screen said so: the
+    // screen went away mid-turn.
+    if (turn.endedAt !== null && Date.now() - saidBy(turn) > PLAYED_GRACE_MS) return "ended" as const;
     return null;
   };
   const now = answer();
-  if (now) return Promise.resolve(now);
+  if (now || signal.aborted) return Promise.resolve(now);
   return new Promise((resolve) => {
-    const settle = () => {
+    // `over`: the wait ran out or the bridge hung up. The timer says so itself
+    // rather than comparing clocks: a timer may fire a millisecond early, and
+    // the wait then never ended at all.
+    const settle = (over: boolean) => {
       const result = answer();
-      if (!result && !signal.aborted && Date.now() < deadline) return;
+      if (!result && !over) return;
       clearTimeout(timer);
-      turn.listeners.delete(settle);
-      signal.removeEventListener("abort", settle);
+      turn.listeners.delete(onChange);
+      signal.removeEventListener("abort", onOver);
       resolve(result);
     };
-    const deadline = Date.now() + waitMs;
-    const timer = setTimeout(settle, waitMs);
-    turn.listeners.add(settle);
-    signal.addEventListener("abort", settle, { once: true });
+    const onChange = () => settle(false);
+    const onOver = () => settle(true);
+    const timer = setTimeout(onOver, waitMs);
+    turn.listeners.add(onChange);
+    signal.addEventListener("abort", onOver, { once: true });
   });
 }
 
@@ -384,10 +419,15 @@ export function pushEvents(id: string, events: EmberEvent[]): { cancelled: boole
   return { cancelled: false };
 }
 
-/** The hub itself adds an event (a tool changed something). */
-export function addHubEvent(id: string, event: EmberEvent): void {
+/**
+ * The hub itself adds an event (a tool changed something). False when the
+ * turn's screen can no longer hear it (stopped, ended or forgotten).
+ */
+export function addHubEvent(id: string, event: EmberEvent): boolean {
   const turn = hub.turns.get(id);
-  if (turn && !turn.cancelled) append(turn, [event]);
+  if (!turn || turn.cancelled || turn.state === "ended") return false;
+  append(turn, [event]);
+  return true;
 }
 
 /** The person stopped it. The bridge learns on its next post. */
@@ -427,7 +467,9 @@ export async function* readTurn(id: string, signal: AbortSignal): AsyncGenerator
         const event = turn.events[sent++];
         yield event;
         // Speech is the bulk of a turn: once a screen has it, don't hold a copy.
-        if (event.type === "audio") turn.events[sent - 1] = { type: "audio", rate: event.rate, b64: "" };
+        // Not for a puck's turn, which every open wall reads: two walls took
+        // the pieces between them, each saying half of the answer.
+        if (event.type === "audio" && !turn.relayed) turn.events[sent - 1] = { type: "audio", rate: event.rate, b64: "" };
       }
       if (ended()) return;
       // The sweep may be what ends it (nobody took it, or the bridge went quiet).

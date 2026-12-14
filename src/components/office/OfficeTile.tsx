@@ -4,6 +4,7 @@ import { Briefcase, ExternalLink, Hand } from "lucide-react";
 import { useTimeZone } from "@/components/common/TimeZone";
 import { EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { useOffice } from "@/hooks/useHub";
+import { dateFormat } from "@/lib/intl";
 import { useDeviceClass } from "@/lib/prefs";
 import type { OfficeGlance, OfficePerson, OfficePresence } from "@/lib/office/types";
 import { Pager } from "@/components/ui/Pager";
@@ -34,10 +35,10 @@ function joinNames(names: string[]): string {
 /** "7:00 AM", or "Monday at 7:00 AM" when that isn't today. */
 function backLabel(iso: string, timeZone?: string): string {
   const at = new Date(iso);
-  const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone });
-  const day = (d: Date) => d.toLocaleDateString("en-CA", { timeZone });
+  const time = dateFormat({ hour: "numeric", minute: "2-digit", timeZone }).format(at);
+  const day = (d: Date) => dateFormat({ year: "numeric", month: "2-digit", day: "2-digit", timeZone }, "en-CA").format(d);
   if (day(at) === day(new Date())) return time;
-  return `${at.toLocaleDateString(undefined, { weekday: "long", timeZone })} at ${time}`;
+  return `${dateFormat({ weekday: "long", timeZone }).format(at)} at ${time}`;
 }
 
 /** The one sentence that says what the Office is doing. */
@@ -101,11 +102,14 @@ export function OfficeTile({ className = "" }: { className?: string }) {
       stamp={
         data?.stale && data.receivedAt ? (
           <span className="text-tiny font-semibold text-fg-soft">
-            as of {new Date(data.receivedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone })}
+            as of {dateFormat({ hour: "numeric", minute: "2-digit", timeZone }).format(new Date(data.receivedAt))}
           </span>
         ) : undefined
       }
     >
+      {/* The Pager's content box is block layout: what sizes to its words is
+          `w-fit` (a flex child's `self-start` does nothing there, and the pill
+          ran the tile's whole width). */}
       <Pager label="Office pages" className="space-y-4">
         <SourceGate
           state={office}
@@ -127,7 +131,7 @@ export function OfficeTile({ className = "" }: { className?: string }) {
               </div>
   
               <p
-                className={`flex items-center gap-2.5 self-start rounded-full px-4 py-2 text-small font-semibold ${
+                className={`flex w-fit items-center gap-2.5 rounded-full px-4 py-2 text-small font-semibold ${
                   needs > 0 ? "bg-spark text-night" : "bg-fill text-fg-soft"
                 }`}
               >
@@ -150,7 +154,7 @@ export function OfficeTile({ className = "" }: { className?: string }) {
               </p>
   
               {staff.length > 0 && (
-                <ul className="mt-auto flex flex-wrap gap-x-1.5 gap-y-3" aria-label="The staff">
+                <ul className="flex flex-wrap gap-x-1.5 gap-y-3" aria-label="The staff">
                   {staff.map((p) => (
                     <Person key={p.id} person={p} />
                   ))}
@@ -162,7 +166,7 @@ export function OfficeTile({ className = "" }: { className?: string }) {
                   href={link}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center gap-1.5 self-start text-small font-semibold text-fg underline decoration-line-strong underline-offset-4"
+                  className="flex w-fit items-center gap-1.5 text-small font-semibold text-fg underline decoration-line-strong underline-offset-4"
                 >
                   Open the Office
                   <ExternalLink className="size-4" strokeWidth={2.5} aria-hidden />

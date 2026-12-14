@@ -7,6 +7,7 @@ household) rides in a short note in square brackets at the top of each message.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -70,17 +71,31 @@ def _person(member: dict[str, Any]) -> str | None:
 
 #: What Claude answers when words heard in the listening after an answer were not for her.
 PASS_WORD = "PASS"
+#: A reply whose first word is the pass word in capitals, whatever comes after it.
+_PASS_FIRST = re.compile(rf"\W*{PASS_WORD}\b")
 
 
-def is_pass(reply: str) -> bool:
-    """True when a reply is only the pass word (give or take quotes and a full stop)."""
+def _only_pass(reply: str) -> bool:
+    """True when a reply is only the pass word, in any case (give or take quotes and a full stop)."""
     return reply.strip().strip("\"'`*.!() ").upper() == PASS_WORD
 
 
+def is_pass(reply: str) -> bool:
+    """True when a reply is the pass word: alone, or as its first word in capitals with more
+    after it ("PASS (that sounded like the TV)", "PASS - not for me", "**PASS**."). The model
+    adds a reason now and then, and the reason is no more for the room than the word is.
+    A sentence that merely begins with "Pass" ("Pass the salt is what I heard") is not one."""
+    return _only_pass(reply) or _PASS_FIRST.match(reply) is not None
+
+
 def may_be_pass(start: str) -> bool:
-    """True while the start of a reply could still turn out to be only the pass word."""
+    """True while the start of a reply could still turn out to be the pass word. Once its
+    first word is the pass word in capitals it stays true to the end: nothing of such a
+    reply is shown or said."""
+    if _PASS_FIRST.match(start):
+        return True
     text = start.strip().lstrip("\"'`*( ").upper()
-    return len(text) <= len(PASS_WORD) + 2 and (PASS_WORD.startswith(text.rstrip("\"'`*.!) ")) or is_pass(text))
+    return len(text) <= len(PASS_WORD) + 2 and (PASS_WORD.startswith(text.rstrip("\"'`*.!) ")) or _only_pass(text))
 
 
 def turn_note(turn: dict[str, Any]) -> str:

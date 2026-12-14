@@ -106,6 +106,11 @@ RELAY_HUB_RETRY_SECONDS = 15.0
 RELAY_HUB_RETRY_EVERY = 1.0
 #: One wait, in seconds, for the screen to finish saying a relayed answer (asked again until it has).
 RELAY_PLAYED_WAIT_SECONDS = 60
+#: The longest a run waits for the screen to finish saying a relayed answer. `MAX_RUN_SECONDS`
+#: is for a run the bridge is still working on; once the question is on a screen, the hub says
+#: when the answer has been said (or that the screen went away), and a long answer (a story)
+#: takes longer than four minutes to say. This is only the backstop for a hub that never does.
+RELAY_MAX_SECONDS = 900.0
 #: Silence the puck plays at the end of a relayed answer that asked a question, so it
 #: listens for the reply by itself (the firmware listens again only after playing something).
 RELAY_CUE_SECONDS = 0.3
@@ -173,6 +178,9 @@ NAME_CHECK_SECONDS = 2.0
 NAME_SOUND_WAIT_SECONDS = 0.5
 #: After the dial stops turning, the puck's own volume number is set to the wall's.
 DIAL_SETTLE_SECONDS = 1.5
+#: How long the puck has to report a volume the bridge set (`_sync_volume`) for that report
+#: to count as the echo of it, and not as a turn of the dial.
+DIAL_ECHO_SECONDS = 3.0
 #: The wall's volume is read again this often, so the puck's dial starts from where it is.
 VOLUME_SYNC_SECONDS = 300.0
 #: The longest the listening after an answer records. Sound that is still going then was not
@@ -559,6 +567,8 @@ class PuckRun:
         self._hub_restarting = False
         #: The hub turn a screen is saying (relayed runs only).
         self.relay_id: str | None = None
+        #: The run's time limit (`_main`), moved out once a screen has the question (`_relay`).
+        self._limit: asyncio.Timeout | None = None
         #: How the recording came about, for the hub's turn ("named", "open" or ""): only a
         #: run the bridge began itself says (`StreamRun`).
         self.heard = ""
@@ -623,6 +633,7 @@ class PuckRun:
         if self._closed or self._stopped:
             return
         self._stopped = True
+        self._no_follow_up()
         self.log.info("satellite.run_stopped", why=why)
         if self.relay_id is not None:
             # The screen is saying the answer: it stops too.
@@ -650,6 +661,21 @@ class PuckRun:
         self._listening = False
         if self.task is not None and not self.task.done():
             self.task.cancel()
+
+    def _no_follow_up(self) -> None:
+        """This run's reply was stopped: its question is not one to listen for the answer to.
+
+        `expecting_reply` was only ever cleared by the puck's next "start", and the firmware
+        hands the last conversation id back with every start for five minutes: a stopped
+        reply that had asked something made the next start (on a puck the server hears, the
+        microphone coming back two seconds later) a follow-up that listened (2026-12-13).
+
+        Only for a stop the bridge can see: the puck closing the fetch while the reply is
+        still being sent. A short reply has all been sent before it has played, and a stop
+        of that one still goes unseen.
+        """
+        if self.satellite.expecting_reply == self.conversation:
+            self.satellite.expecting_reply = None
 
     # ------------------------------------------------------------------ what a StreamRun does differently
 
@@ -740,13 +766,13 @@ class PuckRun:
         self.log.info("satellite.run_start", conversation=self.conversation, follow_up=self.follow_up, wake_word=self.wake_word)
         try:
             try:
-                async with asyncio.timeout(MAX_RUN_SECONDS):
+                async with asyncio.timeout(MAX_RUN_SECONDS) as self._limit:
                     self.outcome = await self._serve()
             except asyncio.CancelledError:
                 self.outcome = "stopped" if self._stopped else "dropped"
             except TimeoutError:
                 self.outcome = "timeout"
-                self.log.warning("satellite.run_timeout", seconds=MAX_RUN_SECONDS)
+                self.log.warning("satellite.run_timeout", seconds=round(time.monotonic() - self._began))
                 self._fail("timeout", SORRY_BROKEN)
             except Exception as exc:  # a bug must not leave the ring spinning
                 self.outcome = "crashed"
@@ -761,6 +787,11 @@ class PuckRun:
                 self._end()
             if self._reply_made and self.stream is not None:
                 await self._linger(self.stream)
+                if self.stream.hung_up:
+                    # Stopped on the puck while the reply played. After RUN_END the firmware
+                    # tells nobody about a stop: it only closes the fetch (`_watch` is for
+                    # a run that is still open).
+                    self._no_follow_up()
         except asyncio.CancelledError:
             pass  # dropped while the reply was still being fetched
         finally:
@@ -805,7 +836,9 @@ class PuckRun:
         if self.name_confirmed is not None:
             fields["name_in_words"] = self.name_confirmed
         audio = pcm_to_wav(bytes(self._pcm)) if self.relay_id is None and self._pcm else None
-        usage.record("run", self.id, fields, audio)
+        # On a thread of its own, and not waited for: the write (a WAV, now and then the old
+        # days' deletion) held up the microphone, which arrives on this loop every 32 ms.
+        keep_running(asyncio.to_thread(usage.record, "run", self.id, fields, audio))
 
     async def _listen(self) -> str:
         """Wait until the person has stopped talking: "end", or "empty" when nothing was said."""
@@ -1017,7 +1050,18 @@ class PuckRun:
         wait = RELAY_HUB_RETRY_SECONDS + 1.0 if self._hub_restarting else RELAY_WAKE_WAIT_SECONDS
         try:
             return await asyncio.wait_for(asyncio.shield(self._screen_wake), wait)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except asyncio.TimeoutError:
+            return 0
+        except asyncio.CancelledError:
+            # Two things arrive here as a cancel. The wake itself was cancelled (the run is
+            # over, and `stop` is asking on its behalf): no screens. Or the one waiting is
+            # being cancelled: the run was stopped or dropped while the wake was still on its
+            # way, and that must reach the run. Swallowed (until 2026-12-13), a run stopped
+            # at the button during a deploy's slow wake carried on, took "no screens" for its
+            # answer, closed the puck's microphone and asked Claude all the same.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
             return 0
 
     async def _screen_idle(self) -> None:
@@ -1044,18 +1088,36 @@ class PuckRun:
             self.log.warning("satellite.relay_stop_failed", why=str(exc)[:120])
 
     async def _hand_through_restart(self, recording: bytes, known: str | None) -> dict[str, Any] | None:
-        """Hand the recording over, tried again while Hearth is restarting."""
+        """Hand the recording over, tried again while Hearth is restarting.
+
+        Once Hearth has been unreachable (here, or at this run's wake), "no screen" is tried
+        again too, as the wake does: back from a deploy, Hearth answers a moment before the
+        wall's page has reconnected, and in that moment the answer went to the puck's own
+        speaker after all.
+
+        Only a try that certainly never reached Hearth is made again (`HubUnavailable.reached`).
+        One that may have got through made a turn there, which the bridge's own loop answers:
+        handed over a second time, the question would be answered, and its tools run, twice.
+        """
         settings = self.satellite.settings
         loop = asyncio.get_running_loop()
         until = loop.time() + RELAY_HUB_RETRY_SECONDS
+        was_down = self._hub_restarting
+        told = False
         while True:
             try:
-                return await self.parts.hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None, self.heard)
+                made = await self.parts.hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None, self.heard)
             except HubUnavailable as exc:
-                if loop.time() + RELAY_HUB_RETRY_EVERY > until:
+                if exc.reached or loop.time() + RELAY_HUB_RETRY_EVERY > until:
                     raise
-                self.log.info("satellite.relay_waiting", device=settings.speak_on, why=str(exc)[:120])
+                if not told:
+                    self.log.info("satellite.relay_waiting", device=settings.speak_on, why=str(exc)[:120])
+                was_down = told = True
                 await asyncio.sleep(RELAY_HUB_RETRY_EVERY)
+                continue
+            if made is not None or not was_down or loop.time() + RELAY_HUB_RETRY_EVERY > until:
+                return made
+            await asyncio.sleep(RELAY_HUB_RETRY_EVERY)
 
     async def _relay(self, recording: bytes) -> str | None:
         """Hand the question to the screen and wait until it has said the answer.
@@ -1081,6 +1143,10 @@ class PuckRun:
             handing.add_done_callback(self._stop_late)
             raise
         except (HubUnavailable, HubRefused) as exc:
+            # The puck answers by itself, as it always has when the hand-over fails. After a
+            # failure that may have reached Hearth (`reached`: a slow or lost answer, a 500)
+            # the screen may be answering as well; only Hearth could tell (it would have to
+            # know a second hand-over of the same question from a new one).
             self.log.warning("satellite.relay_failed", why=str(exc)[:120])
             made = None
         if made is None:
@@ -1090,14 +1156,27 @@ class PuckRun:
         conversation = str(made.get("conversation") or self.conversation)
         self.log.info("satellite.relayed", device=settings.speak_on, turn=self.relay_id, conversation=conversation)
         # The bridge's turn loop answers it now; the puck waits, thinking, until the screen is done.
+        # How long that takes is the answer's length, not this run's doing: a story ran past
+        # `MAX_RUN_SECONDS`, and the run ended as a timeout with the wall still talking (no
+        # listening after it, and the button began a new run instead of stopping her). The
+        # hub says when the screen has finished or gone away; the limit is only its backstop.
+        loop = asyncio.get_running_loop()
+        if self._limit is not None and not self._limit.expired():
+            self._limit.reschedule(loop.time() + RELAY_MAX_SECONDS)
+        down_since: float | None = None
         while True:
             try:
                 answer = await hub.relay_played(self.relay_id, RELAY_PLAYED_WAIT_SECONDS)
             except HubUnavailable:
+                # Hearth gone for as long as a whole run may take: give up as before.
+                down_since = loop.time() if down_since is None else down_since
+                if loop.time() - down_since >= MAX_RUN_SECONDS:
+                    raise TimeoutError from None
                 await asyncio.sleep(2.0)
                 continue
             except HubRefused:
                 answer = {"played": False, "ended": True}
+            down_since = None
             if answer.get("played") is True or answer.get("ended") is True:
                 break
         self._mark("played_on_screen")
@@ -1172,6 +1251,9 @@ class PuckRun:
         self.stream.finish()
         self._reply_made = True
         self._mark("reply_made")
+        # A puck the server hears is not handed the conversation back by its firmware: the
+        # bridge remembers it, after an answer the puck said itself as after one a screen said.
+        self.satellite.remember(self.conversation)
         return outcome
 
     async def _linger(self, stream: AudioStream) -> None:
@@ -1238,6 +1320,9 @@ class StreamRun(PuckRun):
             speech=satellite.speech() if satellite.speech else None,
             patient=self._judge is not None,
             talker_after_seconds=talker_after,
+            # With or without the end-of-turn model: the fences on what counts as the talker
+            # (docs/ember-satellite.md 9.2) are this kind of run's, not the model's.
+            talker_floor=True,
         )
         self.endpointer.knows_talker(talker)
         #: The looks for a command said in one breath with the name (`EARLY_LOOK_SECONDS`).
@@ -1373,7 +1458,9 @@ class StreamRun(PuckRun):
         self.parts.acted.discard(self.relay_id or "")
         if acted:
             # Music started, stopped or changed, without a word: nothing to listen on for,
-            # and listening would only hold the music down.
+            # and listening would only hold the music down. A turn that came to nothing or
+            # ended in an error is here as well (`turn.py` marks both since 2026-12-13): the
+            # same rule, no listening after it, and the turn's own line says which it was.
             return "done on screen"
         if not played:
             return "ended on screen"
@@ -1450,8 +1537,9 @@ class Satellite:
         self.open_chain = 0
         #: The puck's own volume number (0 to 1) as it last reported it; None until it has.
         self._puck_volume: float | None = None
-        #: The number the bridge last set it to: the report that echoes it is not the dial.
-        self._puck_expected: float | None = None
+        #: The numbers the bridge set it to and has yet to hear back: (the number, until when
+        #: its report still counts, monotonic). The report that echoes one is not the dial.
+        self._puck_expected: list[tuple[float, float]] = []
         #: Dial turns not yet passed on to the wall (in the puck's own 0 to 1).
         self._dial_pending = 0.0
         self._dial_task: asyncio.Task[None] | None = None
@@ -1501,6 +1589,27 @@ class Satellite:
         finally:
             await asyncio.shield(self._unmute())
 
+    def _own_wake_words(self, before: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """What the puck listens for when it listens by itself again (after a hush, or when
+        the bridge stops hearing for it): the configured wake word if its firmware has it,
+        else what it listened for `before`, else what it listened for when it connected, else
+        the first word its firmware has. Empty only when none of that is known.
+
+        Never a set that leaves the puck deaf. Until 2026-12-13 a hush put back exactly what
+        it had found, or the configured id whether or not the firmware has it. That is no
+        wake word at all for a puck whose words couldn't be read, for one that a bridge
+        killed mid-hush had left with none, and for an id that isn't in the firmware.
+        """
+        words = self.wake_words
+        wanted = self.settings.wake_word
+        if wanted and (words is None or wanted in words.available):
+            return (wanted,)
+        if before:
+            return before
+        if words is None:
+            return ()
+        return words.active or tuple(list(words.available)[:1])
+
     async def _mute(self) -> None:
         link = self.link
         if self.stream_mode:
@@ -1508,6 +1617,11 @@ class Satellite:
         if link is None or not self.connected or self._hushed_from is not None:
             return  # not connected: `_session` mutes it when it connects, if still hushed
         before = self.wake_words.active if self.wake_words else ()
+        if not self._own_wake_words(before):
+            # Nothing is known that could be switched back on afterwards: a puck that wakes
+            # during the training is the lesser evil.
+            self.log.warning("satellite.hush_skipped", why="its wake words aren't known")
+            return
         try:
             await asyncio.wait_for(link.listen_for(()), INFO_TIMEOUT_SECONDS)
         except asyncio.CancelledError:
@@ -1523,7 +1637,9 @@ class Satellite:
         link = self.link
         if before is None or link is None or not self.connected or self.stream_mode:
             return  # a reconnect sets the wake word again anyway (`_wake_words`)
-        wanted = (self.settings.wake_word,) if self.settings.wake_word else before
+        wanted = self._own_wake_words(before)
+        if not wanted:
+            return
         try:
             await asyncio.wait_for(link.listen_for(wanted), INFO_TIMEOUT_SECONDS)
             self.log.info("satellite.listening_again", listening_for=", ".join(wanted) or "nothing")
@@ -1539,7 +1655,9 @@ class Satellite:
             link.send_event(event, data)
             return True
         except Exception as exc:  # the connection dropped under us; the loop will notice
-            self.log.warning("satellite.send_failed", event=event.name, why=type(exc).__name__)
+            # Not `event=`: that is the logger's own first argument, and the TypeError it raised
+            # here turned every dropped connection into a crash of whatever was sending.
+            self.log.warning("satellite.send_failed", sending=event.name, why=type(exc).__name__)
             return False
 
     # ------------------------------------------------------------------ the connection
@@ -1619,6 +1737,7 @@ class Satellite:
             if self._wall_changed in wall.listeners:
                 wall.listeners.remove(self._wall_changed)
             self._puck_volume = None
+            self._puck_expected = []
             if self.stream_mode and link is not None and not lost.is_set():
                 # The bridge is stopping: give the puck its own wake word back, so it isn't
                 # left streaming to nobody with nothing listening.
@@ -1631,10 +1750,11 @@ class Satellite:
             self.watch = None
             if self._hushed_from is not None and link is not None and not lost.is_set():
                 # The bridge is stopping mid-hush: don't leave the puck deaf until it's back.
-                wanted = (self.settings.wake_word,) if self.settings.wake_word else self._hushed_from
+                wanted = self._own_wake_words(self._hushed_from)
                 self._hushed_from = None
                 try:
-                    await asyncio.wait_for(link.listen_for(wanted), 3.0)
+                    if wanted:
+                        await asyncio.wait_for(link.listen_for(wanted), 3.0)
                 except (Exception, asyncio.CancelledError):
                     pass
             self.connected = False
@@ -1777,8 +1897,7 @@ class Satellite:
         """Hand the listening back to the puck (the bridge is stopping)."""
         if "ember_hush" in await link.actions():
             await link.call("ember_hush")
-        words = self.wake_words
-        wanted = (self.settings.wake_word,) if self.settings.wake_word else (words.active if words else ())
+        wanted = self._own_wake_words()
         if wanted:
             await link.listen_for(wanted)
 
@@ -1844,7 +1963,9 @@ class Satellite:
         if score < SURE_NAME_SCORE:
             # Not sure enough to take the detector's word: the words decide.
             if self._name_check is None or self._name_check.done():
-                self._name_check = asyncio.create_task(self._check_name(score, recording), name="ember-satellite-name-check")
+                self._name_check = asyncio.create_task(
+                    self._check_name(score, recording, self.watch.seconds), name="ember-satellite-name-check"
+                )
             return
         # Sure enough to listen at once; the words decide whether the room hears the sound.
         self._take_name(score, said=asyncio.create_task(self._name_in(recording), name="ember-satellite-name-words"))
@@ -1857,24 +1978,32 @@ class Satellite:
             return None, ""
         return has_name(words), words
 
-    async def _check_name(self, score: float, recording: bytes) -> None:
-        """Begin a run for a weakly detected name only when her name is in what was said."""
+    async def _check_name(self, score: float, recording: bytes, heard_at: float | None = None) -> None:
+        """Begin a run for a weakly detected name only when her name is in what was said.
+
+        `heard_at`: how much microphone had arrived when the name was heard (`NameWatch.seconds`).
+        """
         said, words = await self._name_in(recording)
         if said is False:
             self.log.info("satellite.name_unconfirmed", score=round(score, 2), chars=len(words))
             self.log.debug("satellite.name_unconfirmed_words", text=words)
             usage = self.parts.usage
             if usage is not None and usage.on:
-                usage.record(
-                    "run", "s_" + secrets.token_hex(8),
+                # On a thread: the microphone arrives on this loop (see `PuckRun._keep_record`).
+                keep_running(asyncio.to_thread(
+                    usage.record, "run", "s_" + secrets.token_hex(8),
                     {"satellite": self.settings.name, "cause": "name", "outcome": "not her name", "name_score": round(score, 2), "name_words": words},
                     recording,
-                )  # fmt: skip
+                ))  # fmt: skip
             return
-        self._take_name(score, confirmed=said)
+        self._take_name(score, confirmed=said, heard_at=heard_at)
 
     def _take_name(
-        self, score: float, confirmed: bool | None = None, said: asyncio.Task[tuple[bool | None, str]] | None = None
+        self,
+        score: float,
+        confirmed: bool | None = None,
+        said: asyncio.Task[tuple[bool | None, str]] | None = None,
+        heard_at: float | None = None,
     ) -> None:
         """The name was said: begin listening (and interrupt her if she is talking)."""
         run = self.current
@@ -1886,7 +2015,7 @@ class Satellite:
             # She is thinking or talking: the name interrupts her, as "Alexa" does Alexa.
             run.stop("the name was said")
         self.log.info("satellite.name_heard", score=round(score, 2), confirmed=bool(confirmed))
-        self._begin("name", score=score, said=said, confirmed=confirmed)
+        self._begin("name", score=score, said=said, confirmed=confirmed, heard_at=heard_at)
 
     def _begin(
         self,
@@ -1896,16 +2025,27 @@ class Satellite:
         score: float = 0.0,
         said: asyncio.Task[tuple[bool | None, str]] | None = None,
         confirmed: bool | None = None,
+        heard_at: float | None = None,
     ) -> None:
-        """Begin a run of the bridge's own making."""
+        """Begin a run of the bridge's own making.
+
+        `heard_at`: for a name, how much microphone had arrived when it was heard, when the
+        run begins later than that (its words were checked first); None: it was heard just now.
+        """
         previous = self.current
         if previous is not None:
             previous.drop()
         preroll, talker, talker_after = b"", 0.0, 0.0
         if cause == "name" and self.watch is not None:
-            preroll = self.watch.recent(PREROLL_SECONDS)
-            talker = self.watch.loudest(PREROLL_SECONDS)
-            room = self.watch.before(PREROLL_SECONDS, ROOM_LOOK_SECONDS)
+            # Everything is measured from the moment the name was heard, not from now. A weak
+            # name's words are checked first: a tenth of a second on the graphics card, but
+            # over a second when the card fails on that clip and the CPU answers, and by then
+            # "the last 1.6 seconds" no longer holds the name. This way the recording still
+            # opens before it, and the name's level and the room's are still theirs.
+            late = max(0.0, self.watch.seconds - heard_at) if heard_at is not None else 0.0
+            preroll = self.watch.recent(PREROLL_SECONDS + late)
+            talker = self.watch.loudest(PREROLL_SECONDS, late)
+            room = self.watch.before(PREROLL_SECONDS + late, ROOM_LOOK_SECONDS)
             if room >= talker * ROOM_LOUD_SHARE:
                 # Music or a TV nearly as loud as the name: its level was not the voice's.
                 # With it a command said after the wall turned its music down was "quieter
@@ -2001,10 +2141,13 @@ class Satellite:
         wanted = level / 100
         if self._puck_volume is not None and abs(self._puck_volume - wanted) < 0.011:
             return
-        self._puck_expected = wanted
+        echo = (wanted, time.monotonic() + DIAL_ECHO_SECONDS)
+        self._puck_expected.append(echo)
         try:
             await link.set_volume(wanted)
         except LinkError as exc:
+            if echo in self._puck_expected:
+                self._puck_expected.remove(echo)  # never sent: no report of it will come
             self.log.warning("satellite.volume_not_set", why=exc.reason)
 
     def _wall_changed(self, level: int) -> None:
@@ -2015,8 +2158,19 @@ class Satellite:
     def _on_dial(self, volume: float) -> None:
         """The puck reported its volume number: the dial was turned, or it echoes `_sync_volume`."""
         previous, self._puck_volume = self._puck_volume, volume
-        expected, self._puck_expected = self._puck_expected, None
-        if previous is None or (expected is not None and abs(volume - expected) < 0.011):
+        # Only the report that matches a number the bridge set takes that number off the
+        # list. Until 2026-12-13 any report did: the player saying something else about
+        # itself, or a real click, ahead of the echo, and the echo then counted as a turn of
+        # the dial and moved the wall.
+        now = time.monotonic()
+        waiting = [echo for echo in self._puck_expected if echo[1] > now]
+        for index, (number, _until) in enumerate(waiting):
+            if abs(volume - number) < 0.011:
+                # Reports come in order: whatever was set before this one has been heard.
+                self._puck_expected = waiting[index + 1 :]
+                return
+        self._puck_expected = waiting
+        if previous is None:
             return
         if abs(volume - previous) < 0.001:
             return  # the player reported something else about itself (playing, idle)
@@ -2028,24 +2182,30 @@ class Satellite:
         """Pass dial turns on to the wall until the dial has been still for a moment, then
         set the puck's own number to the level the wall ended on."""
         wall = self.parts.registry.wall
-        still = 0.0
-        while still < DIAL_SETTLE_SECONDS:
-            if abs(self._dial_pending) < 0.01:
-                await asyncio.sleep(0.05)
-                still += 0.05
-                continue
+        while True:
             still = 0.0
-            turned, self._dial_pending = self._dial_pending, 0.0
-            now = await wall.get(fresh=True)
-            if now is None:
+            while still < DIAL_SETTLE_SECONDS:
+                if abs(self._dial_pending) < 0.01:
+                    await asyncio.sleep(0.05)
+                    still += 0.05
+                    continue
+                still = 0.0
+                turned, self._dial_pending = self._dial_pending, 0.0
+                now = await wall.get(fresh=True)
+                if now is None:
+                    return
+                self._from_dial = True
+                try:
+                    level = await wall.set(now + turned * 100)
+                finally:
+                    self._from_dial = False
+                self.log.info("satellite.dial_turned", by=round(turned * 100), level=level)
+            await self._sync_volume()
+            if abs(self._dial_pending) < 0.01:
                 return
-            self._from_dial = True
-            try:
-                level = await wall.set(now + turned * 100)
-            finally:
-                self._from_dial = False
-            self.log.info("satellite.dial_turned", by=round(turned * 100), level=level)
-        await self._sync_volume()
+            # Turned again while the puck's number was being set to the wall's: that turn is
+            # passed on too. It used to stay behind with nothing left to carry it, and was
+            # added to whatever the dial did next.
 
     def ring(self, phase: int) -> None:
         """Show a phase on the puck's ring (stream mode: the firmware isn't told by events)."""

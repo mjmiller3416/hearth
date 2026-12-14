@@ -94,6 +94,21 @@ def test_a_talker_known_from_the_name_sets_the_bar_from_the_first_word() -> None
     assert [change for _at, change in verdicts(endpointer, talking(3.5, level=1500))] == ["empty"]
 
 
+def test_the_talkers_level_can_be_the_bar_without_the_patient_rule() -> None:
+    # A puck the server hears asks for it by name: it used to come with `patient`, which is
+    # only on when the end-of-turn model loaded, so a failed load quietly took the fence away.
+    tv = talking(6.0, level=1500)
+    question = quiet(0.5) + talking(1.5, level=9000) + tv
+    seen = verdicts(Endpointer(talker_floor=True), question)
+    assert [change for _at, change in seen] == ["speech", "end"], "the TV after the question is the room"
+    assert seen[-1][0] <= 0.5 + 1.5 + 1.2
+    known = Endpointer(talker_floor=True, no_speech_seconds=3.0)
+    known.knows_talker(6400.0)
+    assert [change for _at, change in verdicts(known, talking(3.5, level=1500))] == ["empty"]
+    # Not asked for, the stock rule is as it was, and `patient` still brings it along.
+    assert not Endpointer().talker_floor and Endpointer(patient=True).talker_floor
+
+
 def test_nothing_said_ends_empty_after_the_wait() -> None:
     assert verdicts(Endpointer(), quiet(9.0)) == [(8.0, "empty")]
     assert verdicts(Endpointer(no_speech_seconds=5.0), quiet(9.0)) == [(5.0, "empty")]

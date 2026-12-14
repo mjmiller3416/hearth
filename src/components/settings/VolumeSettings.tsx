@@ -140,9 +140,15 @@ function AlarmRow({ value, master, onChange }: { value: number | null; master: n
   );
 }
 
+/** A level just sent keeps showing this long at most while the reading catches up. */
+const SETTLE_MS = 6000;
+
 /**
  * A level slider, 0 to 100. It moves at once under the finger and sends the
- * level a moment after the finger stops, so a drag is one change.
+ * level a moment after the finger stops, so a drag is one change. What was
+ * sent stays shown until the reading moves (the room's level is turned by the
+ * home server and reported back a second or two later; the slider used to
+ * jump back to the old level in between, then forward again).
  */
 function Level({
   label,
@@ -156,8 +162,12 @@ function Level({
   onCommit: (v: number) => void;
 }) {
   const [drag, setDrag] = useState<number | null>(null);
+  // The level just sent, and the reading it was sent over.
+  const [sent, setSent] = useState<{ level: number; over: number | null } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const shown = drag ?? value ?? 0;
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settling = sent !== null && sent.over === value;
+  const shown = drag ?? (settling ? sent.level : value) ?? 0;
   return (
     <label className={`flex min-w-0 flex-1 items-center gap-3 ${disabled ? "opacity-50" : ""}`}>
       <Volume1 className="size-6 shrink-0 text-fg-soft" aria-hidden />
@@ -176,14 +186,17 @@ function Level({
           timer.current = setTimeout(() => {
             timer.current = null;
             onCommit(v);
+            setSent({ level: v, over: value });
             setDrag(null);
+            if (settle.current) clearTimeout(settle.current);
+            settle.current = setTimeout(() => setSent(null), SETTLE_MS);
           }, 450);
         }}
         className="lights-range min-w-0 flex-1"
         style={{ ["--fill" as string]: `${shown}%` }}
       />
       <span className="w-9 shrink-0 text-right text-body font-semibold tabular-nums text-fg">
-        {value === null && drag === null ? "–" : shown}
+        {value === null && drag === null && !settling ? "–" : shown}
       </span>
     </label>
   );

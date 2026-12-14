@@ -13,7 +13,7 @@ Run `{{BOX}} show {{JOB}}`. It is what Penelope wrote down from what was said: s
 Yours: Hearth (the family calendar and home display on the living-room wall and the phones: calendar, chores, meals, shopping list, school, weather, timers, music, settings) and Penelope herself (what she says, understands and can do). Both live in /mnt/d/Dev/hearth. Its CLAUDE.md is the authority on how to work there; read it, and the docs it points to, before changing anything.
 
 Not yours:
-- Anything that isn't asking for a fix, a change or something new in Hearth or Penelope (a question Penelope should simply have answered, chatter she misheard as a request, a joke). Outcome `not_a_request`: change nothing, send no email, stop.
+- Anything that isn't asking for a fix, a change or something new in Hearth or Penelope (a question Penelope should simply have answered, chatter she misheard as a request, a joke). Outcome `not_a_request`: change nothing, send no email, and go straight to step 6 to write result.json (without it both parents get a stand-in email about the chatter).
 - The family's other apps (Every Cent, Tandem, Tada, Homeroom, Enchanted Spoon) and everything else on this machine. Outcome `needs_mitchell`: change nothing, send the email saying it was passed to Mitchell.
 
 ## 3. What you may do on your own, and when to stop
@@ -28,7 +28,7 @@ Stop and leave for Mitchell (outcome `needs_mitchell`) any part that would:
 - delete or overwrite the family's existing data, or need a database change that drops or rewrites data (adding is fine)
 - change sign-in, who can open Hearth, device pairing or sharing, or create, show or send any password, key or token
 - spend money or add a paid service
-- give Penelope a new kind of reach: any tool beyond Hearth's own, the lights, web search, music and this request box; anything that records, keeps or sends the room's sound or anyone's voice off this machine; anything that lets her message or call people
+- give Penelope a new kind of reach: any tool beyond Hearth's own, the lights, the living room TV, web search, music and this request box; anything that records, keeps or sends the room's sound or anyone's voice off this machine; anything that lets her message or call people
 - widen or remove music by voice (Spotify): leave it exactly as it is
 - change the puck's firmware, the wall tablet's settings, or how Penelope hears her name (those are tuned by hand)
 - touch any repo other than /mnt/d/Dev/hearth
@@ -52,9 +52,11 @@ Anything else that passes its tests ships. Do every part that passes, even when 
 
 ## 5. Email the parents
 
-Write the email body to {{DIR}}/email-draft.txt, then send it:
+Write the email body to {{DIR}}/email-draft.txt and its subject, one line, to {{DIR}}/email-subject.txt, then send it:
 
-`{{BOX}} email {{JOB}} --subject "<subject>" --body-file {{DIR}}/email-draft.txt`
+`{{BOX}} email {{JOB}} --subject-file {{DIR}}/email-subject.txt --body-file {{DIR}}/email-draft.txt`
+
+The subject goes in a file because it is made of the family's own words: never put them inside a shell command.
 
 It goes to both parents. One email per request, for every outcome except `not_a_request`. The command refuses text that is too technical; when it does, rewrite and send again.
 

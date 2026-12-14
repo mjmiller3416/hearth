@@ -27,6 +27,38 @@ function parseTaken(value: string | null): string | null {
   return Number.isNaN(t) ? null : new Date(t).toISOString();
 }
 
+const TOO_LARGE = "That photo is too large. Resize it first.";
+
+/**
+ * A request's body as a photo, reading no further than a photo may be long:
+ * the size limit used to be checked only after the whole body was in memory,
+ * whatever its size. Returns the refusal instead when it is too large.
+ */
+export async function photoBytes(req: Request): Promise<Uint8Array | ActionResult> {
+  if (Number(req.headers.get("content-length") ?? "0") > MAX_BYTES) return fail(TOO_LARGE, 413);
+  const reader = req.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const pieces: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BYTES) {
+      await reader.cancel().catch(() => {});
+      return fail(TOO_LARGE, 413);
+    }
+    pieces.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const piece of pieces) {
+    bytes.set(piece, at);
+    at += piece.byteLength;
+  }
+  return bytes;
+}
+
 /**
  * Keep one uploaded JPEG. `id` is given by the importer (stable per source
  * file) and worked out from the bytes for a phone upload. `byPerson` is a
@@ -37,7 +69,7 @@ export async function keepPhoto(
   options: { id?: string; takenAt: string | null; byPerson: boolean },
 ): Promise<ActionResult> {
   if (bytes.length === 0) return fail("Send the photo as the request body.");
-  if (bytes.length > MAX_BYTES) return fail("That photo is too large. Resize it first.", 413);
+  if (bytes.length > MAX_BYTES) return fail(TOO_LARGE, 413);
   if (!looksLikeJpeg(bytes)) return fail("Photos must be JPEG.", 415);
   const id = options.id ?? idForBytes(bytes);
   if (!isPhotoId(id)) return fail("Bad photo id.");

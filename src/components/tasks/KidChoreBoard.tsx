@@ -166,43 +166,51 @@ function DoneChip({
   ink: string;
   onUndo: () => void;
 }) {
-  const { chore, showUndo, canUndo } = row;
+  const { chore, showUndo, canUndo, error } = row;
   return (
-    <li
-      className="flex min-h-12 min-w-0 items-center gap-2.5 rounded-full py-1.5 pl-1.5 pr-2"
-      style={{ backgroundColor: ink === "#ffffff" ? "rgba(255,255,255,0.18)" : "rgba(20,26,51,0.12)" }}
-    >
-      <span className="relative shrink-0">
-        <span
-          className="flex size-9 animate-pop items-center justify-center rounded-full shadow-[0_0_0_2px_rgba(255,255,255,0.7)]"
-          style={{ backgroundColor: tone.bg }}
-          aria-hidden
-        >
-          <Check className="size-5" strokeWidth={3.25} style={{ color: tone.ink }} />
+    <li className="min-w-0">
+      <div
+        className="flex min-h-12 min-w-0 items-center gap-2.5 rounded-full py-1.5 pl-1.5 pr-2"
+        style={{ backgroundColor: ink === "#ffffff" ? "rgba(255,255,255,0.18)" : "rgba(20,26,51,0.12)" }}
+      >
+        <span className="relative shrink-0">
+          <span
+            className="flex size-9 animate-pop items-center justify-center rounded-full shadow-[0_0_0_2px_rgba(255,255,255,0.7)]"
+            style={{ backgroundColor: tone.bg }}
+            aria-hidden
+          >
+            <Check className="size-5" strokeWidth={3.25} style={{ color: tone.ink }} />
+          </span>
+          {showUndo && (
+            <>
+              <Burst />
+              <CheerPop text={cheerFor(chore.id)} />
+            </>
+          )}
+        </span>
+        <NameIcon name={chore.name} kind="chore" className="size-5 shrink-0 opacity-70" />
+        <span className="min-w-0 flex-1 truncate text-body font-medium line-through decoration-2 opacity-80">
+          {chore.name}
         </span>
         {showUndo && (
-          <>
-            <Burst />
-            <CheerPop text={cheerFor(chore.id)} />
-          </>
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            aria-label={`Undo: ${chore.name}`}
+            className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-small font-semibold active:scale-95 disabled:opacity-40"
+            style={{ backgroundColor: ink, color: ink === "#ffffff" ? ON_LIGHT : "#ffffff" }}
+          >
+            <RotateCcw className="size-4" strokeWidth={2.5} aria-hidden />
+            Undo
+          </button>
         )}
-      </span>
-      <NameIcon name={chore.name} kind="chore" className="size-5 shrink-0 opacity-70" />
-      <span className="min-w-0 flex-1 truncate text-body font-medium line-through decoration-2 opacity-80">
-        {chore.name}
-      </span>
-      {showUndo && (
-        <button
-          type="button"
-          onClick={onUndo}
-          disabled={!canUndo}
-          aria-label={`Undo: ${chore.name}`}
-          className="flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-small font-semibold active:scale-95 disabled:opacity-40"
-          style={{ backgroundColor: ink, color: ink === "#ffffff" ? ON_LIGHT : "#ffffff" }}
-        >
-          <RotateCcw className="size-4" strokeWidth={2.5} aria-hidden />
-          Undo
-        </button>
+      </div>
+      {/* An Undo that didn't take: the chore is still done, and says why. */}
+      {error && (
+        <p className="px-3 pt-1 text-small font-semibold" role="status">
+          {error}
+        </p>
       )}
     </li>
   );
@@ -225,7 +233,7 @@ const CONFETTI: Array<{ left: string; delay: string; size: string; tone: string;
 /** Everything done: a cheer in place of the tiles. */
 function AllDone({ name, color, ink }: { name: string; color: string; ink: string }) {
   return (
-    <div className="relative flex min-h-[14rem] flex-1 flex-col items-center justify-center gap-3 overflow-hidden rounded-[1.4rem] px-4 py-8 text-center">
+    <div className="relative flex min-h-[14rem] flex-col items-center justify-center gap-3 overflow-hidden rounded-[1.4rem] px-4 py-8 text-center">
       {CONFETTI.map((c, i) => (
         <span
           key={i}
@@ -313,52 +321,57 @@ export function KidChoreBoard({
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col px-4 pb-5 wide:px-5">
-        <Pager label={`${kid.name}'s chore pages`} className="space-y-4">
-          {chores.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
-              <Sun className="size-16" strokeWidth={1.5} aria-hidden />
-              <p className="font-display text-big font-medium">Nothing to do today.</p>
-              <p className="text-body opacity-85">Enjoy it!</p>
-            </div>
-          ) : allDone ? (
-            <AllDone name={kid.name} color={kid.color} ink={ink} />
-          ) : (
-            <ul
-              className={`grid ${dense ? "gap-2.5" : "gap-3"}`}
-              style={{
-                gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${roomy ? "17rem" : "15rem"}), 1fr))`,
-              }}
-            >
-              {todo.map((row, index) => (
-                <TodoTile
-                  key={row.chore.id}
-                  row={row}
-                  tone={toneOf(row.chore.name)}
-                  index={index}
-                  dense={dense}
-                  onComplete={() => onComplete(row.chore)}
-                />
-              ))}
-            </ul>
-          )}
-
-          {done.length > 0 && (
-            <div className="shrink-0">
-              <p className="mb-2 flex items-center gap-1.5 px-1 text-small font-bold uppercase tracking-[0.12em] opacity-80">
-                <Check className="size-4" strokeWidth={3} aria-hidden />
-                Done
-              </p>
+        {chores.length === 0 ? (
+          // Not in the Pager: its content box is block layout, where `flex-1`
+          // does nothing, and the free day sat at the top of the card instead
+          // of in its middle.
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
+            <Sun className="size-16" strokeWidth={1.5} aria-hidden />
+            <p className="font-display text-big font-medium">Nothing to do today.</p>
+            <p className="text-body opacity-85">Enjoy it!</p>
+          </div>
+        ) : (
+          <Pager label={`${kid.name}'s chore pages`} className="space-y-4">
+            {allDone ? (
+              <AllDone name={kid.name} color={kid.color} ink={ink} />
+            ) : (
               <ul
-                className="grid gap-2"
-                style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, 15rem), 1fr))` }}
+                className={`grid ${dense ? "gap-2.5" : "gap-3"}`}
+                style={{
+                  gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${roomy ? "17rem" : "15rem"}), 1fr))`,
+                }}
               >
-                {done.map((row) => (
-                  <DoneChip key={row.chore.id} row={row} tone={toneOf(row.chore.name)} ink={ink} onUndo={() => onUndo(row.chore)} />
+                {todo.map((row, index) => (
+                  <TodoTile
+                    key={row.chore.id}
+                    row={row}
+                    tone={toneOf(row.chore.name)}
+                    index={index}
+                    dense={dense}
+                    onComplete={() => onComplete(row.chore)}
+                  />
                 ))}
               </ul>
-            </div>
-          )}
-        </Pager>
+            )}
+
+            {done.length > 0 && (
+              <div>
+                <p className="mb-2 flex items-center gap-1.5 px-1 text-small font-bold uppercase tracking-[0.12em] opacity-80">
+                  <Check className="size-4" strokeWidth={3} aria-hidden />
+                  Done
+                </p>
+                <ul
+                  className="grid gap-2"
+                  style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, 15rem), 1fr))` }}
+                >
+                  {done.map((row) => (
+                    <DoneChip key={row.chore.id} row={row} tone={toneOf(row.chore.name)} ink={ink} onUndo={() => onUndo(row.chore)} />
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Pager>
+        )}
       </div>
     </section>
   );

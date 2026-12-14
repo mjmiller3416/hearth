@@ -14,6 +14,7 @@ The web tools are Claude Code's own built-ins and never pass through here.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -250,6 +251,8 @@ class ToolRegistry:
         self._hub_tools: list[dict[str, Any]] = []
         #: True once the hub's list has been fetched at least once.
         self.loaded = False
+        #: Notices to Hearth on their way (`_tell_hearth`), held so they aren't dropped mid-flight.
+        self._notices: set[asyncio.Task[None]] = set()
 
     def descriptors(self) -> list[dict[str, Any]]:
         """Every tool in MCP's shape: Hearth's, then the lights, the TV, then the request box when
@@ -260,6 +263,10 @@ class ToolRegistry:
     def version(self) -> str:
         """Changes whenever the list does (a Claude process started on an older list is replaced)."""
         return hashlib.sha256(json.dumps(self.descriptors(), sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+    def has_hearth_tool(self, name: str) -> bool:
+        """True when Hearth's own list (as last fetched) holds a tool of this name."""
+        return any(tool["name"] == name for tool in self._hub_tools)
 
     def titles(self) -> dict[str, str]:
         """Tool name -> a few plain words about it, for the screen's "thinking" line."""
@@ -331,14 +338,25 @@ class ToolRegistry:
 
     async def _hearth(self, turn: TurnContext, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Run a Hearth tool through the hub."""
-        if not any(tool["name"] == name for tool in self._hub_tools):
+        tool = next((tool for tool in self._hub_tools if tool["name"] == name), None)
+        if tool is None:
             return ToolResult(f"There is no tool called {name}.", True)
         try:
             if turn.turn_id is None:
                 answer = await self.hub.call_tool(None, name, arguments, device=turn.device)
             else:
                 answer = await self.hub.call_tool(turn.turn_id, name, arguments)
-        except HubUnavailable:
+        except HubUnavailable as exc:
+            if exc.reached and tool.get("read_only") is not True:
+                # The request went out and no answer came back (a slow Spotify, a dropped
+                # connection): Hearth may have done it all the same. Told "NOT done", she
+                # would say it failed while it happened, and a second try would do it twice
+                # (2026-12-13). A read is only ever "couldn't be reached".
+                return ToolResult(
+                    "Hearth took too long to answer or its answer was lost. It may not have happened, or it may: "
+                    "don't try it again. Tell the person you aren't sure it worked and that they can check.",
+                    True,
+                )
             return ToolResult("Hearth couldn't be reached, so this was NOT done. Tell the person it didn't work.", True)
         except HubRefused as exc:
             return ToolResult(f"Hearth refused the request ({exc.status}), so this was NOT done.", True)
@@ -395,8 +413,30 @@ class ToolRegistry:
                 outcome = await self.govee.set_temperature(wanted, arguments.get("kelvin"), arguments.get("preset"))
         except GoveeError as exc:
             return ToolResult(str(exc), True)
+        if outcome["changed"]:
+            self._tell_hearth(["lights"])
         # Nothing changed at all is a failure Claude must not paper over.
         return ToolResult(_as_text(outcome), is_error=not outcome["changed"])
+
+    def _tell_hearth(self, areas: list[str]) -> None:
+        """Tell Hearth, without waiting for it, that the bridge changed something by itself.
+
+        The lights are worked through Govee from here, not through one of Hearth's tools, so
+        Hearth never saw the change: after "Penelope, lights off" the wall's switch went on
+        saying "All off" for up to ten minutes (2026-12-13). Best effort: a Hearth that can't
+        be reached finds out at its own next read, and the answer to the person never waits."""
+
+        async def tell() -> None:
+            try:
+                await self.hub.note_changed(areas)
+            except (HubUnavailable, HubRefused) as exc:
+                self.log.warning("hub.changed_not_told", why=type(exc).__name__)
+            except Exception as exc:  # noqa: BLE001 - a notice must never take a turn down
+                self.log.error("hub.changed_not_told", why=type(exc).__name__)
+
+        task = asyncio.get_running_loop().create_task(tell())
+        self._notices.add(task)
+        task.add_done_callback(self._notices.discard)
 
 
 def thinking_label(tool_name: str, titles: dict[str, str]) -> str:

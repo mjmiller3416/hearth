@@ -50,6 +50,14 @@ import type { VolumePayload, VolumeSchedule } from "@/lib/volume/types";
 const JSON_HEADERS = { "content-type": "application/json" } as const;
 /** How long a just-completed row keeps its Undo. */
 const UNDO_WINDOW_MS = 4500;
+/** How long a note stays on a row that has nothing left to tap (an Undo that didn't take). */
+const ROW_NOTE_MS = 6000;
+/**
+ * How long a meal marked cooked here is believed over a plan that still lists
+ * it (a read that hasn't caught up with the write). After that the plan wins:
+ * a screen stays open for days, and this is a bridge, not a second truth.
+ */
+const COOKED_SETTLE_MS = 30_000;
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });
@@ -76,7 +84,13 @@ export function useSchoolWeek(monday: string): UpstreamState<SchedulePayload> {
     () => getJson<SchedulePayload>(`/api/schedule?week=${monday}`),
     [monday],
   );
-  const state = useUpstream<SchedulePayload>(fetcher, { enabled: mounted, cacheKey: `/api/schedule?week=${monday}` });
+  // The week before stays up while the next one loads: SchoolView fades it
+  // (it tells the two apart by the payload's own `weekStart`).
+  const state = useUpstream<SchedulePayload>(fetcher, {
+    enabled: mounted,
+    cacheKey: `/api/schedule?week=${monday}`,
+    keepPrevious: true,
+  });
   useRefetchOn(monday, state.refetch, mounted);
   return state;
 }
@@ -172,14 +186,27 @@ export function useKidsChores(): KidsChores {
     [prune],
   );
 
+  const clearError = useCallback((key: string) => {
+    setErrors((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
+  /** Stop whatever this row was waiting on (its Undo window closing, a note clearing). */
+  const stopTimer = useCallback((key: string) => {
+    const timer = timers.current.get(key);
+    if (timer) clearTimeout(timer);
+    timers.current.delete(key);
+  }, []);
+
   const complete = useCallback(
     async (kidId: string, chore: KidChore) => {
       const key = `${kidId}:${chore.id}`;
-      setErrors((prev) => {
-        const next = new Map(prev);
-        next.delete(key);
-        return next;
-      });
+      stopTimer(key);
+      clearError(key);
       setOverrides((prev) => new Map(prev).set(key, { done: true, completionId: null }));
       windowRef.current.add(key);
       setUndoWindow(new Set(windowRef.current));
@@ -206,7 +233,7 @@ export function useKidsChores(): KidsChores {
         setErrors((prev) => new Map(prev).set(key, "Didn't save. Tap to try again."));
       }
     },
-    [refetch, closeWindow],
+    [refetch, closeWindow, clearError, stopTimer],
   );
 
   const undo = useCallback(
@@ -214,26 +241,42 @@ export function useKidsChores(): KidsChores {
       const key = `${kidId}:${chore.id}`;
       const completionId = overrides.get(key)?.completionId;
       if (!completionId) return;
-      const timer = timers.current.get(key);
-      if (timer) {
-        clearTimeout(timer);
-        timers.current.delete(key);
-      }
+      stopTimer(key);
+      clearError(key);
       // Optimistically return the row to outstanding until the poll agrees.
+      // The row's window stays open until Tada! has answered, so `prune` leaves
+      // this override alone meanwhile (closed first, it was pruned at once when
+      // the completion's own refetch hadn't landed, and the row flipped back
+      // and forth).
       setOverrides((prev) => new Map(prev).set(key, { done: false, completionId: null }));
-      closeWindow(key);
+      let undone = false;
       try {
-        await fetch("/api/tasks/undo", {
+        const res = await fetch("/api/tasks/undo", {
           method: "POST",
           headers: JSON_HEADERS,
           body: JSON.stringify({ completionId, memberId: kidId }),
         });
+        undone = res.ok;
       } catch {
-        // Best effort: the poll reconciles whatever actually happened.
+        // Not undone, as far as this screen knows: handled below.
       }
+      if (!undone) {
+        // Tada! refused or couldn't be reached (2026-12-13: the answer was never
+        // looked at, and the row then showed "to do" for as long as the page
+        // stayed open while Tada! had it done). Let go of the guess, so the row
+        // shows what the poll says, and say so on the row for a moment.
+        setOverrides((prev) => {
+          const next = new Map(prev);
+          next.delete(key);
+          return next;
+        });
+        setErrors((prev) => new Map(prev).set(key, "Couldn't undo that just now."));
+        timers.current.set(key, setTimeout(() => clearError(key), ROW_NOTE_MS));
+      }
+      closeWindow(key);
       void refetch();
     },
-    [overrides, refetch, closeWindow],
+    [overrides, refetch, closeWindow, clearError, stopTimer],
   );
 
   const columns = useMemo<KidChoreColumn[]>(() => {
@@ -288,6 +331,11 @@ export interface CleanSession {
   roomName: string | null;
   /** The ONE task Tada! picked, or null when caught up. Never a queue (D4). */
   task: SessionTask | null;
+  /**
+   * True from picking a room until that room's pick arrives. `task` is still
+   * the scope before it: show it faded, and it can't be completed.
+   */
+  switching: boolean;
   /** The task just completed here, lingering with its Undo. */
   justDone: { task: SessionTask; canUndo: boolean } | null;
   completions: Completion[];
@@ -334,16 +382,26 @@ export function useCleanSession(): CleanSession {
     };
   }, [roomId]);
 
-  const state = useUpstream<CleanData>(fetcher, { enabled: mounted, cacheKey: `clean:${roomId ?? ""}` });
+  // The scope before stays while a newly picked room loads: the rooms, the
+  // adult and done-today are the same for every scope, so the panel doesn't
+  // blank. Its task is not this room's, though (see `switching`).
+  const state = useUpstream<CleanData>(fetcher, {
+    enabled: mounted,
+    cacheKey: `clean:${roomId ?? ""}`,
+    keepPrevious: true,
+  });
   const { refetch, data } = state;
   // Re-scope at once on a room change rather than waiting for the next poll.
   useRefetchOn(roomId ?? "", refetch, mounted);
 
   const adult = data?.adult ?? null;
   const task = data?.task ?? null;
+  // Until the picked room's own answer is in, Done would complete a task from
+  // the scope before it (2026-12-13), for as long as Tada! took or failed.
+  const switching = state.isPrevious;
 
   const complete = useCallback(async () => {
-    if (!task || !adult) return;
+    if (!task || !adult || switching) return;
     setError(null);
     setCompleting({ task, completionId: null });
     try {
@@ -361,22 +419,28 @@ export function useCleanSession(): CleanSession {
       setCompleting(null);
       setError("Couldn't save that just now. Tap Done to try again.");
     }
-  }, [task, adult, refetch]);
+  }, [task, adult, switching, refetch]);
 
   const undo = useCallback(async () => {
     const c = completing;
     if (!c?.completionId || !adult) return;
     if (dwell.current) clearTimeout(dwell.current);
     setCompleting(null);
+    setError(null);
+    let undone = false;
     try {
-      await fetch("/api/tasks/undo", {
+      const res = await fetch("/api/tasks/undo", {
         method: "POST",
         headers: JSON_HEADERS,
         body: JSON.stringify({ completionId: c.completionId, memberId: adult.id }),
       });
+      undone = res.ok;
     } catch {
-      // Best effort: the poll reconciles whatever actually happened.
+      // Not undone, as far as this screen knows: said below.
     }
+    // The poll shows what Tada! really has either way; a refusal used to pass
+    // without a word, and the task just stayed under "done today".
+    if (!undone) setError("Couldn't undo that just now.");
     void refetch();
   }, [completing, adult, refetch]);
 
@@ -396,6 +460,7 @@ export function useCleanSession(): CleanSession {
     setRoomId,
     roomName: rooms.find((r) => r.id === roomId)?.name ?? null,
     task,
+    switching,
     justDone: completing
       ? { task: completing.task, canUndo: completing.completionId !== null }
       : null,
@@ -470,18 +535,35 @@ export interface MealPlan {
 
 export function useMealPlan(): MealPlan {
   const mounted = useMounted();
-  // Entries dropped by a "Mark cooked" tap, until the refetch reports them cooked.
-  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  // Entries dropped by a "Mark cooked" tap (and when, ms), until the plan itself
+  // reports them cooked.
+  const [hidden, setHidden] = useState<Map<string, number>>(new Map());
   const [error, setError] = useState<string | null>(null);
 
   const fetcher = useCallback(() => getJson<MealPlanPayload>("/api/meals"), []);
-  const state = useUpstream<MealPlanPayload>(fetcher, { enabled: mounted, cacheKey: "/api/meals" });
+  const state = useUpstream<MealPlanPayload>(fetcher, {
+    enabled: mounted,
+    cacheKey: "/api/meals",
+    // A meal marked cooked here stays hidden until a read of the plan agrees
+    // (cooked, or gone), or has disagreed for long enough to be believed. It
+    // used to come back as soon as the refetch after the write settled, even
+    // when that refetch had failed or been overtaken, with its Cooked button,
+    // asking to be marked again (2026-12-13).
+    onData: (payload) => {
+      const waiting = new Set(payload.meals.filter((m) => !m.isCompleted).map((m) => m.entryId));
+      const now = Date.now();
+      setHidden((prev) => {
+        const next = new Map([...prev].filter(([id, at]) => waiting.has(id) && now - at < COOKED_SETTLE_MS));
+        return next.size === prev.size ? prev : next;
+      });
+    },
+  });
   const { refetch } = state;
 
   const unhide = useCallback((entryId: string) => {
     setHidden((prev) => {
       if (!prev.has(entryId)) return prev;
-      const next = new Set(prev);
+      const next = new Map(prev);
       next.delete(entryId);
       return next;
     });
@@ -490,7 +572,8 @@ export function useMealPlan(): MealPlan {
   const cook = useCallback(
     async (meal: PlannedMeal) => {
       setError(null);
-      setHidden((prev) => new Set(prev).add(meal.entryId)); // vanish at once
+      const at = Date.now();
+      setHidden((prev) => new Map(prev).set(meal.entryId, at)); // vanish at once
       try {
         const res = await fetch("/api/meals/complete", {
           method: "POST",
@@ -498,11 +581,11 @@ export function useMealPlan(): MealPlan {
           body: JSON.stringify({ entryId: meal.entryId }),
         });
         if (!res.ok) throw new Error(`complete ${res.status}`);
-        await refetch();
+        void refetch(); // `onData` lets go of the entry once the plan says cooked
       } catch {
-        setError(`Couldn't mark ${meal.name} cooked just now. Try again.`);
-      } finally {
+        // It didn't take: put the meal back, with its button, and say so.
         unhide(meal.entryId);
+        setError(`Couldn't mark ${meal.name} cooked just now. Try again.`);
       }
     },
     [refetch, unhide],
@@ -584,11 +667,13 @@ export function useShoppingList(): ShoppingList {
         const result = (await res.json()) as AddShoppingItemResult;
         setNotice(noticeFor(result));
         setFresh(result.name.toLowerCase());
-        await refetch();
+        // Not waited for: the field is free for the next item as soon as this
+        // one is in (see AddItemBar, which gives the text back on a failure).
+        void refetch();
         return true;
       } catch {
-        // Keep what was typed so a retry is one tap.
-        setNotice({ tone: "error", text: "Couldn't add that just now. Try again." });
+        // Named, because the field may already hold the next item by now.
+        setNotice({ tone: "error", text: `Couldn't add ${name} just now. Try again.` });
         return false;
       } finally {
         setAdding(false);
@@ -784,7 +869,11 @@ export function useLightsSwitch() {
     if (busy) return;
     setBusy(true);
     setOptimistic(!anyOn);
-    await postLightsMode({ action: "toggle" });
+    // What the button says, not "toggle": the label comes from what Hearth last
+    // knew (it can be minutes old), while a toggle is decided from a fresh
+    // read. After "Penelope, lights off" the button still read "All off", and
+    // a tap turned the house on.
+    await postLightsMode({ action: anyOn ? "off" : "on" });
     await refetch();
     setOptimistic(null);
     setBusy(false);

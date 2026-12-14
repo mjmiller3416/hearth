@@ -84,9 +84,10 @@ export async function runTool(name: string, args: unknown, turnId: string | null
     const areas = [...new Set(tool.routes.map(areaOf).filter((a): a is string => a !== null))];
     if (areas.length > 0) {
       // A screen's turn hears it on its own stream. A turn the hub never saw
-      // (a puck's) has none, so every screen picks it up with its next timers poll.
-      if (turnId) addHubEvent(turnId, { type: "changed", areas });
-      else noteChanged(areas);
+      // (a puck's) has none, so every screen picks it up with its next timers
+      // poll; so does a turn that was stopped or had already ended when its
+      // tool finished (the change still happened, and the page showed the old list).
+      if (!turnId || !addHubEvent(turnId, { type: "changed", areas })) noteChanged(areas);
     }
   }
   return { found: true, ok: true, status: result.status, result: result.body };

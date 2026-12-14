@@ -129,6 +129,16 @@ began at a Voice PE puck (`docs/ember-satellite.md`): the bridge hears,
 answers and speaks those by itself, and reads this so Claude still knows the
 family's clock and who lives here.
 
+### `POST /api/ember/bridge/changed`
+
+Body: `{ "areas": ["lights"] }`. Answers `204` at once; `400` for any other
+area. The bridge changed something without one of Hearth's tools, so Hearth
+can't know: today only the lights, which the bridge works through Govee
+itself. Hearth reads every light again (about 1.5 seconds later, once Govee's
+own answer shows the change) and then stamps `lights` in the timers poll's
+`changed`, so the bar's switch and the Lights page catch up. Best effort: a
+bridge that can't reach Hearth carries on.
+
 ### `POST /api/ember/bridge/voices`
 
 Body: `{ "available": true, "ready_at": 6, "members": { "<key>": { "sentences": 7,

@@ -11,11 +11,13 @@ import base64
 import json
 import time
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ember_bridge.brain import BrainEvent
 from ember_bridge.config import Config
-from ember_bridge.turn import BARE_WAKE_REPLY, SORRY_LOST, SORRY_THINKING
+from ember_bridge.stt import SttError
+from ember_bridge.turn import BARE_WAKE_REPLY, SORRY_HEARING, SORRY_LOST, SORRY_MISSED, SORRY_THINKING
 from conftest import BREAK, DONE, BridgeThread, FakeBrain, FakeStt, reply, text
 from fake_hub import FakeHub
 from fake_voice import FakeVoice, tone
@@ -572,3 +574,271 @@ def test_the_note_for_a_name_that_is_not_in_the_words() -> None:
     assert "thought it heard your name" in unsure and "PASS" in unsure and "Never answer PASS" not in unsure
     assert "Never answer PASS here" in turn_note({"heard": "named", "device": "wall"})
     assert "Never answer PASS here" in turn_note({"device": "wall"})
+
+
+# ---------------------------------------------------------------------------- what a read-through found (2026-12-13)
+
+TIMER_TOOLS = [
+    {"name": "list_timers", "title": "List timers", "description": "What is running or ringing.", "input_schema": {"type": "object", "properties": {}}, "read_only": True},
+    {"name": "cancel_timer", "title": "Cancel a timer", "description": "Cancel a timer, or quiet one that is ringing.", "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}}, "read_only": False},
+]  # fmt: skip
+
+
+def with_timers(hub: FakeHub, timers: list[tuple[str, int]], cancel_works: bool = True) -> None:
+    """Hearth's timers, as its own tools answer: `(id, seconds until it ends)`, negative for
+    one that ended that long ago. One that ended under three minutes ago is ringing."""
+    hub.tools.extend(TIMER_TOOLS)
+    others = hub.tool_handler
+    now = datetime(2026, 12, 13, 22, 0, 0, tzinfo=timezone.utc)
+
+    def stamp(at: datetime) -> str:
+        return at.strftime("%Y-%m-%dT%H:%M:%S.000Z")  # as JavaScript writes it
+
+    def handler(name: str, arguments: dict[str, Any], turn_id: str | None) -> dict[str, Any]:
+        if name == "list_timers":
+            listed = [{"id": ident, "label": "", "endsAt": stamp(now + timedelta(seconds=ends)), "seconds": 600, "kind": "timer"} for ident, ends in timers]
+            return {"ok": True, "status": 200, "result": {"timers": listed, "now": stamp(now)}}
+        if name == "cancel_timer":
+            if cancel_works:
+                return {"ok": True, "status": 200, "result": {"cancelled": {"id": arguments.get("id")}}}
+            return {"ok": False, "status": 404, "error": "That timer isn't running any more."}
+        return others(name, arguments, turn_id)
+
+    hub.tool_handler = handler
+
+
+def calls(hub: FakeHub) -> list[tuple[str, dict[str, Any]]]:
+    return [(name, arguments) for name, arguments, _turn in hub.tool_calls]
+
+
+def test_stop_quiets_the_timer_that_is_ringing_and_leaves_the_music(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub)
+    # One rang 20 seconds ago, one has five minutes to go, one rang out long ago and is only listed.
+    with_timers(hub, [("tm_ringing", -20), ("tm_pasta", 300), ("tm_over", -400)])
+    brain = FakeBrain(lambda words: reply("Okay."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()) as bridge:
+        stop = hub.add_turn(audio_b64=recording("Penelope, stop!"), heard="named")
+        events = hub.wait_done(stop)
+        never = hub.add_turn(audio_b64=recording("Penelope, never mind."), heard="named")
+        hub.wait_done(never)
+        # Said in the listening after an answer, without her name: still about the ringing.
+        quiet = hub.add_turn(audio_b64=recording("be quiet"), heard="open")
+        hub.wait_done(quiet)
+        # The music named: the music's, timer or no timer.
+        music = hub.add_turn(audio_b64=recording("Penelope, stop the music"), heard="named")
+        hub.wait_done(music)
+        acted = set(bridge.bridge.acted)
+
+    assert brain.asked == [] and voice.speaks == []
+    quieted = [("list_timers", {}), ("cancel_timer", {"id": "tm_ringing"})]
+    assert calls(hub) == [*quieted, *quieted, *quieted, ("control_music", {"action": "pause"})], "never the one still running"
+    assert events[-1] == {"type": "done", "spoken": False, "expects_reply": False}
+    assert {stop, never, quiet, music} <= acted
+
+
+def test_stop_with_no_timer_ringing_is_still_the_musics(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub)
+    with_timers(hub, [("tm_pasta", 300), ("tm_over", -400)])
+    brain = FakeBrain(lambda words: reply("Okay."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        stop = hub.add_turn(audio_b64=recording("Penelope, stop"), heard="named")
+        hub.wait_done(stop)
+        never = hub.add_turn(audio_b64=recording("Penelope, never mind"), heard="named")
+        hub.wait_done(never)
+
+    assert brain.asked == [] and voice.speaks == []
+    assert calls(hub) == [("list_timers", {}), ("control_music", {"action": "pause"}), ("list_timers", {})], "a running timer is never cancelled"
+
+
+def test_a_ringing_timer_that_will_not_stop_is_claudes_to_explain(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub)
+    with_timers(hub, [("tm_ringing", -5)], cancel_works=False)
+    brain = FakeBrain(lambda words: reply("I couldn't stop the timer."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        stop = hub.add_turn(audio_b64=recording("Penelope, stop"), heard="named")
+        hub.wait_done(stop)
+
+    assert [words for _c, words in brain.asked] == ["stop"] and hub.said(stop) == "I couldn't stop the timer."
+    assert ("control_music", {"action": "pause"}) not in calls(hub), "the music is not paused in its place"
+
+
+class StubTv:
+    """A paired TV that takes every button."""
+
+    def __init__(self) -> None:
+        self.pressed: list[str] = []
+
+    async def press(self, button: Any, times: Any = 1) -> dict[str, Any]:
+        self.pressed.append(str(button))
+        return {"pressed": button}
+
+    async def set_power(self, on: bool) -> dict[str, Any]:
+        self.pressed.append("power")
+        return {"on": on}
+
+
+class StubLights:
+    """Lights that switch, all but the ones named in `broken`."""
+
+    configured = True
+
+    def __init__(self) -> None:
+        self.broken: list[str] = []
+        self.asked: list[tuple[list[str], bool]] = []
+
+    async def set_power(self, wanted: Any, on: bool) -> dict[str, Any]:
+        self.asked.append((list(wanted), on))
+        return {"changed": ["Kitchen 1"], "failed": [{"name": name, "why": "It didn't answer."} for name in self.broken]}
+
+    async def aclose(self) -> None:
+        pass
+
+
+def test_a_shows_line_overheard_never_presses_the_tvs_buttons(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    tv, lights = StubTv(), StubLights()
+    brain = FakeBrain(lambda words: reply("PASS"))
+    with BridgeThread(config, brain=brain, stt=FakeStt(), govee=lights, before=lambda bridge: setattr(bridge.registry, "tv", tv)):
+        # In the listening after an answer, from the TV itself.
+        line = hub.add_turn(audio_b64=recording("pause the movie"), heard="open")
+        hub.wait_done(line)
+        off = hub.add_turn(audio_b64=recording("turn off the TV"), heard="open")
+        hub.wait_done(off)
+        # The detector heard her name where the words don't show it, and a command follows
+        # some stray words: only music and volume are taken on such a guess.
+        guess = hub.add_turn(audio_b64=recording("America, pause the movie"), heard="named")
+        hub.wait_done(guess)
+        lamp = hub.add_turn(audio_b64=recording("Melody, turn off the kitchen lights"), heard="named")
+        hub.wait_done(lamp)
+        never = hub.add_turn(audio_b64=recording("no, don't stop"), heard="named")
+        events = hub.wait_done(never)
+
+    assert tv.pressed == [] and lights.asked == [] and voice.speaks == [], "nothing pressed, switched or said"
+    assert hub.tool_calls == [], "and the music was not paused by \"don't stop\""
+    assert [words for _c, words in brain.asked] == [
+        "pause the movie", "turn off the TV", "America, pause the movie", "Melody, turn off the kitchen lights", "no, don't stop",
+    ]  # fmt: skip
+    assert events == [{"type": "done", "spoken": False, "expects_reply": False}]
+
+
+def test_lights_that_only_partly_switched_are_not_answered_okay(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    lights = StubLights()
+    brain = FakeBrain(lambda words: reply("The second kitchen light didn't answer."))
+    with BridgeThread(config, brain=brain, stt=FakeStt(), govee=lights):
+        fine = hub.add_turn(audio_b64=recording("Penelope, turn the kitchen lights off"), heard="named")
+        hub.wait_done(fine)
+        lights.broken = ["Kitchen 2"]
+        partly = hub.add_turn(audio_b64=recording("Penelope, turn the kitchen lights on"), heard="named")
+        hub.wait_done(partly)
+
+    assert hub.said(fine) == "Okay." and hub.said(partly) == "The second kitchen light didn't answer."
+    assert [words for _c, words in brain.asked] == ["turn the kitchen lights on"], "Claude names the ones that failed"
+    assert lights.asked == [(["kitchen lights"], False), (["kitchen lights"], True)]
+
+
+def test_a_pass_with_a_reason_after_it_is_still_a_pass(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    def script(words: str) -> list[Any]:
+        if "homework" in words:
+            return reply("PASS", " (that sounded", " like the TV)")
+        if "dishes" in words:
+            return reply("**PA", "SS**. Not for me.")
+        if "mumble" in words:
+            return reply("PASS - I couldn't tell what that was.")
+        return reply("Pass", " the salt", " is what I heard.")
+
+    with BridgeThread(config, brain=FakeBrain(script), stt=FakeStt()) as bridge:
+        chatter = hub.add_turn(audio_b64=recording("did you finish your homework"), heard="open")
+        first = hub.wait_done(chatter)
+        more = hub.add_turn(audio_b64=recording("whose turn is it to do the dishes"), heard="open")
+        second = hub.wait_done(more)
+        # Said to her by name: the word and its reason are never read out; she says she missed it.
+        named = hub.add_turn(audio_b64=recording("Penelope, mumble mumble"), heard="named")
+        hub.wait_done(named)
+        # A real sentence that only begins with the word is hers to say.
+        salt = hub.add_turn(audio_b64=recording("Penelope, what did you just hear"), heard="named")
+        hub.wait_done(salt)
+        passed = set(bridge.bridge.passed)
+
+    quiet = [{"type": "done", "spoken": False, "expects_reply": False}]
+    assert first == quiet and second == quiet and {chatter, more} <= passed
+    assert hub.said(named) == SORRY_MISSED and named not in passed
+    assert hub.said(salt) == "Pass the salt is what I heard."
+    assert [s["text"] for s in voice.speaks] == [SORRY_MISSED, "Pass the salt is what I heard."]
+
+
+class SpeaksFirstBrain(MusicBrain):
+    """Claude, saying a word before it starts the music, and a sentence after."""
+
+    async def ask(self, turn: dict[str, Any], words: str, context: Any) -> Any:
+        self.asked.append((str(turn.get("conversation")), words))
+        yield BrainEvent("text", text="Sure thing, one moment.")
+        yield BrainEvent("break")
+        yield BrainEvent("tool", tool=self.tool)
+        await self.registry_of().run(context, self.tool, self.arguments)
+        yield BrainEvent("text", text=self.sentence)
+        yield BrainEvent("break")
+        yield BrainEvent("done", ok=True)
+
+
+def test_music_started_after_she_has_begun_to_speak_ends_the_ordinary_way(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    with_music(hub)
+    holder: dict[str, Any] = {}
+    brain = SpeaksFirstBrain(lambda: holder["bridge"].registry, "play_music", {"query": "Oasis"}, "Here is Oasis.")
+    with BridgeThread(config, brain=brain, stt=FakeStt(), before=lambda bridge: holder.update(bridge=bridge)) as bridge:
+        played = hub.add_turn(audio_b64=recording("Penelope, play some Oasis"), heard="named")
+        events = hub.wait_done(played)
+        acted = set(bridge.bridge.acted)
+
+    # What was on its way to the screen is finished, not cut off and then called "nothing said".
+    assert hub.said(played) == "Sure thing, one moment. Here is Oasis."
+    assert [s["text"] for s in voice.speaks] == ["Sure thing, one moment.", "Here is Oasis."]
+    assert events[-1] == {"type": "done", "spoken": True, "expects_reply": False} and played not in acted
+
+
+def test_a_recording_that_was_not_for_her_is_not_kept(hub: FakeHub, voice: FakeVoice, config: Config, tmp_path: Any) -> None:
+    folder = tmp_path / "usage"
+    with BridgeThread(replace(config, usage_dir=str(folder), usage_days=30), brain=FakeBrain(), stt=FakeStt()):
+        chatter = hub.add_turn(audio_b64=recording("I think we should leave around three."), wake=True)
+        assert hub.wait_done(chatter) == [{"type": "ignored"}]
+        asked = hub.add_turn(audio_b64=recording("Penelope, what is two plus two?"), wake=True)
+        hub.wait_done(asked)
+
+    (day,) = list(folder.iterdir())
+    ignored, answered = (json.loads(line) for line in (day / "log.jsonl").read_text().splitlines())
+    # A screen listening for her name sent it and it was other people's talk: that it happened
+    # is kept, the sound and the words are not.
+    assert ignored["id"] == chatter and ignored["outcome"] == "ignored"
+    assert "audio" not in ignored and "transcript" not in ignored and "leave around three" not in json.dumps(ignored)
+    assert answered["outcome"] == "answered" and (day / answered["audio"]).read_bytes() == b"Penelope, what is two plus two?"
+    assert [path.name for path in day.iterdir() if path.suffix == ".wav"] == [answered["audio"]]
+
+
+class DeafStt:
+    """A speech model that can make nothing of any recording."""
+
+    async def transcribe(self, data: bytes) -> str:
+        raise SttError("RuntimeError")
+
+
+def test_a_turn_that_came_to_nothing_or_failed_tells_the_puck_not_to_listen_on(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """A puck that relayed a turn listens on after it unless the turn is in `acted` or
+    `passed`. After a false wake with no words in it that held the music down for six more
+    seconds, and after an error it recorded the wall saying sorry."""
+    failing = FakeBrain(lambda words: [BrainEvent("done", ok=False, error="rate_limit")] if "broken" in words else reply("Four."))
+    with BridgeThread(config, brain=failing, stt=FakeStt()) as bridge:
+        nothing = hub.add_turn(audio_b64=recording("Penelope."), heard="named")
+        nothing_events = hub.wait_done(nothing)
+        failed = hub.add_turn(audio_b64=recording("Penelope, something broken"), heard="named")
+        failed_events = hub.wait_done(failed)
+        answered = hub.add_turn(audio_b64=recording("Penelope, what is two plus two"), heard="named")
+        hub.wait_done(answered)
+        acted = set(bridge.bridge.acted)
+    with BridgeThread(config, brain=FakeBrain(), stt=DeafStt()) as bridge:
+        unheard = hub.add_turn(audio_b64=recording("static"), heard="named")
+        unheard_events = hub.wait_done(unheard)
+        acted |= set(bridge.bridge.acted)
+
+    # What the screen is told is as before; only the puck's listening changes.
+    assert nothing_events == [{"type": "done", "spoken": False, "expects_reply": False}]
+    assert failed_events[-1] == {"type": "error", "message": SORRY_THINKING}
+    assert unheard_events == [{"type": "error", "message": SORRY_HEARING}]
+    assert {nothing, failed, unheard} <= acted and answered not in acted, "an answer is still listened on after"

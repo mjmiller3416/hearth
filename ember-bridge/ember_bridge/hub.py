@@ -18,7 +18,18 @@ DEFAULT_WAIT_SECONDS = 25
 
 
 class HubUnavailable(Exception):
-    """The hub couldn't be reached, or answered with a server error. Worth trying again."""
+    """The hub couldn't be reached, or answered with a server error. Worth trying again.
+
+    `reached` says whether the request may have got through to Hearth: False when it
+    certainly did not (no connection was made, or the host's own 502/503 answered while
+    Hearth restarted, or Hearth turned it away with 429), True when it may have (it was
+    sent and the answer was slow, lost or a 500). A caller about to repeat something that
+    isn't safe to do twice, or to say that something "was not done", reads it.
+    """
+
+    def __init__(self, message: str = "", *, reached: bool = True) -> None:
+        super().__init__(message)
+        self.reached = reached
 
 
 class HubRefused(Exception):
@@ -66,9 +77,10 @@ class HubClient:
         try:
             response = await self._client.request(method, self.base_url + path, headers=headers, **options)
         except httpx.HTTPError as exc:
-            raise HubUnavailable(type(exc).__name__) from exc
+            never_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            raise HubUnavailable(type(exc).__name__, reached=not never_sent) from exc
         if response.status_code >= 500 or response.status_code == 429:
-            raise HubUnavailable(f"HTTP {response.status_code}")
+            raise HubUnavailable(f"HTTP {response.status_code}", reached=response.status_code not in (429, 502, 503))
         return response
 
     async def next_turn(self, wait: int = DEFAULT_WAIT_SECONDS) -> dict[str, Any] | None:
@@ -79,9 +91,12 @@ class HubClient:
         if response.status_code != 200:
             raise HubRefused(response.status_code, _error_text(response))
         try:
-            turn = response.json().get("turn")
+            body = response.json()
         except ValueError as exc:
             raise HubUnavailable("the hub's answer wasn't JSON") from exc
+        # JSON that isn't an object (a list, a number) is no turn either: `.get` on it was an
+        # AttributeError nobody catches, which ended the bridge (2026-12-13).
+        turn = body.get("turn") if isinstance(body, dict) else None
         if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
             raise HubUnavailable("the hub's answer held no turn")
         return turn
@@ -98,9 +113,10 @@ class HubClient:
         if response.status_code != 200:
             raise HubRefused(response.status_code, _error_text(response))
         try:
-            return response.json().get("cancelled") is True
+            body = response.json()
         except ValueError:
             return False
+        return isinstance(body, dict) and body.get("cancelled") is True
 
     async def list_tools(self) -> list[dict[str, Any]]:
         """Every Hearth tool Ember may use: `name`, `title`, `description`, `input_schema`, `read_only`."""
@@ -108,9 +124,12 @@ class HubClient:
         if response.status_code != 200:
             raise HubRefused(response.status_code, _error_text(response))
         try:
-            tools = response.json().get("tools")
+            body = response.json()
         except ValueError as exc:
             raise HubUnavailable("the hub's tool list wasn't JSON") from exc
+        if not isinstance(body, dict):
+            raise HubUnavailable("the hub's tool list wasn't an object")
+        tools = body.get("tools")
         return [t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)] if isinstance(tools, list) else []
 
     async def household(self) -> dict[str, Any] | None:
@@ -208,14 +227,25 @@ class HubClient:
             return {"wanted": False, "ended": "over"}
         return body if isinstance(body, dict) else {"wanted": False, "ended": "over"}
 
-    async def post_face_presence(self, member: str | None, several: bool) -> None:
+    async def post_face_presence(self, member: str | None, several: bool) -> int | None:
         """Tell Hearth who is in front of the wall now (a member's key, several people, or
-        nobody). Hearth passes it to the wall screens."""
+        nobody). Hearth passes it to the wall screens.
+
+        Returns how many wall screens were told (Hearth's `told`): 0 means none was listening
+        just then, so the caller says it again. None when Hearth didn't say."""
         response = await self._request(
             "POST", "/api/ember/bridge/faces/presence", json={"member": member, "several": several}, timeout=10.0
         )
         if response.status_code not in (200, 204):
             raise HubRefused(response.status_code, _error_text(response))
+        if response.status_code == 204:
+            return None
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        told = body.get("told") if isinstance(body, dict) else None
+        return told if isinstance(told, int) and not isinstance(told, bool) else None
 
     async def post_face_book(self, summary: dict[str, Any]) -> None:
         """Tell Hearth who has taught the wall their face (counts only; FaceBook.summary)."""
@@ -275,9 +305,10 @@ class HubClient:
         if response.status_code != 200:
             raise HubRefused(response.status_code, _error_text(response))
         try:
-            screens = response.json().get("screens")
+            body = response.json()
         except ValueError:
             return 0
+        screens = body.get("screens") if isinstance(body, dict) else None
         return screens if isinstance(screens, int) else 0
 
     async def relay_turn(
@@ -332,3 +363,14 @@ class HubClient:
     async def relay_stop(self, turn_id: str) -> None:
         """The person stopped it at the puck: the screen stops too."""
         await self._request("DELETE", f"/api/ember/bridge/relay/{turn_id}", timeout=5.0)
+
+    # ------------------------------------------------------------------ what the bridge changed itself
+
+    async def note_changed(self, areas: list[str]) -> None:
+        """Tell Hearth the bridge changed something without one of Hearth's tools: the lights,
+        which it works through Govee itself. Hearth then reads them again and its screens catch
+        up (the bar's switch went on saying "All off" after "Penelope, lights off"). A Hearth
+        from before this route answers 404, which is fine: nothing depends on it."""
+        response = await self._request("POST", "/api/ember/bridge/changed", json={"areas": areas}, timeout=5.0)
+        if response.status_code not in (204, 404):
+            raise HubRefused(response.status_code, _error_text(response))

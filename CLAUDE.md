@@ -26,7 +26,8 @@ Run from PowerShell, or from WSL as
 - `npm run check:auth`: fails if a `(protected)` page doesn't call
   `requireAuthorizedPage()` first, or a route handler doesn't open with
   `requireDevice()` (`requireMcpAccess()` for `/api/mcp`; public routes are the
-  explicit list in `scripts/check-route-guards.mjs`).
+  explicit list in `scripts/check-route-guards.mjs`), or a route file has no
+  handler the check recognises (written another way, it used to pass unread).
 - `npm run check:mcp`: fails if a route method under `src/app/api` has no MCP
   tool (`routes` in `src/lib/mcp/tools.ts`) and isn't in `UNCOVERED_ROUTES`.
 - `npm run test:home-base`: the Home Base feed end to end (:3918, mocks plus a fake
@@ -99,6 +100,11 @@ Run from PowerShell, or from WSL as
   `src/lib/<area>/actions.ts` (calendar, tada, spoon, tandem, allowance),
   returning an `ActionResult` (`src/lib/action.ts`) that both the route and the
   MCP tool use. Put new logic in an action, not the route.
+- State that must be one per process goes on `globalThis`, never in a
+  module-level `let`: the build gives `src/instrumentation.ts` (the light
+  schedules' loop) its own copy of every module it imports, so a module-level
+  write queue or cache there is a second one (found 2026-12-13 in
+  `govee/schedules.ts` and `settings/dataDir.ts`).
 - `src/lib/<upstream>/`: `client.ts` (server-only HTTP + snake→camel
   normalization), `config.ts` (env checks), `mock.ts` (dev data), `types.ts`
   (shared with client views). Upstream tokens never reach the browser. Every
@@ -107,20 +113,47 @@ Run from PowerShell, or from WSL as
   route open until the browser gives up.
 - Calendar reads: a calendar that fails to read is served from its last good
   copy and reported (`getEventsWithStatus`); `getEvents` throws only when every
-  calendar failed. Date-only bounds and all-day events are HOUSEHOLD-zone
-  midnights (`boundary` in the calendar route, `overlaps` in
+  calendar failed AND there is nothing in memory or the freshest copy is over
+  five minutes old (`HELD_COPY_MAX_MS`, 2026-12-13: with Google down for hours
+  the wall went on answering 200 from the last sync and nothing said so). A
+  copy's age is the store's `readAt`; `lastSyncAt` is only the sync throttle
+  (a write sets it to 0). Date-only bounds and all-day events are
+  HOUSEHOLD-zone midnights (`boundary` in the calendar route, `overlaps` in
   `google/calendar.ts`); Railway's clock is UTC, which once moved an all-day
-  event to the day before.
+  event to the day before. `zonedWallToUtc` is two-pass: one pass put times
+  on a clock-change Sunday an hour out (a 6:30 alarm at 7:30); a wall time in
+  the skipped hour maps to the later one.
+- Code that is handed real `{calendarId, eventId}` must look at
+  `getSourceFields().hearthGroupId` and act on the GROUP when there is one:
+  the connector's `list_events` gives out every copy's real ids, and editing
+  or deleting one copy by them left the others behind (2026-12-13).
+  `eventRepeats` is three-valued: only `false` lets `delete_event` delete
+  without `whole_series`; `null` (couldn't check) answers 502 and deletes
+  nothing. Deleting a group no calendar holds is a 404 (the wall's `remove`
+  treats that as done). In the mock, event ids `mock-series` (repeats) and
+  `mock-unreachable` (throws) are reserved for the tests.
+- Log an upstream error with `forLog(err)` (`src/lib/action.ts`): a timeout is
+  a DOMException, and printing one whole wrote ~35 lines per slow upstream.
 - One hook per source in `src/hooks/useHub.ts` (chores, cleaning, meals,
   shopping, school) and `useCalendarEvents.ts`: polling plus the optimistic
   writes. Today's cards and the full pages use the SAME hooks, so add behavior
   there, not in a view. They poll with `useUpstream` (keeps last good data,
   stale after two failures, refetches when the page becomes visible; `onData`
-  is where optimistic state is retired).
+  is where optimistic state is retired). Its data is tagged with the
+  `cacheKey` it was fetched under and is only returned under that key
+  (2026-12-13: the next month was drawn from this month's events, and a
+  cleaning room's Done completed another room's task). A hook whose key
+  changes passes `keepPrevious` and gets `isPrevious` while the new key
+  loads: the calendar and the cleaning session expose it as `switching` (the
+  view fades, Done is off), School fades by the payload's own week. A first
+  load that fails is tried again after 5 s (`FIRST_RETRY_MS`).
 - `src/components/ui/`: the shared pieces. `Tile` (tones: glass, ocean, sun,
   grape, leaf, paper) with `SourceGate` (the loading / not connected / can't
   reach states every source shares), `Sheet` (the one overlay, always paper:
-  bottom sheet on a phone, centered on a wide screen),
+  bottom sheet on a phone, centered on a wide screen; it portals itself to
+  `<body>` since 2026-12-13, so a caller inside a tile or a Pager needn't;
+  `SheetBody`'s `className` is the outer box, `contentClassName` the
+  children's box, which follows the Pager's block-layout rule),
   `Button`/`Segmented`/`Toggle`, `Avatar`, `Page`, `Keypad`.
 - The Chores page (redesigned 2026-12-13, Mitchell via Penelope: "boring and plain"):
   each kid is a card in their member color (`KidChoreBoard`: picture tiles to tap,
@@ -143,7 +176,14 @@ Run from PowerShell, or from WSL as
   `src/lib/prefs.ts`. `useDeviceClass()` returns `wall` (large, touch-only),
   `phone` or `personal`; only a wall uses the in-app `OnScreenKeyboard`
   (`useTouchWall()`), returns to Today when idle and dims at night
-  (`src/components/app/ScreenKeepers.tsx`).
+  (`src/components/app/ScreenKeepers.tsx`). That class is partly a guess (any
+  large touch-only browser gets `wall`), right for layout and the keyboard.
+  What only the household's one wall may do (speak a puck's answers, switch to
+  whoever the camera sees, keep the Bluetooth speaker awake, take the tablet's
+  volume levels) asks `useChosenWall()` / `isChosenWall()` instead: true only
+  where `hearth.device` is STORED as `wall` (2026-12-13; a guessed wall
+  answered for the puck out of its own speakers). The real wall has it stored
+  (checked on the tablet that day); a reset tablet needs it set again.
 
 ## Personal pages (Home under a lens)
 
@@ -189,7 +229,10 @@ Run from PowerShell, or from WSL as
   undefined on the wall. So on the wall "off" is a black page on a lit panel
   unless Fully's own sleep settings do more.
 - A touch wakes it for two minutes. Things that happen without a touch call
-  `wakeScreen()` (a timer ringing, Ember answering to its name).
+  `wakeScreen()` (a timer ringing, Ember answering to its name); one that
+  comes before the black is up counts as use, like a touch. The black also
+  waits for idle holds (`idleHoldLeft()`, each hold's own cap after the last
+  use), so it doesn't come up over an answer or a recipe.
 - It never goes dark under a hand. On 2026-12-08 Mitchell switched the schedule
   on at 10:30 PM, the default hours (10 PM to 6 AM) began at once and he could
   not wake the wall. Since then the black waits until the screen has gone
@@ -248,6 +291,13 @@ Run from PowerShell, or from WSL as
   the microphone (`MicError.blocked`; a kiosk WebView does unless its app
   allows it) sets `micBlocked` in the store, only once the page has been
   touched, and Settings then says a setting is in the way, not a missing tap.
+  The microphone is let go when her panel closes (`releaseMic`, 2026-12-13:
+  it stayed on after every answer until the page reloaded); code that needs it
+  open holds a turn or `sampling`. A turn that said nothing (the music did it,
+  a PASS, `ignored`) closes the panel at once. Nothing waits on sound without
+  a limit: `SpeechPlayer.whenIdle()`, `unlock()` and `speakLocally()` are all
+  bounded (a context that isn't running never ends what is queued, and the
+  turn, the ducked music and the waiting puck hung on it).
 - `Permissions-Policy` in `next.config.ts` allows `microphone=(self)`.
   No screen listens for her name itself (the per-screen "Listen for
   Penelope" switch was removed 2026-12-13, Mitchell: the puck does it); a
@@ -255,7 +305,11 @@ Run from PowerShell, or from WSL as
 - Timers (`timers.json` in the data dir) are Hearth's own and work without the
   bridge: `/api/ember/timers`, the connector's `set_timer`/`list_timers`/
   `cancel_timer`, `TimersProvider` in `AppShell` (one poll for the chip and the
-  alarm), server time used for the countdown.
+  alarm), server time used for the countdown. Stop quiets the screen at once
+  (`dismissed` in `Timers.tsx`) and the DELETE is retried for about two
+  minutes (404 = already gone); it used to ring on under the finger while
+  Hearth restarted. After a ring the timers are read again at 1, 2.5 and 5 s
+  (`SETTLE_AT_MS`) to pick up the room's level coming back down.
 - Ember must never get the account's claude.ai connectors, an API key, the
   allowance or the photos. Its tool set is closed: Hearth's tools, the lights,
   the TV (power, buttons, apps), web search, and `send_request` (2026-12-12), which only
@@ -311,7 +365,17 @@ Run from PowerShell, or from WSL as
   no wall open the puck answers by itself. See `docs/ember-satellite.md` 9.1. Hearth restarting (a deploy, a few 502s) no longer sends the
   answer to the puck: the wake and the hand-over are tried again for
   `RELAY_HUB_RETRY_SECONDS` (15), "no screen" included while the wall's page
-  reconnects.
+  reconnects. The hand-over is repeated only when it can't have arrived
+  (`HubUnavailable.reached` false); after one that may have, the puck answers
+  by itself (and the wall too, if Hearth did take it: the relay route has no
+  way to know a repeat). A run has two limits: `MAX_RUN_SECONDS` (240) until a
+  screen has the question, `RELAY_MAX_SECONDS` (900) after, because a long
+  answer is the wall's time, not the run's. In the hub (`hub.ts`, 2026-12-13): a relayed turn keeps its
+  audio for every reader (two walls each get the whole answer; an ordinary
+  turn's audio is still blanked once sent), and how long the wall has to
+  report `played` is measured from when the speech sent so far would END
+  (`saidBy`), not from `done`: a long answer was called "ended, unplayed"
+  while the wall was still saying it.
 - **The home server hears for the puck** (`"hearing": "server"` on a
   satellite, 2026-12-12; Mitchell: "I want the interaction to feel like
   Alexa". The puck's own wake word missed a third of the time in ordinary
@@ -360,8 +424,13 @@ Run from PowerShell, or from WSL as
   and the sender are in `~/.config/penelope-requests/config.json`, never in
   the repo. `request-box/README.md` has the rest. `box pause` moves waiting
   requests to `held/` beside the inbox (a paused request left in the inbox
-  made the watching unit start the job over and over); `box check` signs in
-  to the mail account without sending. `tests/test_e2e_real.py` checks that
+  made the watching unit start the job over and over; any run that finds the
+  box not paused puts them back); `box check` signs in
+  to the mail account without sending. The email's subject goes in a file
+  (`--subject-file`): it is made of the family's words, which don't belong
+  inside a shell's quotes. A job whose run was cut off (restart) is finished
+  by the next run: waited for if its session is still at work, else the
+  stand-in email and the alert. `tests/test_e2e_real.py` checks that
   the real model writes a request down with the tool.
 - **What the family's first evening changed** (2026-12-13, from their own
   tests: "pass" said aloud five times, "what time is it" answered with
@@ -385,8 +454,16 @@ Run from PowerShell, or from WSL as
     Whole-utterance patterns only; anything more ("play some Oasis", "the
     lights" with no room) is Claude's. When the detector heard the name but
     the transcript doesn't show it, up to three stray words in front are
-    dropped, for the silent kinds only (`match_tail`). Overheard words get
-    music, volume and lights only. A failed one falls through to Claude.
+    dropped, for the silent kinds only (`match_tail`: music and volume,
+    `SILENT_KINDS`; a dropped "not"/"don't" means no quick command at all).
+    Overheard words get music, volume and lights only, never the TV
+    (`DEVICE_KINDS`: a show's "turn off the TV" must not press its buttons).
+    A failed one falls through to Claude, and so does a lights command that
+    switched only some. A percent is taken as said ("volume 10 percent" was
+    full volume). "Stop", "quiet", "enough", "never mind" while a timer rings
+    quiet the timer and leave the music (`_quiet_ringing`: `list_timers`, then
+    `cancel_timer` by id for those that ended under `RING_FOR_SECONDS` ago;
+    keep that in step with `RING_FOR_MS`).
   - **Music without a word**: a turn whose only tool calls were `play_music` /
     `control_music` and all worked ends with `done spoken:false` at Claude's
     first word (`_music_did_it`); `queue: true` and failures are still said.
@@ -396,7 +473,15 @@ Run from PowerShell, or from WSL as
   - **"Pass" is never said**: the start of EVERY reply is held back until it
     can't be the pass word. Overheard words: silence, as before. Words said to
     her: "Sorry, I didn't catch that." The turn note tells Claude it may not
-    pass on those.
+    pass on those. A reply whose first word is capital `PASS` with a reason
+    after it ("PASS (that sounded like the TV)") is a pass too.
+  - **Not done twice** (2026-12-13 review): a Hearth tool call that went out
+    and got no answer (`HubUnavailable.reached`, false only for a refused
+    connection or a 429/502/503) is told to Claude as "may or may not have
+    happened, don't try again", not "NOT done"; the CLI is not restarted for a
+    second try once the turn has called a tool; a puck's hand-over is retried
+    only when it can't have arrived. `Parts.acted` also holds turns that came
+    to nothing or ended in an error, so the puck doesn't listen on after them.
   - **Speech to text on the graphics card** (`stt_device: "cuda"`):
     large-v3-turbo in front of small.en, which stays loaded as the fallback
     (card busy or gone: a warning, the CPU answers, retry in 5 min). 0.12 s a
@@ -422,6 +507,9 @@ Run from PowerShell, or from WSL as
     step over is sent), and the puck's dial does the same: the bridge follows
     the puck's own volume number, applies each change to the tablet and sets
     the number back to the tablet's level, so the ring shows the real level.
+    Which report is the echo of a number the bridge set is matched by value
+    for `DIAL_ECHO_SECONDS` (3; `_puck_expected` is a list): any report used
+    to clear the one expected number, and the echo then moved the wall.
     The password is in the address: `wall.py` never logs an address or an
     exception's text. Without `wall_file` (or the tablet unreachable) volume
     is Spotify's own, as before; so it is while the music was last sent to a
@@ -473,7 +561,10 @@ Run from PowerShell, or from WSL as
   none (`listen_for(())`, kept in the puck's flash) until 90 s after the last
   sample, then back. A reconnect, or the bridge stopping, sets the wake word
   again. Before this every "Penelope" in the training woke the puck and the
-  wall.
+  wall. What is put back is `Satellite._own_wake_words` (the configured word
+  if the firmware has it, else what it had, else the firmware's first), and a
+  hush is skipped when nothing could be put back: a puck must never be left
+  with no wake word.
 - **The wall switches to whoever is in front of it** (2026-12-13, Mitchell: "camera would
   detect motion, determine who's there, swap to their page"; he and Maryann are fine with
   the kids' faces being learned). The bridge runs the tablet's camera in three modes Hearth
@@ -487,9 +578,14 @@ Run from PowerShell, or from WSL as
   - **Watch**: `FaceSwitch` (`ScreenKeepers.tsx`, walls only, `hearth.faceSwitch` "off" to
     stop) posts `{action:"watch"}` every 20 s while the screen is visible and not in its off
     hours; Hearth watches for 45 s per ask, and only once someone is taught. One look a
-    second; the same person in 2 of 3 looks, or two faces (the family view), or nobody for
-    45 s is posted to `/api/ember/bridge/faces/presence` and sent to wall screens as a relay
-    `presence` message. The wall sets the lens and goes to Today, unless it was touched in
+    second; the same person in 2 of 3 looks, or two faces (the family view), or the named
+    person not seen for 45 s (nobody, or only a face it doesn't know: until 2026-12-13 a
+    stranger kept the last person's page up)
+    is posted to `/api/ember/bridge/faces/presence` and sent to wall screens as a relay
+    `presence` message. Hearth answers `told` (screens listening); at 0 the bridge says it
+    again every 3 s, and a wall whose relay stream opens meanwhile is handed it once
+    (`takeUntoldFacePresence`; never a word a screen already heard, or a reconnect would
+    send someone back to Today). The wall sets the lens and goes to Today, unless it was touched in
     the last 20 s or something holds the idle reset (`idleHeld()`); it clears only a lens the
     camera chose, and holds the idle return while that person stays (30 min cap).
     `faces.presence` journal lines carry every member's score.
@@ -509,10 +605,22 @@ Run from PowerShell, or from WSL as
     refused_N / mode_changed / error; `unreachable` = readings lost to a restart).
   - Hearth never gets a picture or a print; `faces.ts` keeps only known fields and writes
     the running check/teaching, the counts and pending forgets to `camera-check.json`, so a
-    deploy doesn't end them. `[faces]` lines in Railway's deploy log. A bridge from before
+    deploy doesn't end them (the file is never written before a read of it has worked: one
+    failed read at first use once wiped pending forgets). `[faces]` lines in Railway's deploy log. A bridge from before
     the modes sends no `have`: it is treated as waiting while idle. Face data is never a
     connector tool (`UNCOVERED_ROUTES`). First looks 2026-12-13: a face at the wall ~80-100
     px wide (a quarter of the picture), score 0.9.
+  - What the 2026-12-13 review fixed in the bridge's half (`faces.py`): the camera's state is
+    on / off / unknown, a failed tablet call leaves it unknown and "off" is sent again every
+    30 s while idle (a failed "off" was never retried); `Bridge._shutdown` calls
+    `faces.camera_off()` before the tablet's connection closes, keep that order; a mode the
+    bridge ended itself is sent as `have` (sending "idle" made Hearth answer at once, 400
+    requests a second) and stays ended until Hearth's mode moves on, or 60 s after a camera
+    or look failure (one hiccup used to end watching until a restart); watching stops after
+    60 s without an answer from Hearth; forgetting someone ends a teaching of them on both
+    sides and teach answers 409 while the forget is pending. `bridge.helper_died` in the
+    journal means a background task (camera, volume, pucks) ended with an error. httpx's
+    request logging is off in `log.py`: the tablet's address carries its password.
 - **"Penelope" for the puck** is `ember-bridge/wake-word/` (`penelope.tflite`
   + `penelope.json`, id `penelope`; the README has the recipe, the numbers and
   the weaknesses). Trained 2026-12-09 on synthetic voices only (window 5,
@@ -551,7 +659,10 @@ Run from PowerShell, or from WSL as
   while a timer rings, Hearth sends `alarm` to the bridge, which holds the
   tablet at least that loud (`WallVolume.set_boost`) and puts the room's
   level back after (written to its state folder mid-ring, so a restart
-  doesn't leave the room loud). The screen ringing turns its other sounds
+  doesn't leave the room loud; a "back down" the tablet didn't take is tried
+  again, never forgotten). A slider's request is good for two minutes
+  (`REQUEST_FOR_MS`): one the bridge couldn't do must not land hours later
+  over what the dial was turned to since. The screen ringing turns its other sounds
   down to the master itself (`setTimerRinging` → `gainFor`), without waiting
   for its next poll. A file with the old `fixed.chime` becomes `alarm`.
 - Code: `src/lib/volume/` (`types.ts` the model and `gainFor`), `/api/volume`
@@ -569,6 +680,9 @@ Run from PowerShell, or from WSL as
 - The bridge's hub calls are checked by `tests/test_hub_calls.py`: a merge on
   2026-12-13 dropped `volume_wanted`/`post_volume` from `hub.py`, every test
   with a fake hub still passed, and the volume task died silently at start.
+  `tests/test_log_calls.py` does the same for log calls: a field named like
+  one of `EmberLogger`'s own parameters (`event=`) raised a TypeError that
+  only happened on the failure path (a puck send failing took the run down).
 
 ## The screens' record of use (2026-12-13)
 
@@ -583,6 +697,10 @@ Run from PowerShell, or from WSL as
 - Never what was typed: anything inside `data-no-usage` (the on-screen
   keyboard, the PIN `Keypad`) and text fields are skipped. Put
   `data-no-usage` on any new control whose label would carry private input.
+- Bounds (2026-12-13 review): the same page error is recorded once per five
+  minutes; a batch answered 5xx/429 is sent again (five tries), other 4xx are
+  dropped; the server takes its own clock when an event's `at` is over a day
+  off (`CLOCK_SLACK_MS`) and stops writing a day's file at 20 MB.
 - Reading it: `python -m ember_bridge usage screens [--day D]` fetches a day
   through `GET /api/ember/bridge/usage` (bridge token) into
   `<usage_dir>/<day>/screens.jsonl` and prints pages, minutes, the most-used
@@ -623,6 +741,23 @@ Run from PowerShell, or from WSL as
   at most every 10 min, because Govee allows ~10,000 calls a day per account
   and a full read is one call per light. The page fits every room without
   scrolling (`columnsFor`; past two rows the cards move colors into a sheet).
+- **What the 2026-12-13 review changed in the lights** (each was a real fault):
+  the corner switch sends `on`/`off`, what its label says, never `toggle`
+  (the label is from the cache, a toggle is decided from a fresh read, so a
+  stale "All off" turned the house on); a light whose read fails is noted in
+  the cache's `failed` (without it one unreadable light made every poll of the
+  switch a full read of the house, about three times Govee's daily allowance);
+  a read that began before a change never overwrites what the change set
+  (`changes` counter, `believe`); `control()` spaces one light's changes
+  550 ms apart (Govee's two a second: a mode's third call came back 429); a
+  schedule saved or changed after its minute has passed waits for tomorrow
+  (the 5-minute catch-up is for a restart, not a save).
+- **Penelope's light changes reach Hearth**: the bridge works the lights
+  through Govee itself, so after one it posts `/api/ember/bridge/changed`
+  (`{areas: ["lights"]}`, `changedByBridge` → `lightsChangedElsewhere`):
+  Hearth reads every light again 1.5 s later and stamps `lights` in the timers
+  poll's `changed`. Without it the switch and the page showed the old state
+  for up to ten minutes.
 - Key: `GOVEE_API_KEY` on Railway AND `govee_api_key` in the bridge's config,
   the same key. A new key from Govee switches the old one off: update both.
 - **Lights on a plug** (Mitchell 2026-12-13: "Add the Christmas lights in the
@@ -672,9 +807,14 @@ Run from PowerShell, or from WSL as
   command is how it shows); refresh tokens die 180 days after sign-in and
   refreshing doesn't extend them (`SIGN_IN_LASTS_MS`, shown in Settings); a
   refresh may return a new refresh token that replaces the old; a speaker's id
-  can change, so the usual speaker also matches by name; a read straight after
+  can change, so the usual speaker also matches by name (and a screen making
+  itself the usual speaker sends its name, since the id it knows is not the
+  one Spotify lists); a read straight after
   a command can show the old song (`SETTLE_MS` in `actions.ts`, `SETTLE_AT_MS`
-  in `Music.tsx`). Branch on status and `reason`, never on `message`.
+  in `Music.tsx`). Branch on status and `reason`, never on `message`. A pause
+  when already paused, or a resume when already playing, is a 403
+  "Restriction violated": `alreadyThatWay` reads the player and calls it done
+  (it used to come back as the "not Premium" sentence).
 - `GET /api/music/token` hands the account's hour-long ACCESS token (playback
   scopes only) to any paired device that asks; the screens ask only with "Play
   music on this screen" on. It is the only upstream token that reaches a
@@ -768,6 +908,12 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   split, so a tall tile used to run off the bottom, cut off). The content box must be block layout (multicol
   ignores `display:flex`): use `space-y-*`, not `gap-*`. `SheetBody` pages
   by itself. Don't add `overflow-y-auto` on wide. A phone page-scrolls.
+  A Pager turns back to its first page on the idle reset, never turns on a
+  drag that starts on a field, a slider or inside `data-no-swipe` (the volume
+  slider turned Settings' page), ignores pointer events from things portaled
+  out of it, and turns to the page of a field that takes keyboard focus. Its
+  page count is rounded UP less half a column (`Math.round` lost the last
+  page of a two-column Pager at some widths).
 - The wall has no frosted glass: `<html data-device="wall">` (set before
   paint) turns off `backdrop-filter`. Measured on the tablet 2026-12-13: the
   blur held every page to ~21 fps, 60 without it.
@@ -807,6 +953,9 @@ are gone; don't reintroduce them. Spec §7 has the direction.
 
 - `src/lib/settings/dataDir.ts` resolves the directory: `HEARTH_DATA_DIR` (a
   Railway volume at `/data`), else `./.hearth-data` (replaced on every deploy).
+  A fallback is looked at again every minute (2026-12-13: one failed look at
+  the volume at start kept the whole process on the temp folder until the
+  next deploy).
   `settings.json` is the family colors (spec D12) and the weather town;
   `allowance.json` is the
   parent-entered balances and the hashed parent PIN (spec D13); `timers.json`
@@ -825,7 +974,9 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   `photos.json` (the list, and the ids of photos someone removed). At most
   1000 photos, 4 MB each; in practice about 250 KB each.
 - A paired device lists, views, adds (`POST /api/photos`, the browser shrinks
-  the picture to 1600px first; Settings → Photos) and removes (`DELETE`, the
+  the picture to 1600px first; Settings → Photos; both upload routes read the
+  body through `photoBytes`, which stops at the size limit instead of taking
+  the whole upload into memory first) and removes (`DELETE`, the
   "Don't show" control on Home). A removed id is remembered so the importer
   doesn't put it back; a person adding it again does.
 - The bulk importer is `scripts/import-photos.mjs` (Windows Node, uses the
@@ -867,7 +1018,9 @@ them is a decision Mitchell has not made (spec D13).
 - `src/lib/allowance/`: `GET /api/allowance?viewer=<key>` returns a balance only
   to the kid it belongs to; everything else (`/unlock`, `PUT`) needs the parent
   PIN, checked server-side on every request and rate-limited (5 wrong per 15
-  minutes, in process memory). The MCP tools (`get_allowance`,
+  minutes, in process memory; a try is counted BEFORE the PIN is checked and
+  taken back if right, or guesses sent at the same moment all got through).
+  The MCP tools (`get_allowance`,
   `set_allowance_balance`) skip the PIN: the connector is already parent-only.
 - Every balance has `source: "manual"`. If a synced source ever exists, add a
   value there and a different label; never present a typed amount as synced.

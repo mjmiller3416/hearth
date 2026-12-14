@@ -217,13 +217,16 @@ class WallVolume:
                     await self._set_hardware(max(room, level))
                 return room
             room = self._held
-            self.boost = 0
-            self._held = None
             if room is None:
-                hardware = await self._read()
-                return hardware
+                self.boost = 0
+                return await self._read()
+            # The room's level goes back first, and only then is the boost over: a tablet that
+            # didn't answer just now stays "held up" and is asked again, instead of being left
+            # at the timer's level with the room's own level forgotten.
             if await self._set_hardware(room) is None:
                 return None
+            self.boost = 0
+            self._held = None
             return room
 
     async def set(self, percent: float) -> int | None:

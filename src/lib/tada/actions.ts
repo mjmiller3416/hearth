@@ -1,4 +1,4 @@
-import { fail, noContent, ok, type ActionResult } from "@/lib/action";
+import { fail, forLog, noContent, ok, type ActionResult } from "@/lib/action";
 import {
   getAdultId,
   getAdultMember,
@@ -59,7 +59,7 @@ export async function listRooms(): Promise<ActionResult> {
     const rooms = mock ? mockRooms() : configured ? await getRooms() : [];
     return ok({ rooms, adult, configured } satisfies RoomsPayload);
   } catch (err) {
-    console.error("[tada] rooms upstream error:", err);
+    console.error("[tada] rooms upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -75,7 +75,7 @@ export async function nextTask(roomId: string | null): Promise<ActionResult> {
     const task = mock ? mockNextTask(roomId) : await getNextTask(roomId, getAdultId());
     return ok({ task } satisfies NextTaskPayload);
   } catch (err) {
-    console.error("[tada] next upstream error:", err);
+    console.error("[tada] next upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -90,7 +90,7 @@ export async function doneToday(): Promise<ActionResult> {
     const completions = mock ? mockDoneToday() : await getDoneToday(getAdultId());
     return ok({ completions } satisfies DoneTodayPayload);
   } catch (err) {
-    console.error("[tada] done-today upstream error:", err);
+    console.error("[tada] done-today upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -110,7 +110,7 @@ export async function myWins(): Promise<ActionResult> {
     const wins = mock ? mockWins() : await getWins(getAdultId());
     return ok({ wins, configured } satisfies WinsPayload);
   } catch (err) {
-    console.error("[tada] wins upstream error:", err);
+    console.error("[tada] wins upstream error:", forLog(err));
     return ok({ wins: null, configured } satisfies WinsPayload);
   }
 }
@@ -129,7 +129,7 @@ export async function kidsChores(): Promise<ActionResult> {
     }));
     return ok({ kids: columns, configured } satisfies ChoresPayload);
   } catch (err) {
-    console.error("[tada] kids upstream error:", err);
+    console.error("[tada] kids upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -153,7 +153,7 @@ export async function complete(input: unknown): Promise<ActionResult> {
     const completionId = mock ? mockComplete(taskId) : await completeTask(taskId, memberId);
     return ok({ completionId } satisfies CompleteResult);
   } catch (err) {
-    console.error("[tada] complete upstream error:", err);
+    console.error("[tada] complete upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }
@@ -179,7 +179,7 @@ export async function undo(input: unknown): Promise<ActionResult> {
     else await undoCompletion(completionId, memberId);
     return noContent();
   } catch (err) {
-    console.error("[tada] undo upstream error:", err);
+    console.error("[tada] undo upstream error:", forLog(err));
     return fail("upstream unavailable", 502);
   }
 }

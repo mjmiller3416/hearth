@@ -7,6 +7,7 @@ import { Burst, cheerFor, toneMap } from "./fun";
 import type { Completion, Room } from "@/lib/tada/types";
 import type { CleanSession } from "@/hooks/useHub";
 import { colorVar } from "@/lib/calendar/palette";
+import { dateFormat } from "@/lib/intl";
 import { useTextOn } from "@/components/common/ColorProvider";
 import { useTimeZone } from "@/components/common/TimeZone";
 import { Button } from "@/components/ui/Button";
@@ -90,7 +91,11 @@ export function CleanTask({
   compact?: boolean;
 }) {
   const textOn = useTextOn();
-  const { task, justDone, adult, roomName, error } = session;
+  const { task, justDone, adult, roomName, error, switching } = session;
+  // A room was just picked and its task isn't in yet: what shows is still the
+  // scope before it, so it is faded and its Done is off (the hook refuses it
+  // too). Tapped in that moment, Done used to complete the other room's task.
+  const waiting = switching ? "opacity-40 transition-opacity" : "";
   const color = adult?.color ?? null;
   const fill = color ? `var(${colorVar(color)})` : "var(--color-accent)";
   const onFill = color ? (textOn(color) === "dark" ? ON_LIGHT : "#ffffff") : "var(--color-on-accent)";
@@ -99,7 +104,7 @@ export function CleanTask({
 
   if (compact) {
     return (
-      <div key={key} className="animate-fade">
+      <div key={key} className={`animate-fade ${waiting}`}>
         <div className="flex items-center gap-4">
           <div className="min-w-0 flex-1">
             {justDone ? (
@@ -134,7 +139,7 @@ export function CleanTask({
             <button
               type="button"
               onClick={session.complete}
-              disabled={!adult}
+              disabled={!adult || switching}
               aria-label={`Done: ${task.name}`}
               className="flex size-16 shrink-0 items-center justify-center rounded-full shadow-[0_0_0_3px_rgba(255,255,255,0.8)] transition-transform active:scale-90 disabled:opacity-50"
               style={{ backgroundColor: fill, color: onFill }}
@@ -155,7 +160,7 @@ export function CleanTask({
   return (
     <div
       key={key}
-      className="flex h-full animate-fade flex-col items-center justify-center gap-7 py-6 text-center"
+      className={`flex h-full animate-fade flex-col items-center justify-center gap-7 py-6 text-center ${waiting}`}
     >
       {justDone ? (
         <>
@@ -192,7 +197,7 @@ export function CleanTask({
           <button
             type="button"
             onClick={session.complete}
-            disabled={!adult}
+            disabled={!adult || switching}
             aria-label={`Done: ${task.name}`}
             className="group flex flex-col items-center gap-2.5 disabled:opacity-50"
           >
@@ -253,6 +258,8 @@ function RoomBadge({ room, rooms }: { room: string; rooms: Room[] }) {
  */
 export function DoneToday({ completions, rooms }: { completions: Completion[]; rooms: Room[] }) {
   const timeZone = useTimeZone();
+  // One formatter for the whole list, not one built per row.
+  const clock = dateFormat({ hour: "numeric", minute: "2-digit", timeZone });
   // The same colors the room pills use; a task with no room gets one from its name.
   const toneOf = toneMap(rooms.map((r) => r.name));
   if (completions.length === 0) {
@@ -287,11 +294,7 @@ export function DoneToday({ completions, rooms }: { completions: Completion[]; r
               {c.room && <span className="block text-tiny text-fg-soft">{c.room}</span>}
             </span>
             <span className="shrink-0 text-tiny tabular-nums text-fg-soft">
-              {new Date(c.completedAt).toLocaleTimeString(undefined, {
-                hour: "numeric",
-                minute: "2-digit",
-                timeZone,
-              })}
+              {clock.format(new Date(c.completedAt))}
             </span>
           </li>
         );

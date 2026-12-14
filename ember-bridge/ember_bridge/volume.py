@@ -64,7 +64,9 @@ class VolumeKeeper:
         self._held: int | None = int(held) if isinstance(held, (int, float)) and 0 <= held <= 100 else None
         self._done: set[str] = set()
         self._report: asyncio.Task[None] | None = None
-        self._started = False
+        #: The tablet didn't answer for a ring just now: the loop waits a moment before it
+        #: asks Hearth again (which would answer at once, the ring still being unsettled).
+        self._retry = False
 
     @property
     def available(self) -> bool:
@@ -89,6 +91,10 @@ class VolumeKeeper:
 
     def _changed(self, level: int) -> None:
         """A WallVolume listener: report every change, whoever made it."""
+        if self._held is not None and self.wall.boost > 0 and level != self._held:
+            # The dial was turned while a timer rings: that is the level a restart puts back.
+            self._held = level
+            self._write_state()
         self.report_soon()
 
     def report_soon(self, done: str | None = None) -> None:
@@ -105,32 +111,34 @@ class VolumeKeeper:
         except (HubUnavailable, HubRefused) as exc:
             self.log.debug("volume.report_failed", why=str(exc))
 
-    async def _ring(self, alarm: int) -> None:
-        """Hold the tablet up for a ringing timer, or let it go."""
-        if not self._started:
-            self._started = True
-            if self._held is not None and self.wall.boost == 0:
-                # The bridge stopped while a ring held the tablet up: the room's level first.
-                if await self.wall.set(self._held) is not None:
-                    self.log.info("volume.restored", level=self._held)
-                    self._held = None
-                    self._write_state()
+    async def _ring(self, alarm: int) -> bool:
+        """Hold the tablet up for a ringing timer, or let it go. False when the tablet couldn't
+        be asked: nothing is forgotten, and the next answer from Hearth tries again."""
+        if self._held is not None and self.wall.boost == 0:
+            # The bridge stopped while a ring held the tablet up: the room's level first.
+            if await self.wall.set(self._held) is None:
+                return False
+            self.log.info("volume.restored", level=self._held)
+            self._held = None
+            self._write_state()
         if alarm == self.wall.boost:
-            return
+            return True
         room = await self.wall.set_boost(alarm)
         if room is None:
-            return
+            return False
         self._held = room if alarm > 0 else None
         self._write_state()
         self.log.info("volume.ringing" if alarm else "volume.ring_over", alarm=alarm, level=room, hardware=self.wall.hardware)
         self.report_soon()
+        return True
 
     async def apply(self, answer: dict[str, Any]) -> None:
         """Act on one answer from Hearth."""
         version = answer.get("version")
         if isinstance(version, int):
             self._version = version
-        await self._ring(alarm_of(answer))
+        if not await self._ring(alarm_of(answer)):
+            self._retry = True
         scheduled = answer.get("scheduled")
         if isinstance(scheduled, dict) and isinstance(scheduled.get("key"), str):
             key = scheduled["key"]
@@ -166,6 +174,11 @@ class VolumeKeeper:
                 try:
                     answer = await self.hub.volume_wanted(self._version, self._period, self.wall.boost, WAIT_SECONDS)
                     await self.apply(answer)
+                    if self._retry:
+                        # Hearth answers at once while a ring is unsettled; without this pause
+                        # an unreachable tablet made a tight loop of requests for the whole ring.
+                        self._retry = False
+                        await _sleep_or_stop(stopping, RETRY_SECONDS)
                     if loop.time() - last_read > READ_EVERY_SECONDS:
                         last_read = loop.time()
                         await self.report()

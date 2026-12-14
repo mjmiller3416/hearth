@@ -27,10 +27,18 @@ from ember_bridge.quick import Quick
         ("Volume five", Quick("volume", "set", value=50)),
         ("set the volume to 40 percent", Quick("volume", "set", value=40)),
         ("turn it up to seven", Quick("volume", "set", value=70)),
+        # A number said as a percentage is that percentage, never ten times it.
+        ("set the volume to 10 percent", Quick("volume", "set", value=10)),
+        ("Set the volume to 10%.", Quick("volume", "set", value=10)),
+        ("volume 5%", Quick("volume", "set", value=5)),
+        ("set it to 8 percent", Quick("volume", "set", value=8)),
+        ("volume ten", Quick("volume", "set", value=100)),
         ("What time is it?", Quick("time")),
         ("what's the time", Quick("time")),
         ("What day is it?", Quick("date")),
         ("never mind", Quick("nothing")),
+        ("no thanks", Quick("nothing")),
+        ("No, thank you.", Quick("nothing")),
         ("Turn the living room light off.", Quick("lights", lights=("living room light",), on=False)),
         ("turn off the kitchen lights", Quick("lights", lights=("kitchen lights",), on=False)),
         ("kitchen lights on", Quick("lights", lights=("kitchen lights",), on=True)),
@@ -85,6 +93,8 @@ def test_a_plain_command_is_known(words: str, wanted: Quick) -> None:
         "volume two hundred",
         "change the voice on the tv",
         "whose voice is that",
+        "no",  # an answer to something she asked: Claude's
+        "thanks",
         "",
     ],
 )
@@ -102,6 +112,54 @@ def test_a_command_behind_a_few_stray_words_is_found_only_when_it_is_silent() ->
     assert quick.match_tail("Parnelope what time is it") is None
     assert quick.match_tail("one two three four stop") is None
     assert quick.match_tail("what time is it") == Quick("time")
+    # A light or a TV command is answered "Okay.", so it is not taken behind stray words
+    # either (a line of a show: "...pause the movie", "...turn off the TV").
+    assert quick.match_tail("Melody turn off the kitchen lights") is None
+    assert quick.match_tail("America pause the movie") is None
+    assert quick.match_tail("you should turn the tv off") is None
+    assert quick.SILENT_KINDS == {"music", "volume"}
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["don't stop", "Do not pause.", "don't turn it up", "we will not turn it down", "never turn it up", "you can't stop", "Melody won't you stop"],
+)
+def test_a_stray_word_that_says_not_to_means_no_command_at_all(words: str) -> None:
+    # "Don't stop" paused the music and "don't turn it up" turned it up until 2026-12-13.
+    assert quick.match_tail(words) is None
+
+
+def test_overheard_words_never_work_the_tv() -> None:
+    # The set `turn.py` allows from words that may not have been for her: a show's own
+    # lines ("pause the movie") are among what is overheard.
+    assert quick.DEVICE_KINDS == {"music", "volume", "lights"}
+    assert quick.match("pause the movie").kind not in quick.DEVICE_KINDS
+    assert quick.match("turn off the tv").kind not in quick.DEVICE_KINDS
+
+
+@pytest.mark.parametrize(
+    "words, ringing",
+    [
+        ("Stop.", True),
+        ("stop it", True),
+        ("quiet", True),
+        ("That's enough!", True),
+        ("shut up", True),
+        ("never mind", True),
+        ("cancel", True),
+        ("America America stop", True),
+        # The music is named, or it is the music's own word: the music's, timer or no timer.
+        ("pause", False),
+        ("stop the music", False),
+        ("turn the music off", False),
+        ("stop playing", False),
+        ("next song", False),
+        ("turn it down", False),
+    ],
+)
+def test_which_commands_are_about_a_ringing_timer(words: str, ringing: bool) -> None:
+    command = quick.match_tail(words)
+    assert command is not None and quick.may_mean_ringing(command, words) is ringing
 
 
 def test_the_time_and_the_day_are_said_the_way_a_person_says_them() -> None:

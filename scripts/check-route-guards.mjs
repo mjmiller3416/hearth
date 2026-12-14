@@ -49,6 +49,7 @@ const OAUTH_GUARDED = {
   "src/app/api/ember/bridge/faces/book/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/volume/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/usage/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
+  "src/app/api/ember/bridge/changed/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/relay/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   "src/app/api/ember/bridge/relay/[id]/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   // Mission Control's Office summary, pushed from the home server: its own bearer token.
@@ -152,7 +153,12 @@ for (const file of routes) {
   const guard = OAUTH_GUARDED[rel] ?? DEFAULT_GUARD;
   const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const found = handlers(sf);
-  if (found.length === 0) continue;
+  if (found.length === 0) {
+    // A handler this check can't see (`export { GET } from …`, `export { x as GET }`)
+    // would otherwise pass unguarded: a route file with none it recognises fails.
+    failures.push(`${rel}: no handler found. Write each as \`export async function GET(...)\` so its guard can be checked.`);
+    continue;
+  }
   if (!importsGuard(sf, guard)) {
     failures.push(`${rel}: missing \`import { ${guard.name} } from "${guard.module}"\``);
     continue;

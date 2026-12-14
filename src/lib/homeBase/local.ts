@@ -127,6 +127,17 @@ export async function calendarSource(range: DayRange): Promise<SourceEnvelope<Ca
       });
     }
     const partial = read.failedCount > 0;
+    // A calendar that failed is either served from its last good read (its
+    // events ARE in the list, as old as `data_as_of` says) or has nothing in
+    // memory and is left out. The message said "missing" for both until
+    // 2026-12-13, and `data_as_of` ignored the copies' age.
+    const fromMemory = read.failedCount - read.unreadableCount;
+    const whatOfThem =
+      read.unreadableCount === 0
+        ? "their events are shown from the last good read"
+        : fromMemory === 0
+          ? "their events are missing"
+          : `${fromMemory} shown from the last good read, ${read.unreadableCount} missing`;
     return okEnvelope(
       { events },
       fetchedAt,
@@ -135,7 +146,7 @@ export async function calendarSource(range: DayRange): Promise<SourceEnvelope<Ca
       partial
         ? {
             code: "calendar_unreadable",
-            message: `${read.failedCount} of ${read.calendarCount} calendars couldn't be read; their events are missing.`,
+            message: `${read.failedCount} of ${read.calendarCount} calendars couldn't be read; ${whatOfThem}.`,
           }
         : null,
     );

@@ -30,12 +30,19 @@ const CONNECTED_MS = 90_000;
 const MAX_WAIT_MS = 50_000;
 /** The schedule's part of the day is looked at this often while the bridge waits. */
 const PERIOD_CHECK_MS = 15_000;
+/**
+ * A level asked for on a slider is only good this long. The bridge normally
+ * does it within a second; one it couldn't do (the tablet away) or couldn't
+ * report must not be done hours later, over whatever the dial was turned to
+ * since (the bridge forgets which requests it did when it restarts).
+ */
+const REQUEST_FOR_MS = 2 * 60_000;
 
 interface Stored {
   settings: VolumeSettings;
   levels: VolumeLevels;
-  /** A master level asked for on a screen, until the bridge says it is done. */
-  request: { id: string; master: number } | null;
+  /** A master level asked for on a screen, until the bridge says it is done or it is too old (`at`, ms). */
+  request: { id: string; master: number; at: number } | null;
 }
 
 interface Live {
@@ -171,7 +178,14 @@ export async function saveVolumeSettings(body: unknown): Promise<ActionResult> {
   const schedule = b.schedule && typeof b.schedule === "object" ? (b.schedule as Record<string, unknown>) : null;
   if (schedule?.dayAt !== undefined && (typeof schedule.dayAt !== "string" || !AT.test(schedule.dayAt))) return fail('dayAt is a time like "07:00".', 400);
   if (schedule?.nightAt !== undefined && (typeof schedule.nightAt !== "string" || !AT.test(schedule.nightAt))) return fail('nightAt is a time like "21:00".', 400);
-  if (schedule && schedule.dayAt !== undefined && schedule.dayAt === (schedule.nightAt ?? stored.settings.schedule.nightAt)) {
+  // Whichever of the two is sent, against the other as it will be afterwards
+  // (only `dayAt` used to be checked: moving night onto day's time saved, and
+  // the schedule then did nothing while still shown as on).
+  if (
+    schedule &&
+    (schedule.dayAt !== undefined || schedule.nightAt !== undefined) &&
+    (schedule.dayAt ?? stored.settings.schedule.dayAt) === (schedule.nightAt ?? stored.settings.schedule.nightAt)
+  ) {
     return fail("Day and night can't start at the same time.", 400);
   }
   for (const key of ["day", "night"] as const) {
@@ -192,7 +206,7 @@ export async function setMasterVolume(body: unknown): Promise<ActionResult> {
   if (master === null) return fail("master is a level from 0 to 100.", 400);
   if (!connected()) return fail("The home server isn't connected to the wall's volume right now.", 503);
   const stored = await load();
-  stored.request = { id: randomUUID().slice(0, 8), master };
+  stored.request = { id: randomUUID().slice(0, 8), master, at: Date.now() };
   bump();
   return ok(payload(stored));
 }
@@ -211,11 +225,12 @@ async function alarmNow(settings: VolumeSettings): Promise<{ alarm: number | nul
 async function forBridge() {
   const stored = await load();
   const { alarm, nextChange } = await alarmNow(stored.settings);
+  if (stored.request && Date.now() - stored.request.at > REQUEST_FOR_MS) stored.request = null;
   return {
     version: live.version,
     settings: stored.settings,
     scheduled: scheduledNow(stored.settings, new Date()),
-    request: stored.request,
+    request: stored.request ? { id: stored.request.id, master: stored.request.master } : null,
     levels: stored.levels,
     alarm,
     nextChange,

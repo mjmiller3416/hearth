@@ -352,7 +352,10 @@ async function run() {
     check("get_household (read)", household?.timezone === "America/New_York" && household.members?.length > 0);
     const today = household?.today;
 
-    const events = await call(access, "list_events", { start_date: today, end_date: today.slice(0, 8) + "28" });
+    // Fifteen days on, worked out: it used to be "the 28th of this month", which
+    // is before today from the 29th on, and the suite then failed three days a month.
+    const daysOn = (ymd, n) => new Date(Date.parse(`${ymd}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    const events = await call(access, "list_events", { start_date: today, end_date: daysOn(today, 15) });
     const evs = events.json?.result?.structuredContent?.events;
     check("list_events (read)", Array.isArray(evs) && events.json.result.content?.[0]?.type === "text", JSON.stringify(events.json).slice(0, 300));
 
@@ -452,6 +455,62 @@ async function run() {
     const synthetic = await call(access, "delete_event", { target: { calendar_id: "evil@example.com", event_id: "x" } });
     check("delete_event refuses a calendar Hearth doesn't read", synthetic.json?.result?.isError === true);
 
+    // One copy's real ids (list_events gives them in `copies`) stand for the whole
+    // Hearth event: an edit keeps its group and every copy, a delete takes them all.
+    const errorText = (r) => (r.json?.result?.isError === true ? r.json.result.content?.[0]?.text ?? "" : "");
+    const grouped = all.find((e) => e !== timed && !e.all_day && e.target?.hearth_group_id && e.copies.length >= 2);
+    check("copy fixture: a timed Hearth event with more than one copy", Boolean(grouped));
+    if (grouped) {
+      const byCopy = { calendar_id: grouped.copies[0].calendar_id, event_id: grouped.copies[0].event_id };
+      const edited = await call(access, "update_event", {
+        target: byCopy, title: grouped.title, all_day: false, start: grouped.start, end: grouped.end,
+        members: grouped.members, countdown: grouped.countdown,
+      });
+      const after = edited.json?.result?.structuredContent?.event;
+      check("update_event by one copy's ids edits the whole event (same group, every copy)",
+        after?.hearthGroupId === grouped.target.hearth_group_id && after.copies?.length === grouped.copies.length,
+        JSON.stringify(edited.json).slice(0, 300));
+      const gone = await call(access, "delete_event", { target: byCopy });
+      const goneBody = gone.json?.result?.structuredContent;
+      check("delete_event by one copy's ids deletes every copy of the event",
+        goneBody?.ok === true && goneBody.deleted === grouped.copies.length, JSON.stringify(gone.json).slice(0, 300));
+    }
+
+    // A repeating event and a calendar that doesn't answer: the mock keeps two ids for them (google/mock.ts).
+    const series = { calendar_id: "family@example.com", event_id: "mock-series" };
+    const seriesRefused = await call(access, "delete_event", { target: series });
+    check("delete_event refuses a repeating event without whole_series",
+      /whole_series: true/.test(errorText(seriesRefused)) && /Nothing was deleted/.test(errorText(seriesRefused)),
+      JSON.stringify(seriesRefused.json).slice(0, 300));
+    const seriesEdit = await call(access, "update_event", {
+      target: series, title: "x", all_day: false, start: `${today}T10:00`, end: `${today}T11:00`, members: [member],
+    });
+    check("update_event refuses a repeating event", /repeating events on your phone/.test(errorText(seriesEdit)),
+      JSON.stringify(seriesEdit.json).slice(0, 300));
+    const seriesGone = await call(access, "delete_event", { target: series, whole_series: true });
+    check("delete_event with whole_series deletes the series", seriesGone.json?.result?.structuredContent?.ok === true,
+      JSON.stringify(seriesGone.json).slice(0, 300));
+    const unchecked = await call(access, "delete_event", { target: { calendar_id: "family@example.com", event_id: "mock-unreachable" } });
+    check("delete_event deletes nothing when it can't check whether the event repeats",
+      /couldn't check whether this event repeats/.test(errorText(unchecked)) && /nothing was deleted/.test(errorText(unchecked)),
+      JSON.stringify(unchecked.json).slice(0, 300));
+
+    // Dates that match the pattern but aren't on the calendar, and ranges nobody needs.
+    const noSuchDay = await call(access, "create_event", { title: "MCP test no such day", start: "2026-02-31T10:00", members: [member] });
+    check("create_event refuses a date that doesn't exist", /real dates and times/.test(errorText(noSuchDay)),
+      JSON.stringify(noSuchDay.json).slice(0, 300));
+    const noSuchTime = await call(access, "create_event", { title: "MCP test no such time", start: `${today}T25:00`, members: [member] });
+    check("create_event refuses a time that doesn't exist", /real dates and times/.test(errorText(noSuchTime)),
+      JSON.stringify(noSuchTime.json).slice(0, 300));
+    const noSuchUntil = await call(access, "create_event", {
+      title: "MCP test no such until", start: `${today}T10:00`, members: [member],
+      repeat: { frequency: "weekly", ends: "on", until: "2027-02-30" },
+    });
+    check("create_event refuses a repeat that ends on a date that doesn't exist", /until-date is invalid/.test(errorText(noSuchUntil)),
+      JSON.stringify(noSuchUntil.json).slice(0, 300));
+    const tooWide = await call(access, "list_events", { start_date: today, end_date: addDays(today, 400) });
+    check("list_events refuses more than a year", /at most a year/.test(errorText(tooWide)), JSON.stringify(tooWide.json).slice(0, 300));
+
     const next = await call(access, "get_next_cleaning_task");
     const task = next.json?.result?.structuredContent?.task;
     check("get_next_cleaning_task", next.json?.result && !next.json.result.isError);
@@ -512,6 +571,13 @@ async function run() {
     const noTitle = await req("/api/calendar/events", { method: "POST", headers: { ...cookie, "content-type": "application/json" },
       body: JSON.stringify({ title: "", allDay: true, start: "2026-01-01", end: "2026-01-01", memberKeys: [] }) });
     check("wall: create validation unchanged", noTitle.status === 400 && (await noTitle.json()).error === "Give the event a title.");
+    const noSuchDay = await req("/api/calendar/events", { method: "POST", headers: { ...cookie, "content-type": "application/json" },
+      body: JSON.stringify({ title: "wall test no such day", allDay: true, start: "2026-02-31", end: "2026-02-31", memberKeys: [] }) });
+    check("wall: a date that doesn't exist → 400", noSuchDay.status === 400 && /real dates and times/.test((await noSuchDay.json()).error));
+    const wholeYear = await req("/api/calendar?start=2026-01-01&end=2027-01-01", { headers: cookie });
+    check("wall: a year of calendar is still answered", wholeYear.status === 200);
+    const tooWide = await req("/api/calendar?start=2026-01-01&end=2027-06-01", { headers: cookie });
+    check("wall: a calendar range past 400 days → 400 that says so", tooWide.status === 400 && /at most 400 days/.test((await tooWide.json()).error));
     const shop = await req("/api/shopping/items", { method: "POST", headers: { ...cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "wall test eggs" }) });
     check("wall: POST /api/shopping/items → 200", shop.status === 200 && (await shop.json()).status);
     const rooms = await req("/api/tasks/rooms", { headers: cookie });
@@ -542,6 +608,8 @@ async function run() {
     check("a photo needs a paired device", (await req(`/api/photos/${addedPhoto.id}`)).status === 401 && (await req("/api/photos")).status === 401);
     const notJpeg = await req("/api/photos", { method: "POST", headers: cookie, body: new Uint8Array([1, 2, 3, 4, 5]) });
     check("a non-JPEG upload is refused", notJpeg.status === 415);
+    const huge = await req("/api/photos", { method: "POST", headers: { ...cookie, "content-type": "image/jpeg" }, body: new Uint8Array(4 * 1024 * 1024 + 1) });
+    check("a photo over the size limit → 413", huge.status === 413, String(huge.status));
     const dropped = await req(`/api/photos/${addedPhoto.id}`, { method: "DELETE", headers: cookie });
     const afterDrop = await (await req("/api/photos", { headers: cookie })).json();
     check("removing a photo takes it off the list", dropped.status === 204 && afterDrop.photos?.length === 0);
@@ -675,11 +743,21 @@ async function run() {
     const noDays = await jsonPost("/api/lights/schedules", "PUT", { schedules: [{ at: "07:00", days: [], action: "on", rooms: "all" }] });
     check("wall: a schedule with no days → 400", noDays.status === 400);
     // One due this very minute, household time: the server runs it on its own within ~20 s.
-    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: TEST_ENV.HOUSEHOLD_TIMEZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
-      .formatToParts(new Date()).map((x) => [x.type, x.value]));
-    const at = `${parts.hour}:${parts.minute}`;
-    const savedSchedules = await (await jsonPost("/api/lights/schedules", "PUT", { schedules: [{ at, days: [0, 1, 2, 3, 4, 5, 6], action: "off", rooms: ["Dining Room"], enabled: true }] })).json();
-    check("wall: a schedule is saved with an id", savedSchedules.schedules?.length === 1 && typeof savedSchedules.schedules[0].id === "string");
+    // (Not saved in a minute's last seconds: saved after its minute has passed, it waits for tomorrow.)
+    if (new Date().getSeconds() > 52) await new Promise((r) => setTimeout(r, 9000));
+    const clockAt = (when) => {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: TEST_ENV.HOUSEHOLD_TIMEZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(when).map((x) => [x.type, x.value]));
+      return `${parts.hour}:${parts.minute}`;
+    };
+    const at = clockAt(new Date());
+    const everyDay = [0, 1, 2, 3, 4, 5, 6];
+    const savedSchedules = await (await jsonPost("/api/lights/schedules", "PUT", { schedules: [
+      { at, days: everyDay, action: "off", rooms: ["Dining Room"], enabled: true },
+      // Two minutes ago: inside the window a restart catches up on, but a save is not a restart.
+      { at: clockAt(new Date(Date.now() - 2 * 60_000)), days: everyDay, action: "off", rooms: ["Master Bedroom"], enabled: true },
+    ] })).json();
+    check("wall: a schedule is saved with an id", savedSchedules.schedules?.length === 2 && typeof savedSchedules.schedules[0].id === "string");
     const listedSchedules = await (await req("/api/lights/schedules", { headers: cookie })).json();
     check("wall: GET /api/lights/schedules lists it", listedSchedules.schedules?.[0]?.at === at);
     let ranOff = false;
@@ -689,6 +767,9 @@ async function run() {
       ranOff = now.lights.filter((l) => l.room === "Dining Room").every((l) => !l.on) && now.lights.find((l) => l.name === "Living room light").on;
     }
     check("wall: the server runs a due schedule by itself, only in its rooms", ranOff);
+    const afterRun = await (await req("/api/lights", { headers: cookie })).json();
+    check("wall: a schedule saved after its minute has passed waits for tomorrow",
+      afterRun.lights.filter((l) => l.room === "Master Bedroom" && l.online).every((l) => l.on));
     await jsonPost("/api/lights/schedules", "PUT", { schedules: [] });
   }
 

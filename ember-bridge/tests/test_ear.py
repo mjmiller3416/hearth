@@ -159,6 +159,19 @@ def test_the_last_seconds_are_kept_for_the_recording() -> None:
     assert 5500 < loud < 7500 and 5500 < last < 7500, "a 9000-peak tone is about 6400 RMS"
 
 
+def test_how_loud_the_name_was_can_be_asked_a_moment_later() -> None:
+    # A weak name's words are checked before its run begins; by then the last second of the
+    # microphone is whatever came after the name.
+    async def scenario() -> tuple[float, float, float]:
+        watch = NameWatch(FakeEar(), lambda score: None, LOG)
+        await feed(watch, quiet(3.0) + talking(1.0) + quiet(1.5))
+        return watch.loudest(1.0), watch.loudest(1.0, skip_seconds=1.5), watch.loudest(1.0, skip_seconds=60.0)
+
+    now, then, long_ago = asyncio.run(scenario())
+    assert now < 100 and 5500 < then < 7500, "the talking, not the quiet since"
+    assert long_ago == 0.0, "further back than is kept: not known"
+
+
 def test_the_watcher_sums_up_what_it_saw_in_numbers() -> None:
     async def scenario() -> tuple[dict[str, float], dict[str, float]]:
         watch = NameWatch(FakeEar(), lambda score: None, LOG)

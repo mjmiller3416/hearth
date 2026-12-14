@@ -13,6 +13,7 @@ import os
 import random
 import signal
 import socket
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -180,6 +181,8 @@ class Bridge:
             self._helpers.append(asyncio.create_task(self.faces.run(self._stopping), name="ember-faces"))
         if self.volume.available:
             self._helpers.append(asyncio.create_task(self.volume.run(self._stopping), name="ember-volume"))
+        for task in self._helpers:
+            task.add_done_callback(self._helper_ended)
         self.log.info(
             "bridge.start", hub=self.config.hub_url, model=self.config.model, voice=self.config.voice,
             stt=self.config.stt_model, lights=self.govee.configured, voices=self.voices.available,
@@ -199,12 +202,36 @@ class Bridge:
         """Ask the bridge to stop (safe to call from a signal handler)."""
         self._stopping.set()
 
+    def _helper_ended(self, task: asyncio.Task[Any]) -> None:
+        """Say so when a background task ends with an error.
+
+        Nothing awaits these tasks until the bridge stops, so one that died said nothing and
+        its job just stopped being done: the room's volume did on 2026-12-13, and the wall's
+        camera could the same way. Only the error's type and where it was raised are written,
+        never its text: the tablet's address holds a password (wall.py).
+        """
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        frames = traceback.extract_tb(exc.__traceback__)
+        where = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} in {frames[-1].name}" if frames else None
+        self.log.error("bridge.helper_died", task=task.get_name(), why=type(exc).__name__, where=where)
+
     async def _shutdown(self) -> None:
         for task in self._helpers:
             task.cancel()
         for task in list(self._turns):
             task.cancel()
         await asyncio.gather(*self._helpers, *self._turns, return_exceptions=True)
+        # `faces.run` switches the camera off as it ends, but the cancel above can land in the
+        # middle of that call (it sees the stop first and is already on its way out). Make
+        # sure, while the tablet's connection is still open (2026-12-13).
+        try:
+            await self.faces.camera_off()
+        except Exception as exc:
+            self.log.warning("faces.camera_off_failed", why=type(exc).__name__)
         self.brain.close()
         self.mcp.stop()
         await self.voice.aclose()
@@ -240,7 +267,9 @@ class Bridge:
         except Exception as exc:
             self.log.error("satellites.unavailable", why=type(exc).__name__, detail=str(exc)[:200])
             return
-        self._helpers.append(asyncio.create_task(self.satellites.run(), name="ember-satellites"))
+        task = asyncio.create_task(self.satellites.run(), name="ember-satellites")
+        task.add_done_callback(self._helper_ended)
+        self._helpers.append(task)
 
     async def _load_stt(self) -> None:
         """Load the speech model in the background so the first recording doesn't wait for it."""

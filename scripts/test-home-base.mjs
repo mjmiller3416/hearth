@@ -222,6 +222,11 @@ async function run() {
 
     const cal = json?.sources?.calendar;
     check("calendar ok with events", cal?.status === "ok" && Array.isArray(cal?.data?.events));
+    // The mock is read as it is asked, so the events are as old as the read itself. (A calendar
+    // served from memory after a failed read, which moves data_as_of back, can't be made here.)
+    check("calendar data_as_of is the time of the read, with no error",
+      isIso(cal?.data_as_of) && Math.abs(Date.parse(cal.data_as_of) - Date.parse(cal.fetched_at)) < 60_000 && cal.error === null,
+      JSON.stringify({ data_as_of: cal?.data_as_of, fetched_at: cal?.fetched_at, error: cal?.error }));
     const ev = cal?.data?.events?.[0];
     if (ev) {
       check("calendar ids are stable and carry no calendar address", /^(hearth:|gcal:)/.test(ev.id) && !ev.id.includes("@"));

@@ -56,9 +56,18 @@ function tzOffsetMs(instant: Date, tz: string): number {
   return asUtc - instant.getTime();
 }
 
-// Convert wall-clock components in `tz` to the true UTC instant. One-shot
-// approximation (ignores the rare DST-transition ambiguity) — fine for a
-// household wall picking an event's end-of-recurrence date.
+// Convert wall-clock components in `tz` to the true UTC instant.
+//
+// Two passes (2026-12-13). The first takes the offset in force at the wall
+// time READ AS UTC, which on a clock-change day can sit on the other side of
+// the change from the wall time itself: in America/New_York that made 03:00 to
+// 06:59 on the spring-forward Sunday come out an hour late and 02:00 to 05:59
+// on the fall-back Sunday an hour early (an alarm set for 6:30 rang at 7:30).
+// The second pass takes the offset at the first answer and is kept when it
+// reads back as the wall time asked for. When it doesn't, the wall time is in
+// the hour the clocks skip and doesn't exist: the later of the two answers is
+// used (02:30 becomes 03:30, as before). A wall time that happens twice (the
+// hour the clocks repeat) gets whichever the first pass lands on.
 export function zonedWallToUtc(
   y: number,
   mo0: number,
@@ -69,7 +78,11 @@ export function zonedWallToUtc(
   tz: string,
 ): Date {
   const guess = Date.UTC(y, mo0, d, h, mi, s);
-  return new Date(guess - tzOffsetMs(new Date(guess), tz));
+  const first = guess - tzOffsetMs(new Date(guess), tz);
+  const second = guess - tzOffsetMs(new Date(first), tz);
+  if (second === first) return new Date(first);
+  const readsBack = tzOffsetMs(new Date(second), tz) === guess - second;
+  return new Date(readsBack ? second : Math.max(first, second));
 }
 
 // "2026-08-14T03:59:59.000Z" -> "20260814T035959Z" (RFC-5545 UTC basic form).

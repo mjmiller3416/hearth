@@ -19,6 +19,13 @@ import { getReminderAccessToken, isReminderAccountConfigured } from "./token";
 const API = "https://www.googleapis.com/calendar/v3";
 const EVENT_FIELDS = "id,etag,status,summary,start,end,recurringEventId,recurrence,reminders";
 const CALENDAR_CACHE_MS = 10 * 60_000;
+// Anything but a real answer about a calendar (a 200, or a 404: not in her
+// list) is believed only this long. Long enough that a burst of reads doesn't
+// ask again for every copy while Google is refusing
+// (check_appointment_reminders reads every copy in two months), short enough
+// that one bad moment isn't taken for "her account can't see this calendar"
+// for the next ten minutes, as it was until 2026-12-13.
+const CALENDAR_RETRY_MS = 30_000;
 
 export interface ReminderOverride {
   method: string;
@@ -120,18 +127,20 @@ function shape(raw: RawEvent, calendarId: string): ReminderEvent {
   };
 }
 
-const calendarCache = new Map<string, { at: number; value: ReminderCalendar }>();
+const calendarCache = new Map<string, { at: number; keepMs: number; value: ReminderCalendar }>();
 
 /**
  * The reminder account's access role, time zone and default reminders for a
- * calendar (calendarList.get). Cached for ten minutes. A calendar missing from
- * the list, or a token without the calendar-list scope, reads as unknown access
- * rather than failing: the event read that follows is the real permission test.
+ * calendar (calendarList.get). A real answer (a 200, or a 404) is cached for
+ * ten minutes; any other is kept half a minute (see CALENDAR_RETRY_MS). A
+ * calendar missing from the list, or a token without the calendar-list scope,
+ * reads as unknown access rather than failing: the event read that follows is
+ * the real permission test.
  */
 export async function getReminderCalendar(calendarId: string): Promise<ReminderCalendar> {
   if (isMockEnabled()) return mockCalendar(calendarId);
   const hit = calendarCache.get(calendarId);
-  if (hit && Date.now() - hit.at < CALENDAR_CACHE_MS) return hit.value;
+  if (hit && Date.now() - hit.at < hit.keepMs) return hit.value;
 
   const url =
     `${API}/users/me/calendarList/${encodeURIComponent(calendarId)}` +
@@ -167,7 +176,12 @@ export async function getReminderCalendar(calendarId: string): Promise<ReminderC
       defaultReminders: [],
     };
   }
-  calendarCache.set(calendarId, { at: Date.now(), value });
+  const answered = res.ok || res.status === 404;
+  calendarCache.set(calendarId, {
+    at: Date.now(),
+    keepMs: answered ? CALENDAR_CACHE_MS : CALENDAR_RETRY_MS,
+    value,
+  });
   return value;
 }
 

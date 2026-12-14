@@ -1,4 +1,5 @@
 import { requireDevice } from "@/lib/auth";
+import { takeUntoldFacePresence } from "@/lib/ember/faces";
 import { openRelay, type RelayMessage } from "@/lib/ember/hub";
 
 // GET /api/ember/relay?device=wall : a screen that speaks for a Voice PE puck
@@ -41,7 +42,15 @@ export async function GET(req: Request) {
         }
       };
       req.signal.addEventListener("abort", () => close(), { once: true });
+      // Gone before this began: the listener above never fires for an abort
+      // that has already happened, and the hub would count a wall that isn't
+      // there (the puck then waits for a screen to speak instead of answering).
+      if (req.signal.aborted) return close();
       send(": open\n\n");
+      // Whoever the camera named while no wall was listening (this one was
+      // reconnecting after a deploy): said now, once.
+      const waiting = device === "wall" ? takeUntoldFacePresence() : null;
+      if (waiting) send(`data: ${JSON.stringify(waiting)}\n\n`);
     },
     cancel() {
       close();

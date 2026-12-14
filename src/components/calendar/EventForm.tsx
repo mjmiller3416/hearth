@@ -351,6 +351,9 @@ export function EventForm({
   const [remOpen, setRemOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The event IS saved, and the form stayed open only to say who can't see it
+  // yet. From then on there is nothing left to send: the button closes.
+  const [savedPartly, setSavedPartly] = useState(false);
   const [kbOpen, setKbOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -389,7 +392,7 @@ export function EventForm({
   const setRepeat = (v: RepeatChoice) => patch({ repeat: v, countdown: v === "none" ? draft.countdown : false });
   const setCountdown = (on: boolean) => patch({ countdown: on, repeat: on ? "none" : draft.repeat });
 
-  const canSubmit = !submitting && !recurring && draft.title.trim().length > 0;
+  const canSubmit = !submitting && !savedPartly && !recurring && draft.title.trim().length > 0;
 
   async function submit() {
     if (!canSubmit) return;
@@ -423,11 +426,14 @@ export function EventForm({
       const failures: { memberKey?: string }[] = Array.isArray(json.failures) ? json.failures : [];
       if (failures.length > 0) {
         // Saved, but some people's calendars aren't shared with Hearth yet:
-        // stay open so the note is seen. The event already shows.
+        // stay open so the note is seen. The event already shows. The form
+        // can't send it again (2026-12-13: "Add event" was still live under
+        // the note, and a second tap added the event a second time).
         const names = failures
           .map((f) => members.find((m) => m.key === f.memberKey)?.name ?? f.memberKey ?? "someone")
           .join(", ");
         setError(`Saved, but ${names} can't see it yet. Share their calendar with Hearth.`);
+        setSavedPartly(true);
         setSubmitting(false);
         return;
       }
@@ -656,14 +662,21 @@ export function EventForm({
               {error}
             </p>
           )}
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
+          {savedPartly ? (
+            // Saved already: one way out, and no "Cancel" to suggest otherwise.
+            <Button variant="primary" onClick={onClose}>
+              Done
             </Button>
-            <Button variant="primary" onClick={() => void submit()} disabled={!canSubmit}>
-              {submitting ? (editing ? "Saving…" : "Adding…") : editing ? "Save" : "Add event"}
-            </Button>
-          </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={() => void submit()} disabled={!canSubmit}>
+                {submitting ? (editing ? "Saving…" : "Adding…") : editing ? "Save" : "Add event"}
+              </Button>
+            </div>
+          )}
         </div>
       </SheetFooter>
 

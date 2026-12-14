@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, EyeOff, X } from "lucide-react";
+import { dateFormat } from "@/lib/intl";
 import type { PhotoInfo } from "@/lib/photos/types";
 import { useIdleReset } from "@/hooks/useIdleReset";
 
@@ -28,7 +29,7 @@ const VIEWER_IDLE_MS = 3 * 60_000;
 
 function takenLabel(photo: PhotoInfo): string | null {
   return photo.takenAt
-    ? new Date(photo.takenAt).toLocaleDateString(undefined, { month: "long", year: "numeric" })
+    ? dateFormat({ month: "long", year: "numeric" }).format(new Date(photo.takenAt))
     : null;
 }
 

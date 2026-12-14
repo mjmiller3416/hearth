@@ -78,9 +78,11 @@ _QUIETER = re.compile(
     r"(?:a )?(?:little|bit|little bit) (?:quieter|softer)|make (?:it|that) (?:quieter|softer)|"
     r"(?:it'?s|that'?s|you'?re) too loud|too loud)"
 )
+#: "Percent" after the number ("10 percent", "10%"): the number is then taken as said.
+_PERCENT = r"(?P<pct> percent)?"
 _VOLUME_SET = re.compile(
-    rf"(?:(?:set|turn|put|make) )?(?:the )?volume(?: up| down)?(?: to| at)? {_NUMBER}(?: percent)?|"
-    + rf"(?:set|turn|put) {_IT}(?: up| down)? to {_NUMBER}(?: percent)?".replace("(?P<n>", "(?P<m>")
+    rf"(?:(?:set|turn|put|make) )?(?:the )?volume(?: up| down)?(?: to| at)? {_NUMBER}{_PERCENT}|"
+    + rf"(?:set|turn|put) {_IT}(?: up| down)? to {_NUMBER}{_PERCENT}".replace("(?P<n>", "(?P<m>").replace("(?P<pct>", "(?P<pct2>")
 )
 
 _TIME = re.compile(
@@ -164,10 +166,15 @@ class Quick:
     target: str = ""
 
 
+def _plain(words: str) -> str:
+    """Lower case, no punctuation. "%" becomes the word, so "10%" is not read as "volume ten"."""
+    text = re.sub(r"[^a-z0-9' ]+", " ", (words or "").lower().replace("’", "'").replace("%", " percent "))
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def tidy(words: str) -> str:
     """Lower case, no punctuation, no "please": the form the patterns are written for."""
-    text = re.sub(r"[^a-z0-9' ]+", " ", (words or "").lower().replace("’", "'"))
-    text = re.sub(r"\s+", " ", text).strip()
+    text = _plain(words)
     before = None
     while before != text:
         before = text
@@ -198,13 +205,17 @@ def match(words: str) -> Quick | None:
         number = _number(found.group("n") or found.group("m"))
         if number is not None and 0 <= number <= 100:
             # "Volume five" is five out of ten, as on other speakers; past ten it is a percentage.
-            return Quick("volume", "set", value=number * 10 if number <= 10 else number)
+            # A number said as a percentage is that percentage: "set the volume to 10 percent"
+            # set the room to full volume until 2026-12-13.
+            percent = bool(found.group("pct") or found.group("pct2"))
+            return Quick("volume", "set", value=number if percent or number > 10 else number * 10)
         return None
     if _TIME.fullmatch(text):
         return Quick("time")
     if _DATE.fullmatch(text):
         return Quick("date")
-    if _NOTHING.fullmatch(text):
+    # "No thanks" is looked for with its last word still on: `tidy` takes a closing "thanks" off.
+    if _NOTHING.fullmatch(text) or _NOTHING.fullmatch(_FILLER.sub("", _plain(words))):
         return Quick("nothing")
     if _VOICE_NEXT.fullmatch(text):
         return Quick("voice", "next")
@@ -237,11 +248,23 @@ def match(words: str) -> Quick | None:
     return None
 
 
-#: Commands that only work a device: taken from overheard words and behind stray words too.
-DEVICE_KINDS = frozenset({"music", "volume", "lights", "tv"})
+#: Commands that only work the room's music and lights: taken from overheard words too
+#: (`turn.py`). Not the TV: a line of a show ("pause the movie", "turn off the TV") heard in
+#: the listening after an answer must not press the TV's own buttons. The TV was in this set
+#: from the day its commands were added (2026-12-13) until later the same day.
+DEVICE_KINDS = frozenset({"music", "volume", "lights"})
+#: Commands done without a word: the only ones taken behind stray words (`match_tail`). A
+#: light or TV command is answered "Okay.", so it is not one of them.
+SILENT_KINDS = frozenset({"music", "volume"})
 
 #: How many words may be dropped from the front in `match_tail`.
 MAX_STRAY_WORDS = 3
+#: A stray word that turns the command after it round ("don't stop", "never turn it up").
+_NOT_WORDS = frozenset({"not", "never", "cannot", "dont", "cant", "wont"})
+
+
+def _says_not(word: str) -> bool:
+    return word in _NOT_WORDS or word.endswith("n't")
 
 
 def match_tail(words: str) -> Quick | None:
@@ -249,16 +272,37 @@ def match_tail(words: str) -> Quick | None:
     show the name: speech to text wrote the name some other way, or wrote down a line of the
     song that was playing before it ("america america stop", "melody's next song"). The
     command is then looked for after up to three stray words. Only things done silently are
-    taken this way: nothing is said on the strength of a guess."""
+    taken this way (music and volume): nothing is said on the strength of a guess. And when
+    one of the words dropped says not to ("don't stop", "do not pause", "we will not turn it
+    down"), nothing is taken at all: Claude gets the whole of it."""
     found = match(words)
     if found is not None:
         return found
     parts = tidy(words).split()
     for drop in range(1, min(MAX_STRAY_WORDS, len(parts) - 1) + 1):
         found = match(" ".join(parts[drop:]))
-        if found is not None and found.kind in DEVICE_KINDS:
+        if found is None:
+            continue
+        if any(_says_not(word) for word in parts[:drop]):
+            return None
+        if found.kind in SILENT_KINDS:
             return found
     return None
+
+
+#: Words that say it is the music that should stop ("stop the music", "pause"). Without one
+#: of them, "stop", "quiet" or "enough" said while a timer is ringing is about the ringing.
+_MUSIC_SAID = re.compile(r"\b(?:pause|music|song|playing)\b")
+
+
+def may_mean_ringing(command: Quick, words: str) -> bool:
+    """True when `command`, said while a timer is ringing, is most likely about the ringing:
+    "stop", "quiet", "that's enough", "cancel", "never mind". `turn.py` then quiets the timer
+    and leaves the music alone. Until 2026-12-13 "Penelope, stop" paused the music (or did
+    nothing) and the timer rang on for its three minutes."""
+    if command.kind == "nothing":
+        return True
+    return command.kind == "music" and command.action == "pause" and not _MUSIC_SAID.search(tidy(words))
 
 
 _HOURS = ("twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven")

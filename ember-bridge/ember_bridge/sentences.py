@@ -110,7 +110,9 @@ class SentenceSplitter:
 
 _URL = re.compile(r"https?://([^\s/)\]]+)[^\s)\]]*", re.IGNORECASE)
 _MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_BULLET = re.compile(r"(?m)^\s*(?:[-*•+]|\d+[.)])\s+")
+_BULLET = re.compile(r"(?m)^\s*[-*•+]\s+")
+#: A list's number written "1)": said as "1.", like a list written the other way.
+_NUMBER_BRACKET = re.compile(r"(?m)^(\s*\d+)\)(?=\s)")
 _MARKS = re.compile(r"[*_`#~|>]+")
 #: Emoji and pictographs: a voice shouldn't try to read them.
 _PICTURES = re.compile(
@@ -127,6 +129,9 @@ def speakable(text: str) -> str:
     text = _MD_LINK.sub(r"\1", text)
     text = _URL.sub(lambda m: m.group(1).removeprefix("www."), text)
     text = _BULLET.sub("", text)
+    # A number at the start of a line stays: it was dropped as a list's mark until 2026-12-13,
+    # and "1969. Neil Armstrong walked on the moon that July." was said without its year.
+    text = _NUMBER_BRACKET.sub(r"\1.", text)
     text = _MARKS.sub("", text)
     text = _PICTURES.sub("", text)
     text = re.sub(r"\s+", " ", text).strip()

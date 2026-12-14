@@ -457,6 +457,7 @@ class Brain:
                 process.session.turn = context
                 message = build_message(turn, words, conversation.history if fresh else None)
                 retry = False
+                calls_before = context.calls
                 try:
                     async with aclosing(process.ask(message)) as events:
                         async for event in events:
@@ -464,8 +465,11 @@ class Brain:
                                 if not event.ok:
                                     process.close()
                                     conversation.process = None
-                                    if event.error in ("exited", "start") and not reply and attempt == 1:
+                                    acted = context.calls != calls_before
+                                    if event.error in ("exited", "start") and not reply and not acted and attempt == 1:
                                         # It died while idle (or never started): once more with a new one.
+                                        # Not when it had already called a tool: asking again would
+                                        # set the timer or add the milk a second time.
                                         self.log.warning("claude.restart", why=event.error)
                                         retry = True
                                         break

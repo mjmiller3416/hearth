@@ -19,7 +19,19 @@ const PREFERRED_DIR =
 // preferred dir and fall back to the OS temp dir so a save always succeeds.
 // Reads use the SAME resolved dir, so a fallback save is still visible within
 // the running instance (it just won't survive a redeploy).
-let resolved: Promise<{ dir: string; fellBack: boolean }> | null = null;
+//
+// Held on `globalThis`: the build gives the instrumentation hook (the light
+// schedules) its own copy of this module, and two copies could have settled on
+// two different folders. And a fallback is looked at again every minute: one
+// failed probe at start (a volume mounted a moment late) used to leave the
+// whole process on the temp folder until the next deploy, showing no photos,
+// no colors and no sign-ins, and saving where nothing survives.
+interface Resolved {
+  dir: string;
+  fellBack: boolean;
+}
+const RETRY_MS = 60_000;
+const g = globalThis as typeof globalThis & { __hearthDataDir?: { found: Promise<Resolved>; retryAt: number } };
 
 async function isWritable(dir: string): Promise<boolean> {
   try {
@@ -33,33 +45,43 @@ async function isWritable(dir: string): Promise<boolean> {
   }
 }
 
-function resolve(): Promise<{ dir: string; fellBack: boolean }> {
-  if (!resolved) {
-    resolved = (async () => {
-      if (await isWritable(PREFERRED_DIR)) {
-        // One line at first use, so the deploy log says where saves are going.
-        console.log(
-          `[settings] data dir ${PREFERRED_DIR} (${
-            process.env.HEARTH_DATA_DIR?.trim() ? "HEARTH_DATA_DIR: survives redeploys" : "local fallback: lost on redeploy"
-          })`,
-        );
-        return { dir: PREFERRED_DIR, fellBack: false };
-      }
-      const fallback = path.join(os.tmpdir(), "hearth-data");
-      if (await isWritable(fallback)) {
-        console.warn(
-          `[settings] data dir ${PREFERRED_DIR} is not writable; falling back to ${fallback}. ` +
-            `Saves work but will NOT survive a redeploy: point HEARTH_DATA_DIR at a volume the ` +
-            `container user can write to.`,
-        );
-        return { dir: fallback, fellBack: true };
-      }
-      // Nothing writable: keep the preferred path so the real error surfaces.
-      console.error(`[settings] no writable data dir found (tried ${PREFERRED_DIR}, ${fallback}).`);
-      return { dir: PREFERRED_DIR, fellBack: true };
-    })();
+/** Find the folder. `again`: a later look after a fallback, which only speaks up when it has good news. */
+async function probe(again: boolean): Promise<Resolved> {
+  if (await isWritable(PREFERRED_DIR)) {
+    // One line at first use, so the deploy log says where saves are going.
+    console.log(
+      `[settings] data dir ${PREFERRED_DIR} (${
+        process.env.HEARTH_DATA_DIR?.trim() ? "HEARTH_DATA_DIR: survives redeploys" : "local fallback: lost on redeploy"
+      })${again ? ": writable again, using it from here on" : ""}`,
+    );
+    return { dir: PREFERRED_DIR, fellBack: false };
   }
-  return resolved;
+  const fallback = path.join(os.tmpdir(), "hearth-data");
+  if (await isWritable(fallback)) {
+    if (!again) {
+      console.warn(
+        `[settings] data dir ${PREFERRED_DIR} is not writable; falling back to ${fallback}. ` +
+          `Saves work but will NOT survive a redeploy: point HEARTH_DATA_DIR at a volume the ` +
+          `container user can write to.`,
+      );
+    }
+    return { dir: fallback, fellBack: true };
+  }
+  // Nothing writable: keep the preferred path so the real error surfaces.
+  if (!again) console.error(`[settings] no writable data dir found (tried ${PREFERRED_DIR}, ${fallback}).`);
+  return { dir: PREFERRED_DIR, fellBack: true };
+}
+
+function resolve(): Promise<Resolved> {
+  const held = g.__hearthDataDir;
+  if (held && (held.retryAt === 0 || Date.now() < held.retryAt)) return held.found;
+  // `retryAt` 0 while the look is under way and after a good one: only a fallback is looked at again.
+  const entry = { found: probe(held !== undefined), retryAt: 0 };
+  g.__hearthDataDir = entry;
+  void entry.found.then((r) => {
+    if (r.fellBack) entry.retryAt = Date.now() + RETRY_MS;
+  });
+  return entry.found;
 }
 
 /** The directory Hearth's own files live in (created if missing). */

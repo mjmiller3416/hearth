@@ -109,15 +109,32 @@ def after_name(transcript: str) -> str:
     it: everything up to the name goes, when the name is within the first few words. A
     transcript without the name (speech to text wrote it some other way) is kept whole; the
     detector already decided it was said.
+
+    The name said again straight after itself goes too ("Penelope. Penelope, pause", from
+    someone she didn't seem to hear the first time): left in, the words were no longer a
+    plain command and went to Claude. Only when a comma or a stop sets it apart from what
+    follows: "Penelope, Penelope Cruz was in which film" keeps its second one.
     """
     text = tidy(transcript)
     found = _LOOSE.match(text)
     if found:
-        return text[found.end():].strip()
+        return _without_repeats(text[found.end():].strip())
     hit = _ANYWHERE.search(text)
     if hit and len(text[: hit.start()].split()) <= WORDS_BEFORE_NAME:
-        return text[hit.end():].strip()
+        return _without_repeats(text[hit.end():].strip())
     return text
+
+
+def _without_repeats(rest: str) -> str:
+    """`rest` (what came after her name) without the name said again at its start."""
+    while True:
+        again = _LOOSE.match(rest)
+        if not again:
+            return rest
+        after = rest[again.end():]
+        if after and again.group(0).rstrip()[-1:].isalnum():
+            return rest  # nothing sets it apart: it belongs to what is being said
+        rest = after.strip()
 
 
 def strip_wake(transcript: str) -> str:

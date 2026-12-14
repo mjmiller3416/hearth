@@ -133,6 +133,21 @@ class SherpaFingerprints:
         return vector / norm if norm > 0 else vector
 
 
+def _usable(entry: dict[str, Any]) -> bool:
+    """True when a person read from book.json has the shape the rest of this file relies on:
+    fingerprints that are lists of numbers, all of one length, and counts that are numbers."""
+
+    def number(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    vectors = entry.get("embeddings") or []
+    if not isinstance(vectors, list) or not all(isinstance(v, list) and v and all(number(x) for x in v) for v in vectors):
+        return False
+    if len({len(v) for v in vectors}) > 1:
+        return False
+    return all(number(entry.get(name) or 0) for name in ("wake", "next"))
+
+
 class VoiceBook:
     """Everyone's voice fingerprint, their kept clips, and matching a recording against them."""
 
@@ -182,10 +197,23 @@ class VoiceBook:
         if path.is_file():
             try:
                 saved = json.loads(path.read_text(encoding="utf-8"))
-                members = saved.get("members") if isinstance(saved, dict) else None
-                self._members = {k: v for k, v in (members or {}).items() if _KEY.match(k) and isinstance(v, dict)}
             except (OSError, ValueError) as exc:
                 self.log.warning("voices.book_unreadable", why=type(exc).__name__)
+                saved = None
+            members = saved.get("members") if isinstance(saved, dict) else None
+            if saved is not None and not isinstance(members, dict):
+                # JSON, but not a book: `.items()` on a list here stopped the bridge at start
+                # (2026-12-13).
+                self.log.warning("voices.book_unreadable", why="wrong shape")
+            for key, entry in (members if isinstance(members, dict) else {}).items():
+                if not _KEY.match(key) or not isinstance(entry, dict):
+                    continue
+                if not _usable(entry):
+                    # So did one person's fingerprints of unequal lengths, in `_recompute`.
+                    # That person is left out; everyone else is still known.
+                    self.log.warning("voices.member_unreadable", member=key)
+                    continue
+                self._members[key] = entry
         self._recompute()
         if self.unavailable:
             self.log.warning("voices.off", why=self.unavailable)

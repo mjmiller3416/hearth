@@ -159,6 +159,18 @@ export class Microphone {
       return;
     }
     if (!Microphone.supported()) throw new MicError("This browser can't use a microphone here.");
+    // What is left of an earlier opening whose stream has ended (the device took
+    // the microphone back) is closed before it is replaced (2026-12-13): it used
+    // to be overwritten, and a browser only allows a handful of audio contexts.
+    // Not close(): that would also end a recording someone is waiting on.
+    if (this.ctx || this.stream) {
+      this.node?.disconnect();
+      this.stream?.getTracks().forEach((t) => t.stop());
+      void this.ctx?.close().catch(() => {});
+      this.stream = null;
+      this.ctx = null;
+      this.node = null;
+    }
     const generation = this.generation;
     let stream: MediaStream;
     try {
@@ -180,28 +192,42 @@ export class Microphone {
         refused,
       );
     }
-    const ctx = new AudioContext();
+    let made: AudioContext | null = null;
+    /** Switch off what this opening has made so far. */
+    const drop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      void made?.close().catch(() => {});
+    };
     /** Someone closed the microphone while it was opening: don't leave it on. */
     const overtaken = () => {
       if (generation === this.generation) return false;
-      stream.getTracks().forEach((t) => t.stop());
-      void ctx.close().catch(() => {});
+      drop();
       return true;
     };
-    if (overtaken()) return;
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
     try {
-      await ctx.audioWorklet.addModule(url);
-    } finally {
-      URL.revokeObjectURL(url);
+      const ctx = new AudioContext();
+      made = ctx;
+      if (overtaken()) return;
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+      try {
+        await ctx.audioWorklet.addModule(url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      if (overtaken()) return;
+      const node = new AudioWorkletNode(ctx, "hearth-ember-tap", { numberOfInputs: 1, numberOfOutputs: 0 });
+      node.port.onmessage = (e: MessageEvent<Float32Array>) => this.onChunk?.(e.data);
+      ctx.createMediaStreamSource(stream).connect(node);
+      this.stream = stream;
+      this.ctx = ctx;
+      this.node = node;
+    } catch (err) {
+      // A step after the microphone was already on failed (no audio context to
+      // be had, the worklet wouldn't load): it is switched off again. Before
+      // 2026-12-13 it stayed on, with nothing left that could close it.
+      drop();
+      throw err;
     }
-    if (overtaken()) return;
-    const node = new AudioWorkletNode(ctx, "hearth-ember-tap", { numberOfInputs: 1, numberOfOutputs: 0 });
-    node.port.onmessage = (e: MessageEvent<Float32Array>) => this.onChunk?.(e.data);
-    ctx.createMediaStreamSource(stream).connect(node);
-    this.stream = stream;
-    this.ctx = ctx;
-    this.node = node;
   }
 
   /** Let go of the microphone (the browser's "recording" mark goes out). */
@@ -326,6 +352,11 @@ export class Microphone {
   }
 }
 
+/** How long `unlock` waits for the browser to let sound start. */
+const UNLOCK_WAIT_MS = 2000;
+/** How far past the end of the queued speech `whenIdle` waits before giving up on it. */
+const SPEECH_SLACK_MS = 2500;
+
 /**
  * Plays speech as it arrives: raw 16-bit mono PCM in pieces, scheduled back to
  * back so there is no gap or click between them.
@@ -353,10 +384,18 @@ export class SpeechPlayer {
     return this.ctx;
   }
 
-  /** Make sound possible. Browsers only allow this from a tap. */
+  /**
+   * Make sound possible. Browsers only allow this from a tap.
+   *
+   * Any state but "running" is resumed (2026-12-13), not only "suspended": a
+   * context the device interrupted (its sound output changed) was left as it
+   * was, and speech queued on it never played. The wait is short because a
+   * browser still holding sound back never answers at all.
+   */
   async unlock(): Promise<void> {
     const ctx = this.context();
-    if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+    if (ctx.state === "running") return;
+    await Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, UNLOCK_WAIT_MS))]);
   }
 
   /** False when the browser is still holding sound back (no tap yet). */
@@ -393,6 +432,9 @@ export class SpeechPlayer {
   /** Queue one piece of speech (base64 PCM at `rate`). */
   enqueue(b64: string, rate: number): void {
     const ctx = this.context();
+    // Stopped since the turn began (a change of sound output does it): ask again,
+    // once per answer.
+    if (ctx.state !== "running" && !this.busy) void ctx.resume().catch(() => {});
     const raw = atob(b64);
     let bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -434,10 +476,35 @@ export class SpeechPlayer {
     return this.playing.size > 0;
   }
 
-  /** Resolves when everything queued has been heard (or stopped). */
+  /**
+   * Resolves when everything queued has been heard (or stopped).
+   *
+   * Never later than the queued speech's own length plus a little (2026-12-13).
+   * On a context that isn't running nothing queued ever plays or ends, and the
+   * turn waited here for good: "speaking" on screen, the music held down, and
+   * a puck kept waiting to hear that the wall had finished. What is still
+   * queued then is dropped, so it can't start talking whenever sound comes back.
+   */
   whenIdle(): Promise<void> {
     if (!this.busy) return Promise.resolve();
-    return new Promise((resolve) => this.idleWaiters.push(resolve));
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const watch = () => {
+        const ctx = this.ctx;
+        const left = ctx ? Math.max(0, this.nextAt - ctx.currentTime) : 0;
+        timer = setTimeout(() => {
+          const now = this.ctx;
+          // Running, with speech still to come: it was held up and came back. Wait for the rest.
+          if (now && now.state === "running" && this.nextAt - now.currentTime > 0.25) watch();
+          else this.stop();
+        }, left * 1000 + SPEECH_SLACK_MS);
+      };
+      this.idleWaiters.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      watch();
+    });
   }
 
   /** Stop talking now. */

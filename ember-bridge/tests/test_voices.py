@@ -119,6 +119,33 @@ async def test_sentences_make_a_person_ready_and_stay_on_disk_privately(tmp_path
 
 
 @sync
+async def test_a_book_of_the_wrong_shape_is_skipped_not_a_crash_at_start(tmp_path: Path) -> None:
+    """book.json that was JSON but not a book, or held one person's fingerprints of unequal
+    lengths, raised while the bridge was being built: it never started."""
+    folder = tmp_path / "voices"
+    await enroll(book_at(folder), "lincoln")
+    await enroll(book_at(folder), "maryann")
+    good = json.loads((folder / "book.json").read_text())
+    path = folder / "book.json"
+
+    # The whole file is the wrong thing: nobody is known, and the book still works.
+    for wrong in ([1, 2, 3], {"members": ["lincoln"]}, {"members": "everyone"}, "a book"):
+        path.write_text(json.dumps(wrong))
+        book = book_at(folder)
+        assert book.available and book.summary()["members"] == {}
+
+    # One person's entry is the wrong shape: that person is left out, the other is still known.
+    ragged = [*good["members"]["lincoln"]["embeddings"][:-1], [0.5, 0.5]]
+    for broken in ({"embeddings": ragged}, {"embeddings": 5}, {"embeddings": [["a", "b"]]}, {"embeddings": [], "wake": "many"}):
+        path.write_text(json.dumps({**good, "members": {**good["members"], "lincoln": {**good["members"]["lincoln"], **broken}}}))
+        book = book_at(folder)
+        assert set(book.summary()["members"]) == {"maryann"}
+        heard = await book.identify(clip(PITCH["maryann"], wobble=3))
+        assert heard is not None and heard.key == "maryann"
+        assert await book.identify(clip(PITCH["lincoln"], wobble=3)) is None
+
+
+@sync
 async def test_name_clips_are_kept_and_counted_but_learn_nothing(tmp_path: Path) -> None:
     fake = FakeFingerprints()
     book = book_at(tmp_path / "voices", fake)

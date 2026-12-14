@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readdir, readFile, unlink } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fail, ok, type ActionResult } from "@/lib/action";
 import { householdClock } from "@/lib/govee/schedules";
@@ -14,8 +14,26 @@ const FOLDER = "usage";
 const KEEP_DAYS = 60;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_LINES_READ = 50_000;
+/**
+ * A screen's clock may be this far from the server's before the server's time
+ * is used instead. The event's time names its file: a tablet whose clock had
+ * reset wrote days that were pruned at once, and one set ahead wrote days the
+ * pruning never reaches.
+ */
+const CLOCK_SLACK_MS = 86_400_000;
+/**
+ * One day's file stops growing here (an ordinary day is well under 1 MB). The
+ * record shares the volume with the photos and the settings: a page stuck
+ * repeating an error must not be able to fill it.
+ */
+const MAX_DAY_BYTES = 20 * 1024 * 1024;
 
-const g = globalThis as typeof globalThis & { __hearthUsagePruned?: string; __hearthUsageWrite?: Promise<void> };
+const g = globalThis as typeof globalThis & {
+  __hearthUsagePruned?: string;
+  __hearthUsageWrite?: Promise<void>;
+  /** Each day file's size, as far as this process knows. */
+  __hearthUsageSizes?: Map<string, number>;
+};
 
 async function folder(): Promise<string> {
   const dir = path.join(await dataDir(), FOLDER);
@@ -31,7 +49,9 @@ function cleanEvent(raw: unknown): UsageEvent | null {
   if (!raw || typeof raw !== "object") return null;
   const v = raw as Record<string, unknown>;
   if (!USAGE_KINDS.includes(v.kind as UsageKind)) return null;
-  const at = typeof v.at === "string" && !Number.isNaN(Date.parse(v.at)) ? new Date(v.at).toISOString() : new Date().toISOString();
+  const now = Date.now();
+  const told = typeof v.at === "string" ? Date.parse(v.at) : NaN;
+  const at = new Date(Number.isFinite(told) && Math.abs(told - now) <= CLOCK_SLACK_MS ? told : now).toISOString();
   const pathname = text(v.path, 120);
   if (!pathname || !pathname.startsWith("/")) return null;
   const event: UsageEvent = { at, kind: v.kind as UsageKind, path: pathname };
@@ -80,8 +100,24 @@ async function recordLines(lines: Record<string, unknown>[]): Promise<void> {
     const day = householdClock(new Date(String(line.at))).date;
     byDay.set(day, [...(byDay.get(day) ?? []), JSON.stringify(line)]);
   }
+  const sizes = (g.__hearthUsageSizes ??= new Map<string, number>());
   const write = (g.__hearthUsageWrite ?? Promise.resolve()).then(async () => {
-    for (const [day, entries] of byDay) await appendFile(path.join(dir, `${day}.jsonl`), entries.join("\n") + "\n", "utf8");
+    for (const [day, entries] of byDay) {
+      const file = path.join(dir, `${day}.jsonl`);
+      let size = sizes.get(day);
+      if (size === undefined) size = await stat(file).then((s) => s.size, () => 0);
+      if (size >= MAX_DAY_BYTES) {
+        sizes.set(day, size);
+        continue;
+      }
+      const chunk = entries.join("\n") + "\n";
+      await appendFile(file, chunk, "utf8");
+      size += Buffer.byteLength(chunk);
+      if (size >= MAX_DAY_BYTES) console.error(`[usage] ${day} is full (${MAX_DAY_BYTES} bytes); the rest of the day isn't recorded.`);
+      sizes.set(day, size);
+    }
+    // Only today and yesterday can still be written to.
+    for (const day of sizes.keys()) if (!byDay.has(day) && sizes.size > 4) sizes.delete(day);
     await prune(dir, householdClock(new Date()).date);
   });
   g.__hearthUsageWrite = write.catch(() => {});

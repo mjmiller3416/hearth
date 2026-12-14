@@ -47,6 +47,17 @@ export function idleHeld(own = 0): boolean {
   return holds.size > own;
 }
 
+/**
+ * How much longer the active holds may put an idle reset off on a screen last
+ * used `idleForMs` ago: 0 when nothing holds it, or every hold has run out its
+ * limit. The rule `useIdleReset` waits by, for something that goes by the
+ * clock rather than by a timer of its own (the screen's off hours). Unlike
+ * `idleHeld`, a hold nobody ever lets go of stops counting.
+ */
+export function idleHoldLeft(idleForMs: number): number {
+  return Math.max(0, Math.max(0, ...holds.values()) - idleForMs);
+}
+
 export function useIdleReset(
   onIdle: () => void,
   { timeoutMs = DEFAULT_TIMEOUT_MS, enabled = true }: {

@@ -12,6 +12,16 @@ import { MAX_EVENTS_PER_BATCH, MAX_LABEL, type UsageEvent } from "@/lib/usage/ty
 // PIN keypad (`data-no-usage`) and text fields are skipped.
 
 const FLUSH_MS = 15_000;
+/**
+ * The same page error is recorded once in this long (2026-12-13). One that
+ * repeats (a poll failing every few seconds on a wall that is on all day)
+ * otherwise fills the day's record, and crowds the taps out of a full queue.
+ */
+const SAME_ERROR_EVERY_MS = 5 * 60_000;
+/** How many different errors are remembered for that. */
+const MAX_ERRORS_KNOWN = 50;
+/** A batch the server answers but won't take is sent again this many times, then dropped. */
+const MAX_REFUSALS = 4;
 const SCREEN_KEY = "hearth.screenId";
 /** What counts as a control. */
 const CONTROLS = 'button, a[href], [role="button"], [role="switch"], [role="tab"], [role="option"], [role="menuitem"], select, input[type="range"], input[type="checkbox"]';
@@ -70,15 +80,50 @@ export function UsageTracker() {
       if (queue.current.length >= MAX_EVENTS_PER_BATCH * 2) return; // never grows without bound offline
       queue.current.push({ at: new Date().toISOString(), path: page.current?.path ?? location.pathname, ...event });
     };
+    /** When each error was last recorded (see SAME_ERROR_EVERY_MS). */
+    const errorAt = new Map<string, number>();
+    const pushError = (message: string) => {
+      const label = message.slice(0, 160);
+      const now = Date.now();
+      const before = errorAt.get(label);
+      if (before !== undefined && now - before < SAME_ERROR_EVERY_MS) return;
+      if (errorAt.size >= MAX_ERRORS_KNOWN) errorAt.clear();
+      errorAt.set(label, now);
+      push({ kind: "error", label });
+    };
+    /** A batch that wasn't taken goes back to the front for the next try; the queue never outgrows three batches. */
+    const putBack = (events: UsageEvent[]) => {
+      queue.current = [...events, ...queue.current].slice(0, MAX_EVENTS_PER_BATCH * 3);
+    };
+    /** Batches in a row that the server answered but did not take. */
+    let refused = 0;
     const flush = (leaving = false) => {
       if (queue.current.length === 0) return;
       const events = queue.current.splice(0, MAX_EVENTS_PER_BATCH);
       const body = JSON.stringify({ screen: screenId(), device: deviceRef.current, events });
       if (leaving && navigator.sendBeacon?.("/api/usage", new Blob([body], { type: "application/json" }))) return;
-      void fetch("/api/usage", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: leaving }).catch(() => {
-        // Offline: put them back for the next try.
-        queue.current.unshift(...events);
-      });
+      void fetch("/api/usage", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: leaving }).then(
+        (res) => {
+          if (res.ok) {
+            refused = 0;
+            return;
+          }
+          // Answered, but not taken (2026-12-13: this counted as sent, so a
+          // deploy's 502s lost whatever was in flight). A server that is
+          // failing gets the batch again; a request it calls wrong (4xx) would
+          // be refused the same way every time, so that one is let go, and so
+          // is a batch refused several times running, which would otherwise
+          // hold up everything behind it.
+          if (res.status < 500 && res.status !== 429) return;
+          refused += 1;
+          if (refused > MAX_REFUSALS) refused = 0;
+          else putBack(events);
+        },
+        () => {
+          // Offline: put them back for the next try.
+          putBack(events);
+        },
+      );
     };
     const onClick = (e: MouseEvent) => {
       const target = e.target instanceof Element ? e.target : null;
@@ -87,10 +132,10 @@ export function UsageTracker() {
       const control = target.closest(CONTROLS);
       if (control) push({ kind: "tap", label: labelOf(control) });
     };
-    const onError = (e: ErrorEvent) => push({ kind: "error", label: String(e.message || "error").slice(0, 160) });
+    const onError = (e: ErrorEvent) => pushError(String(e.message || "error"));
     const onRejection = (e: PromiseRejectionEvent) => {
       const reason = e.reason instanceof Error ? e.reason.message : String(e.reason ?? "rejection");
-      push({ kind: "error", label: reason.slice(0, 160) });
+      pushError(reason);
     };
     const onHide = () => {
       if (document.visibilityState === "hidden") flush(true);
