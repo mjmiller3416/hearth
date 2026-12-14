@@ -369,7 +369,12 @@ Run from PowerShell, or from WSL as
 - **The puck hears, the wall speaks** (`speak_on: "wall"` on a satellite,
   2026-12-11, Mitchell: "all sound from the WONDERBOOM"). The bridge tells open
   walls on the puck's wake (`/api/ember/bridge/relay`, `{event}`), which listen
-  and duck music, then hands the recording over as an ordinary wall turn. The
+  and duck music, then hands the question over as an ordinary wall turn. Only
+  the recording's id goes to Hearth (`RecordingShelf` in `turn.py`, in memory,
+  5 min): what the puck heard never leaves the home server as sound (2026-12-14,
+  Mitchell: the camera and microphone are always on and Hearth is on a public
+  host), and the relay route refuses a WAV (415). A screen's own tapped turn
+  still uploads its recording. The
   wall follows it through its relay stream (`GET /api/ember/relay`,
   `watchRelay` in `client.ts`, wall-class devices only) and reports
   `POST /api/ember/turns/[id]/played`. The puck holds "thinking" until then and

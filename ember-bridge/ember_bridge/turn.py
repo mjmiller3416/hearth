@@ -12,6 +12,7 @@ import asyncio
 import base64
 import binascii
 import json
+import secrets
 import time
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -64,6 +65,49 @@ class Hearing(Protocol):
     async def transcribe(self, data: bytes) -> str: ...
 
 
+#: How long a kept recording waits for its turn to come back from Hearth, and how many are
+#: kept at most. A turn comes back within a second or two; these only bound the memory.
+KEPT_RECORDING_SECONDS = 300.0
+MAX_KEPT_RECORDINGS = 16
+
+
+class RecordingShelf:
+    """A puck's recordings, kept here while Hearth carries the turn (2026-12-14).
+
+    A puck's question is handed to the wall through Hearth, which runs on a public host. Only
+    the id from `put` goes there; when the turn comes back to this bridge (`recording_id`),
+    `take` gives the recording back. What the always-on microphone heard never leaves the
+    home server as sound. In memory only: a restart in between loses the recording, and that
+    turn is answered as one with no words heard.
+    """
+
+    def __init__(self) -> None:
+        self._kept: dict[str, tuple[bytes, float]] = {}
+
+    def put(self, recording: bytes, now: float | None = None) -> str:
+        """Keep `recording`; returns the id to hand to Hearth."""
+        now = time.monotonic() if now is None else now
+        self._drop_old(now)
+        while len(self._kept) >= MAX_KEPT_RECORDINGS:
+            self._kept.pop(next(iter(self._kept)))
+        key = "r_" + secrets.token_hex(12)
+        self._kept[key] = (recording, now)
+        return key
+
+    def take(self, key: str, now: float | None = None) -> bytes | None:
+        """The recording kept under `key`, once (None when it isn't here, or too old)."""
+        self._drop_old(time.monotonic() if now is None else now)
+        kept = self._kept.pop(key, None) if isinstance(key, str) else None
+        return kept[0] if kept else None
+
+    def _drop_old(self, now: float) -> None:
+        for key in [k for k, (_, at) in self._kept.items() if now - at > KEPT_RECORDING_SECONDS]:
+            del self._kept[key]
+
+    def __len__(self) -> int:
+        return len(self._kept)
+
+
 @dataclass
 class Parts:
     """The bridge's long-lived pieces, shared by every turn."""
@@ -92,6 +136,8 @@ class Parts:
     usage: UsageLog | None = None
     #: Who the wall's camera sees right now (FaceCheck.at_wall). None: no camera.
     at_wall: Callable[[], set[str]] | None = None
+    #: A puck's recordings while Hearth carries their turns (one for the whole bridge).
+    recordings: RecordingShelf = field(default_factory=RecordingShelf)
 
 
 #: With the camera's help (2026-12-14: "who am I?" is too short for the voice alone; Lincoln
@@ -387,6 +433,12 @@ class TurnRunner:
                 recording = base64.b64decode(turn.get("audio_b64") or "", validate=False)
             except (binascii.Error, ValueError):
                 recording = b""
+            kept_id = turn.get("recording_id")
+            if not recording and isinstance(kept_id, str) and kept_id:
+                # A puck's question: Hearth carried only the id, the recording stayed here.
+                recording = parts.recordings.take(kept_id) or b""
+                if not recording:
+                    self.log.warning("turn.recording_gone", recording=kept_id)
             self._recording = recording or None
             # Who is talking, worked out while the words are (a fingerprint takes ~20 ms).
             voices_seen: dict[str, Any] = {}

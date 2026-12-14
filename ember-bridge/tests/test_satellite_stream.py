@@ -42,7 +42,7 @@ from ember_bridge.tools import ToolRegistry
 from ember_bridge.tts import VoiceClient
 from ember_bridge.turn import Parts
 from ember_bridge.usage import UsageLog
-from conftest import FakeBrain, reply
+from conftest import FakeBrain, KeepingShelf, kept_recording, reply
 from fake_hub import FakeHub
 from fake_puck import FakeEar, FakeJudge, FakePuck, name, quiet, talking
 from fake_voice import FakeVoice
@@ -72,7 +72,7 @@ async def serving(
     govee = GoveeClient("", log)
     registry = ToolRegistry(hub, govee, log, None, wall)
     await registry.refresh()
-    parts = Parts(config, hub, stt, brain, voice, registry, log, None, usage=usage)
+    parts = Parts(config, hub, stt, brain, voice, registry, log, None, usage=usage, recordings=KeepingShelf())
     hearing = ServerHearing(FakeEar() if ear == "fake" else ear, judge)
     manager = SatelliteManager(parts, link_factory=puck.link, hearing=hearing)
     task = asyncio.create_task(manager.run())
@@ -107,7 +107,7 @@ async def say_the_name(puck: FakePuck, satellite: Any, before: bytes = b"") -> S
 
 
 def seconds_of(body: dict[str, Any]) -> float:
-    with wave.open(io.BytesIO(base64.b64decode(body["audio_b64"])), "rb") as heard:
+    with wave.open(io.BytesIO(kept_recording(body)), "rb") as heard:
         assert heard.getframerate() == 16000
         return heard.getnframes() / 16000
 

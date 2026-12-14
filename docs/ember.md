@@ -84,6 +84,9 @@ in the last 90 seconds).
   bridge learns the recording (or forgets the person) instead of answering, and
   ends the turn with `done` (`spoken: false`) or an `error` sentence. `speaker`
   and `conversation` are null on these, and `forget` has no audio.
+- `recording_id` is present only on a puck's turn handed to a screen: the
+  recording stayed on the home server and the bridge looks it up itself
+  (`audio_b64` is null; `docs/ember-satellite.md` 9.1).
 - `heard` is present only on a puck's turn that the home server heard
   (`docs/ember-satellite.md` 9.2; the bridge sets it with `heard=` on the relay
   route). `"named"`: the recording opens with her name, which the bridge takes

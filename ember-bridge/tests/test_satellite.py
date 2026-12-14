@@ -37,7 +37,7 @@ from ember_bridge.tools import ToolRegistry
 from ember_bridge.voices import VoiceMatch
 from ember_bridge.tts import VoiceClient
 from ember_bridge.turn import SORRY_HEARING, SORRY_THINKING, Parts
-from conftest import BREAK, DONE, BridgeThread, FakeBrain, FakeStt, reply, text
+from conftest import BREAK, DONE, BridgeThread, FakeBrain, FakeStt, KeepingShelf, kept_recording, reply, text
 from fake_hub import FakeHub
 from fake_puck import FakePuck, quiet, talking
 from fake_voice import FakeVoice, tone
@@ -85,7 +85,7 @@ async def serving(
     govee = GoveeClient("", log)
     registry = ToolRegistry(hub, govee, log)
     await registry.refresh()
-    parts = Parts(config, hub, stt, brain, voice, registry, log, voices)
+    parts = Parts(config, hub, stt, brain, voice, registry, log, voices, recordings=KeepingShelf())
     manager = SatelliteManager(parts, link_factory=puck.link, speech=speech)
     task = asyncio.create_task(manager.run())
     try:
@@ -956,12 +956,12 @@ def test_a_puck_that_speaks_on_the_wall_hands_its_question_to_the_wall(hub: Fake
     assert query["device"] == "wall" and query["speaker"] == "maryann" and "conversation" not in query
     body = hub.turns[turn_id].body
     assert body["kind"] == "audio" and body["device"] == "wall" and body["wake"] is False
-    with wave.open(io.BytesIO(__import__("base64").b64decode(body["audio_b64"])), "rb") as heard:
+    with wave.open(io.BytesIO(kept_recording(body)), "rb") as heard:
         assert heard.getframerate() == 16000 and 1.4 <= heard.getnframes() / 16000 <= 2.6
     # The puck's side asked nothing and played nothing; it only works the words out ahead of
     # the turn, which finds them ready (the very recording the wall was handed).
     assert brain.asked == [] and puck.fetches == [] and voice.speaks == []
-    assert stt.heard == [__import__("base64").b64decode(body["audio_b64"])]
+    assert stt.heard == [kept_recording(body)]
     # The conversation is the hub's, so the next question within five minutes continues it.
     assert puck.data(Event.INTENT_END) == {"conversation_id": body["conversation"], "continue_conversation": "0"}
 
@@ -1088,3 +1088,49 @@ def test_stopping_the_puck_stops_the_wall(hub: FakeHub, voice: FakeVoice, config
     ((turn_id, _query),) = hub.relayed
     assert hub.relay_stops == [turn_id] and hub.turns[turn_id].cancelled
     assert puck.names()[-1] == "RUN_END"
+
+
+# ---- a puck's recording stays on the home server (2026-12-14) ----
+
+
+def test_a_relayed_turn_is_answered_from_the_recording_kept_here(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """Hearth carries only the recording's id; the bridge's turn loop takes the recording back
+    off its own shelf, once."""
+    stt = FakeStt()
+    kept: dict[str, str] = {}
+
+    def keep(bridge: Any) -> None:
+        kept["id"] = bridge.recordings.put(b"what is two plus two")
+
+    with BridgeThread(config, before=keep, brain=FakeBrain(), stt=stt) as running:
+        turn = hub.add_turn(recording_id=kept["id"], device="wall")
+        events = hub.wait_done(turn, 5)
+        assert running.bridge is not None and len(running.bridge.recordings) == 0, "taken once, not kept on"
+    assert stt.heard == ["what is two plus two"]
+    assert events[-1]["type"] == "done"
+    assert hub.relay_audio_sent == 0
+
+
+def test_a_relayed_turn_whose_recording_is_gone_is_not_a_crash(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """A restart between the hand-over and the turn loses the recording: no words, no error."""
+    stt = FakeStt()
+    with BridgeThread(config, brain=FakeBrain(), stt=stt):
+        turn = hub.add_turn(recording_id="r_" + "0" * 24, device="wall")
+        events = hub.wait_done(turn, 5)
+    assert stt.heard == [], "nothing to transcribe"
+    assert events[-1]["type"] in ("done", "error")
+
+
+def test_the_shelf_gives_a_recording_back_once_and_forgets_old_ones() -> None:
+    from ember_bridge.turn import KEPT_RECORDING_SECONDS, MAX_KEPT_RECORDINGS, RecordingShelf
+
+    shelf = RecordingShelf()
+    key = shelf.put(b"one", now=0.0)
+    assert key.startswith("r_") and len(key) == 26
+    assert shelf.take(key, now=1.0) == b"one"
+    assert shelf.take(key, now=1.0) is None, "once"
+    old = shelf.put(b"old", now=0.0)
+    assert shelf.take(old, now=KEPT_RECORDING_SECONDS + 1) is None, "too old"
+    keys = [shelf.put(bytes([i]), now=10.0) for i in range(MAX_KEPT_RECORDINGS + 3)]
+    assert len(shelf) == MAX_KEPT_RECORDINGS
+    assert shelf.take(keys[0], now=10.0) is None and shelf.take(keys[-1], now=10.0) == bytes([MAX_KEPT_RECORDINGS + 2])

@@ -16,6 +16,7 @@ from ember_bridge.brain import BrainEvent
 from ember_bridge.config import Config
 from ember_bridge.log import EmberLogger
 from ember_bridge.service import Bridge
+from ember_bridge.turn import RecordingShelf
 from fake_hub import FakeHub
 from fake_voice import FakeVoice
 
@@ -173,3 +174,23 @@ def config(tmp_path: Path, hub: FakeHub, voice: FakeVoice, monkeypatch: pytest.M
         voices_dir=str(tmp_path / "voices"),
         speaker_model=str(tmp_path / "no-voice-model.onnx"),
     )
+
+
+#: Every recording a test rig's bridge kept (`KeepingShelf`), by the id Hearth was given. Hearth
+#: never sees a puck's audio, so this is how a test measures what was handed over.
+KEPT: dict[str, bytes] = {}
+
+
+class KeepingShelf(RecordingShelf):
+    """The bridge's shelf, also noting every recording in KEPT (ids are random, so never reused)."""
+
+    def put(self, recording: bytes, now: float | None = None) -> str:
+        key = super().put(recording, now)
+        KEPT[key] = recording
+        return key
+
+
+def kept_recording(body: dict[str, Any]) -> bytes:
+    """The recording behind a relayed turn the fake hub made (its `recording_id`)."""
+    assert "audio_b64" not in body or body["audio_b64"] is None, "a puck's audio reached Hearth"
+    return KEPT[body["recording_id"]]

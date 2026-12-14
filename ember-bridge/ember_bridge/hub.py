@@ -312,26 +312,29 @@ class HubClient:
         return screens if isinstance(screens, int) else 0
 
     async def relay_turn(
-        self, device: str, wav: bytes, conversation: str | None, speaker: str | None, heard: str = ""
+        self, device: str, recording_id: str, conversation: str | None, speaker: str | None, heard: str = ""
     ) -> dict[str, Any] | None:
         """Hand what a puck heard to a screen of kind `device`, as a turn it follows.
 
-        Returns `{id, conversation, screens}`, or None when no such screen is open (409) or
-        this Hearth has no relay (404): the puck then answers by itself. The turn itself comes
-        back to the bridge through `next_turn`, like a screen's. `heard` says how a puck whose
+        Only `recording_id` goes to Hearth (`turn.RecordingShelf`): the recording stays on this
+        machine and the turn picks it up again when it comes back (2026-12-14; until then the
+        WAV itself was posted). Returns `{id, conversation, screens}`, or None when no such
+        screen is open (409) or this Hearth has no relay (404): the puck then answers by
+        itself. A Hearth from before the change refuses the body (400, HubRefused): the puck
+        answers by itself too, and nothing is sent again as audio. The turn itself comes back
+        to the bridge through `next_turn`, like a screen's. `heard` says how a puck whose
         microphone the bridge hears came by it: "named" (the recording opens with her name)
         or "open" (said in the listening after an answer); it comes back on the turn.
         """
-        params: dict[str, str] = {"device": device}
+        body: dict[str, str] = {"recording": recording_id}
         if conversation:
-            params["conversation"] = conversation
+            body["conversation"] = conversation
         if speaker:
-            params["speaker"] = speaker
+            body["speaker"] = speaker
         if heard:
-            params["heard"] = heard
+            body["heard"] = heard
         response = await self._request(
-            "POST", "/api/ember/bridge/relay", params=params, content=wav,
-            headers_extra={"content-type": "audio/wav"}, timeout=10.0,
+            "POST", "/api/ember/bridge/relay", params={"device": device}, json=body, timeout=10.0,
         )  # fmt: skip
         if response.status_code in (404, 409):
             return None

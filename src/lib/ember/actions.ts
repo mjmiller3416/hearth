@@ -270,6 +270,8 @@ export function turnForBridge(turn: Turn) {
       conversation: turn.conversation,
       kind: turn.kind,
       audio_b64: turn.audio ? turn.audio.toString("base64") : null,
+      // A puck's turn: the recording the bridge kept, which it looks up itself.
+      ...(turn.recordingId ? { recording_id: turn.recordingId } : {}),
       text: turn.text,
       wake: turn.wake,
       device: turn.device,
@@ -345,14 +347,20 @@ export async function receiveEvents(id: string, input: unknown): Promise<ActionR
 /** The longest the bridge may wait in one call for a screen to finish playing. */
 const MAX_PLAYED_WAIT_S = 120;
 
+/** A recording the bridge kept on the home server (`ember_bridge.turn.RecordingShelf`). */
+const RECORDING_ID = /^r_[0-9a-f]{24}$/;
+
 /**
  * POST /api/ember/bridge/relay?device=wall : about a puck's run, for the
  * screens of that kind. JSON `{ event: "wake" | "idle" }` passes the moment on
- * (answer: how many screens heard it). A WAV body (with `conversation`,
- * `speaker` and `heard` in the query) is the question: it becomes a turn those
- * screens follow, or 409 when none is listening (the puck then answers by
- * itself). `heard` is `named` (the recording opens with her name) or `open`
- * (said in the listening after an answer; it may not be for her).
+ * (answer: how many screens heard it). JSON `{ recording, conversation?,
+ * speaker?, heard? }` is the question: it becomes a turn those screens follow,
+ * or 409 when none is listening (the puck then answers by itself). `recording`
+ * is the id of the recording the bridge KEPT: what the puck heard never comes
+ * to Hearth (2026-12-14, Mitchell: nothing from the always-on microphone on a
+ * public host), and a WAV body is refused. `heard` is `named` (the recording
+ * opens with her name) or `open` (said in the listening after an answer; it
+ * may not be for her).
  */
 export async function relayFromPuck(req: Request): Promise<ActionResult> {
   if (!emberConfigured()) return fail("Ember isn't set up.", 404);
@@ -361,27 +369,28 @@ export async function relayFromPuck(req: Request): Promise<ActionResult> {
   if (!DEVICES.has(device)) return fail("`device` must be wall, phone or personal.", 400);
   const type = (req.headers.get("content-type") ?? "").toLowerCase();
   if (type.startsWith("audio/")) {
-    const length = Number(req.headers.get("content-length") ?? "0");
-    if (length > MAX_AUDIO_BYTES) return fail("That was too long for me to follow.", 413);
-    const bytes = Buffer.from(await req.arrayBuffer());
-    if (bytes.length > MAX_AUDIO_BYTES) return fail("That was too long for me to follow.", 413);
-    if (!isWav(bytes)) return fail("Send the recording as a WAV file.", 415);
-    const heard = params.get("heard");
-    const created = relayTurn({
-      audio: bytes,
-      device,
-      conversation: params.get("conversation"),
-      speaker: speakerFor(params.get("speaker")),
-      heard: heard === "named" || heard === "open" ? heard : null,
-    });
-    if (!created.ok) return fail(created.error, created.status);
-    return ok({ id: created.turn.id, conversation: created.turn.conversation, screens: relayScreens(device) }, 201);
+    return fail("A puck's recording stays on the home server: send `recording`, its id.", 415);
   }
   let body: Record<string, unknown> | null;
   try {
     body = (await req.json()) as Record<string, unknown> | null;
   } catch {
-    return fail("Send a recording (audio/wav) or JSON with `event`.", 400);
+    return fail("Send JSON with `event` or `recording`.", 400);
+  }
+  if (body && "recording" in body) {
+    const recording = body.recording;
+    if (typeof recording !== "string" || !RECORDING_ID.test(recording)) return fail("`recording` must be a recording's id.", 400);
+    const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+    const heard = body.heard;
+    const created = relayTurn({
+      recordingId: recording,
+      device,
+      conversation: text(body.conversation),
+      speaker: speakerFor(text(body.speaker)),
+      heard: heard === "named" || heard === "open" ? heard : null,
+    });
+    if (!created.ok) return fail(created.error, created.status);
+    return ok({ id: created.turn.id, conversation: created.turn.conversation, screens: relayScreens(device) }, 201);
   }
   const event = body?.event;
   if (event !== "wake" && event !== "idle") return fail("`event` must be wake or idle.", 400);

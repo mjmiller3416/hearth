@@ -116,6 +116,8 @@ class FakeHub:
         #: made: `{"expects_reply": bool}`. None: only `play()` finishes it.
         self.relay_auto: dict[str, Any] | None = {"expects_reply": False}
         self.relay_after = 0.2
+        #: How many times the bridge posted a puck's audio (refused: it must stay at home).
+        self.relay_audio_sent = 0
         #: turn id -> what the screen said when it finished playing.
         self.relay_played: dict[str, dict[str, Any]] = {}
         self._queue: list[str] = []
@@ -161,6 +163,7 @@ class FakeHub:
         device: str = "wall",
         voice: dict[str, Any] | None = None,
         heard: str | None = None,
+        recording_id: str | None = None,
     ) -> str:
         """Queue a turn as a screen would (`heard`: as a puck the home server hears would). Returns its id."""
         with self._condition:
@@ -169,7 +172,7 @@ class FakeHub:
             body = {
                 "id": turn_id,
                 "conversation": conversation or f"c_{self._counter:024x}",
-                "kind": "audio" if audio_b64 is not None else "text",
+                "kind": "audio" if audio_b64 is not None or recording_id is not None else "text",
                 "audio_b64": audio_b64,
                 "text": text,
                 "wake": wake,
@@ -181,6 +184,8 @@ class FakeHub:
                 body["voice"] = voice
             if heard is not None:
                 body["heard"] = heard
+            if recording_id is not None:
+                body["recording_id"] = recording_id
             self.turns[turn_id] = FakeTurn(body=body)
             self._queue.append(turn_id)
             self._condition.notify_all()
@@ -192,16 +197,20 @@ class FakeHub:
             self.relay_played[turn_id] = {"played": True, "expects_reply": expects_reply}
             self._condition.notify_all()
 
-    def relay(self, query: dict[str, str], wav: bytes) -> tuple[int, dict[str, Any]]:
-        """POST /api/ember/bridge/relay with a recording."""
+    def relay(self, query: dict[str, str]) -> tuple[int, dict[str, Any]]:
+        """POST /api/ember/bridge/relay with a kept recording's id (`query`: the JSON body plus
+        `device`). As Hearth, it never takes a recording itself."""
+        if not str(query.get("recording") or "").startswith("r_"):
+            return 400, {"error": "`recording` must be a recording's id."}
         if self.relay_screens == 0:
             return 409, {"error": "No screen is speaking for the puck."}
         conversation = query.get("conversation")
         turn_id = self.add_turn(
-            audio_b64=base64.b64encode(wav).decode("ascii"),
+            recording_id=query["recording"],
             conversation=conversation if conversation and conversation.startswith("c_") else None,
             speaker={"key": query["speaker"]} if query.get("speaker") else None,
             device=query.get("device", ""),
+            heard=query["heard"] if query.get("heard") in ("named", "open") else None,
         )
         self.relayed.append((turn_id, dict(query)))
         if self.on_relayed is not None:
@@ -473,16 +482,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         url = urlparse(self.path)
         if url.path == "/api/ember/bridge/relay" and self.headers.get("Content-Type", "").startswith("audio/"):
-            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            if not self._gate():
-                return
-            if self.fake.relay_down > 0:
-                self.fake.relay_down -= 1
-                self._send(502, {"error": "restarting"})
-                return
-            query = {key: values[0] for key, values in parse_qs(url.query).items()}
-            status, answer = self.fake.relay(query, raw)
-            self._send(status, answer)
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.fake.relay_audio_sent += 1
+            self._send(415, {"error": "A puck's recording stays on the home server."})
             return
         body = self._json()
         if not self._gate():
@@ -490,6 +492,12 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/api/ember/bridge/relay" and self.fake.relay_down > 0:
             self.fake.relay_down -= 1
             self._send(502, {"error": "restarting"})
+            return
+        if url.path == "/api/ember/bridge/relay" and isinstance(body, dict) and "recording" in body:
+            query = {key: values[0] for key, values in parse_qs(url.query).items()}
+            query.update({k: str(v) for k, v in body.items() if isinstance(v, str)})
+            status, answer = self.fake.relay(query)
+            self._send(status, answer)
             return
         if url.path == "/api/ember/bridge/relay":
             device = parse_qs(url.query).get("device", [""])[0]

@@ -563,10 +563,14 @@ is the voice. With `speak_on: "wall"` on a puck:
    used (2026-12-13: every sound comes from the room's speaker). A bridge that moves the
    wall tablet's own volume (`wall_file`) adds `one_volume: true`: the wall's music player
    then returns to its usual level after each ducking (`restScreenSpeaker`).
-2. When the person stops, the bridge sends `STT_VAD_END` and, if a wall heard the wake, posts
-   the recording to the same route (`audio/wav`, with `conversation` when the puck handed back
-   a hub conversation id, and `speaker` from the puck's owner). The hub makes it an ordinary
-   wall turn (`wake: false`). The bridge's own turn loop answers it like any screen's turn,
+2. When the person stops, the bridge sends `STT_VAD_END` and, if a wall heard the wake, keeps
+   the recording in memory (`RecordingShelf` in `turn.py`) and posts only its id to the same
+   route (JSON `{recording: "r_…", conversation?, speaker?, heard?}`: `conversation` when the
+   puck handed back a hub conversation id, `speaker` from the puck's owner). The puck's audio
+   never goes to Hearth (2026-12-14, Mitchell: Hearth is on a public host; until then the WAV
+   was posted, and Hearth now refuses one with 415). The hub makes it an ordinary wall turn
+   (`wake: false`) carrying `recording_id`, and the bridge takes the recording back off its
+   shelf when the turn comes back to it. The bridge's own turn loop answers it like any screen's turn,
    with voice ID, the household, tools and the conversation. The wall follows the turn
    (`{type: "turn"}` on its relay stream) and plays the answer through its own speaker.
 3. The puck's ring stays on "thinking" (the firmware has no timeout in that state). The

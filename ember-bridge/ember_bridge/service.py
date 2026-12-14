@@ -28,7 +28,7 @@ from .requests import RequestBox
 from .tools import ToolRegistry
 from .tv import Television
 from .tts import VoiceClient
-from .turn import Hearing, Parts, TurnRunner
+from .turn import Hearing, Parts, RecordingShelf, TurnRunner
 from .usage import UsageLog
 from .voices import VoiceBook
 from .wake import WAKE_WORD
@@ -149,6 +149,9 @@ class Bridge:
         self.passed: set[str] = set()
         #: Turns that ended in something done without a word (`Parts.acted`), shared the same way.
         self.acted: set[str] = set()
+        #: A puck's recordings while Hearth carries their turns (`Parts.recordings`), shared the
+        #: same way: the puck's run puts each in, the turn loop takes it back out.
+        self.recordings = RecordingShelf()
         #: The Voice PE pucks (docs/ember-satellite.md). None unless `satellites` is configured.
         self.satellites: Any = None
         #: Makes the connection to a puck; tests hand in a fake. None: the real ESPHome client.
@@ -259,6 +262,7 @@ class Bridge:
             parts = Parts(
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
+                recordings=self.recordings,
             )  # fmt: skip
             # Real pucks hear with the speech detector; tests' fake pucks send tones, so a test
             # that hands in its own links (`satellite_links`) hears by loudness alone.
@@ -376,6 +380,7 @@ class Bridge:
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 hush_pucks=self.satellites.hush if self.satellites is not None else None,
                 passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
+                recordings=self.recordings,
             )  # fmt: skip
             await TurnRunner(parts, turn).run()
         finally:

@@ -309,14 +309,23 @@ async function run() {
       return cond();
     };
     const relay = (body) => asBridge("/api/ember/bridge/relay?device=wall", json(body));
-    const handOver = (query = "") =>
-      asBridge(`/api/ember/bridge/relay?device=wall${query}`, { method: "POST", headers: { "content-type": "audio/wav" }, body: wav(1) });
+    // A puck's question is handed over by the id of the recording the bridge kept: its
+    // audio never comes to Hearth.
+    let kept = 0;
+    const handOver = (query = "") => {
+      kept += 1;
+      const fields = Object.fromEntries(new URLSearchParams(query.replace(/^&/, "")));
+      return relay({ recording: `r_${kept.toString(16).padStart(24, "0")}`, ...fields });
+    };
 
     check("the relay stream needs the device cookie", (await fetch(`${BASE}/api/ember/relay?device=wall`)).status === 401);
     check("the relay routes need the bridge token", (await asDevice("/api/ember/bridge/relay?device=wall", json({ event: "wake" }))).status === 401);
     const lonely = await relay({ event: "wake" });
     check("with no wall open the bridge hears 0 screens", lonely.status === 200 && (await lonely.json()).screens === 0);
     check("a recording with no wall open → 409 (the puck answers itself)", (await handOver()).status === 409);
+    const sentAudio = await asBridge("/api/ember/bridge/relay?device=wall", { method: "POST", headers: { "content-type": "audio/wav" }, body: wav(1) });
+    check("a puck's audio is refused: it stays on the home server (415)", sentAudio.status === 415);
+    check("a recording id that isn't one → 400", (await relay({ recording: "../../etc" })).status === 400);
 
     const wall = openWall();
     await sleep(300);
@@ -339,6 +348,7 @@ async function run() {
     const turn = await waiting;
     check("the recording becomes a turn for the wall", handed.status === 201 && /^t_/.test(made.id) && /^c_/.test(made.conversation) && made.screens === 1);
     check("the bridge is handed it like any wall turn", turn?.id === made.id && turn.kind === "audio" && turn.device === "wall" && turn.wake === false && turn.speaker?.key === "maryann");
+    check("with the kept recording's id and no audio", turn?.audio_b64 === null && /^r_[0-9a-f]{24}$/.test(turn?.recording_id ?? ""));
     check("the wall is told which turn to follow", await until(() => wall.got.some((m) => m.type === "turn" && m.id === made.id && m.conversation === made.conversation)));
     const early = await asBridge(`/api/ember/bridge/relay/${made.id}?wait=1`);
     check("not played yet: the wait runs out", early.status === 200 && (await early.json()).played === false);

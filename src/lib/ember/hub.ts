@@ -50,6 +50,12 @@ export interface Turn {
   kind: "audio" | "text";
   /** The recording (WAV), dropped as soon as the bridge has it. */
   audio: Buffer | null;
+  /**
+   * A puck's turn: the id of the recording the bridge kept on the home server
+   * (2026-12-14). Its audio never comes here; the bridge looks it up itself
+   * when it takes the turn.
+   */
+  recordingId: string | null;
   text: string | null;
   wake: boolean;
   device: string;
@@ -209,6 +215,7 @@ export function createTurn(input: {
   speaker: TurnSpeaker | null;
   conversation: string | null;
   voice?: TurnVoice | null;
+  recordingId?: string | null;
 }): CreateResult {
   sweep();
   const now = Date.now();
@@ -226,6 +233,7 @@ export function createTurn(input: {
     conversation: input.conversation && /^c_[0-9a-f]{24}$/.test(input.conversation) ? input.conversation : newId("c"),
     kind: input.kind,
     audio: input.audio,
+    recordingId: input.recordingId ?? null,
     text: input.text,
     wake: input.wake,
     device: input.device,
@@ -323,10 +331,11 @@ export function tellRelay(device: string, message: RelayMessage): number {
 /**
  * The bridge hands over what a puck heard, for a screen of kind `device` to
  * speak. Refused (409) when no such screen is listening: the puck then answers
- * by itself. The turn goes to the bridge like a screen's own.
+ * by itself. The turn goes to the bridge like a screen's own, carrying only
+ * `recordingId`: the recording itself stays on the home server.
  */
 export function relayTurn(input: {
-  audio: Buffer;
+  recordingId: string;
   device: string;
   conversation: string | null;
   speaker: TurnSpeaker | null;
@@ -337,7 +346,16 @@ export function relayTurn(input: {
   // work says: straight after Hearth restarts that poll may not have come back
   // yet, and the puck's question was refused as "can't reach my brain".
   hub.bridgeSeenAt = Date.now();
-  const created = createTurn({ kind: "audio", audio: input.audio, text: null, wake: false, device: input.device, speaker: input.speaker, conversation: input.conversation });
+  const created = createTurn({
+    kind: "audio",
+    audio: null,
+    recordingId: input.recordingId,
+    text: null,
+    wake: false,
+    device: input.device,
+    speaker: input.speaker,
+    conversation: input.conversation,
+  });
   if (!created.ok) return created;
   created.turn.relayed = true;
   created.turn.heard = input.heard ?? null;

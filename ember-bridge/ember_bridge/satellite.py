@@ -1117,9 +1117,11 @@ class PuckRun:
         until = loop.time() + RELAY_HUB_RETRY_SECONDS
         was_down = self._hub_restarting
         told = False
+        # The recording stays here; Hearth gets only its id (`turn.RecordingShelf`).
+        kept = self.parts.recordings.put(recording)
         while True:
             try:
-                made = await self.parts.hub.relay_turn(settings.speak_on, recording, known, settings.speaker.casefold() or None, self.heard)
+                made = await self.parts.hub.relay_turn(settings.speak_on, kept, known, settings.speaker.casefold() or None, self.heard)
             except HubUnavailable as exc:
                 if exc.reached or loop.time() + RELAY_HUB_RETRY_EVERY > until:
                     raise
@@ -1129,6 +1131,11 @@ class PuckRun:
                 await asyncio.sleep(RELAY_HUB_RETRY_EVERY)
                 continue
             if made is not None or not was_down or loop.time() + RELAY_HUB_RETRY_EVERY > until:
+                if made is None:
+                    # No turn was made: the puck answers by itself, from the recording it has.
+                    # (After a failure that may have reached Hearth the copy stays: a turn
+                    # there would come back for it.)
+                    self.parts.recordings.take(kept)
                 return made
             await asyncio.sleep(RELAY_HUB_RETRY_EVERY)
 
