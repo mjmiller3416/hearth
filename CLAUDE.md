@@ -585,7 +585,9 @@ Run from PowerShell, or from WSL as
     `presence` message. Hearth answers `told` (screens listening); at 0 the bridge says it
     again every 3 s, and a wall whose relay stream opens meanwhile is handed it once
     (`takeUntoldFacePresence`; never a word a screen already heard, or a reconnect would
-    send someone back to Today). The wall sets the lens and goes to Today, unless it was touched in
+    send someone back to Today). The wall sets the lens and goes to Today (a kid between 12:00 and
+    13:00 household time goes to Chores instead: `faceLandingRoute`, `KID_CHORES_FROM/UNTIL`;
+    Mitchell via Penelope, 2026-12-14), unless it was touched in
     the last 20 s or something holds the idle reset (`idleHeld()`); it clears only a lens the
     camera chose, and holds the idle return while that person stays (30 min cap).
     `faces.presence` journal lines carry every member's score.

@@ -2,7 +2,9 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { appConfig, IDLE_HOME_MS, NIGHT_END, NIGHT_START } from "@/lib/config";
+import { appConfig, IDLE_HOME_MS, NAV, NIGHT_END, NIGHT_START } from "@/lib/config";
+import type { HouseholdMember } from "@/lib/household";
+import { useHousehold } from "@/components/app/Household";
 import { zonedFields } from "@/lib/calendar/dates";
 import { getPref, setPref, useChosenWall, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
 import {
@@ -113,13 +115,41 @@ const FACE_HOLD_MS = 30 * 60_000;
 const FACE_RETRY_MS = 2_000;
 /** A word from the camera older than this is dropped rather than acted on late. */
 const FACE_PENDING_MAX_MS = 2 * 60_000;
+/**
+ * Over lunch a kid the camera names lands on Chores, not Today (household clock,
+ * "HH:MM", from inclusive, until exclusive). Mitchell via Penelope, 2026-12-14:
+ * "When Lincoln or Ollie step in front of the tablet between 12 p.m. and 1 p.m.,
+ * the tablet should automatically switch to their chore page."
+ */
+export const KID_CHORES_FROM = "12:00";
+export const KID_CHORES_UNTIL = "13:00";
+
+/**
+ * Where the wall goes when the camera names someone: a kid's own chores
+ * (the Chores page under their lens shows only their list) between
+ * KID_CHORES_FROM and KID_CHORES_UNTIL on the household clock, otherwise Today.
+ */
+export function faceLandingRoute(
+  member: Pick<HouseholdMember, "role"> | undefined,
+  now: Date,
+  timeZone?: string,
+): string {
+  if (member?.role === "kid") {
+    const f = zonedFields(now, timeZone);
+    const at = f.h * 60 + f.mi;
+    if (at >= minutes(KID_CHORES_FROM) && at < minutes(KID_CHORES_UNTIL)) {
+      return NAV.find((n) => n.id === "chores")?.href ?? appConfig.defaultRoute;
+    }
+  }
+  return appConfig.defaultRoute;
+}
 
 /**
  * The wall switches to whoever is standing in front of it (lib/ember/faces.ts,
  * ember_bridge/faces.py). While this screen is awake it asks Hearth every 20
  * seconds to keep the camera watching; the camera's answer arrives over the
  * relay stream as FACE_PRESENCE_EVENT. A person named: their page (the lens),
- * on Today. Nobody, or several people: the family's view again, but only if
+ * on Today, or on Chores for a kid over lunch (faceLandingRoute). Nobody, or several people: the family's view again, but only if
  * the camera was the one that chose the person. Someone touching the wall, or
  * something being read (a recipe, Penelope talking), is never switched away
  * from, but what the camera said is kept and acted on once the touch is 20
@@ -142,6 +172,13 @@ export function FaceSwitch() {
   const pathRef = useRef(pathname);
   useLayoutEffect(() => {
     pathRef.current = pathname;
+  });
+  // Who is a kid, and the household clock, for where a named person lands.
+  const { byKey } = useHousehold();
+  const timeZone = useTimeZone();
+  const landingRef = useRef({ byKey, timeZone });
+  useLayoutEffect(() => {
+    landingRef.current = { byKey, timeZone };
   });
   // Who the camera put on screen, while it is still them.
   const [chosen, setChosen] = useState<string | null>(null);
@@ -217,7 +254,11 @@ export function FaceSwitch() {
         chosenRef.current = member;
         setChosen(member);
         // A word that waited for someone using the wall changes whose view it is, not the page they're on.
-        if (!waited && pathRef.current !== appConfig.defaultRoute) router.push(appConfig.defaultRoute);
+        if (!waited) {
+          const { byKey: find, timeZone: zone } = landingRef.current;
+          const target = faceLandingRoute(find(member), new Date(), zone);
+          if (pathRef.current !== target) router.push(target);
+        }
       } else {
         // Back to the family only if the camera chose who was showing.
         if (chosenRef.current !== null && current === chosenRef.current) setPref("lens", null);
