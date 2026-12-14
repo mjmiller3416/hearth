@@ -907,8 +907,9 @@ them is a decision Mitchell has not made (spec D13).
   microphone WITH echo cancellation puts Android in call mode and pulls every
   sound back to the built-in speaker, so on the wall the microphone opens
   without it (`Microphone.wantsEchoCancellation()` in `ember/audio.ts`). Its
-  local prefs: `emberWake` and `musicSpeaker` on; "Hearth Wall" is the usual
-  Spotify speaker.
+  local prefs: `musicSpeaker` on, `emberWake` OFF (turned off 2026-12-11 so
+  only the puck listens for her name; the wall still answers for it);
+  "Hearth Wall" is the usual Spotify speaker.
 
 ## Git and deploy
 
