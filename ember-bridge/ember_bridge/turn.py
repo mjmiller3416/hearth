@@ -90,6 +90,29 @@ class Parts:
     acted: set[str] = field(default_factory=set)
     #: The record of real use (ember_bridge/usage.py). None: nothing is kept.
     usage: UsageLog | None = None
+    #: Who the wall's camera sees right now (FaceCheck.at_wall). None: no camera.
+    at_wall: Callable[[], set[str]] | None = None
+
+
+#: With the camera's help (2026-12-14: "who am I?" is too short for the voice alone; Lincoln
+#: scored 0.42 and Mitchell 0.42 while the camera had each of them at the wall): the voice's
+#: best guess names the speaker when the camera sees that person too, and the guess is at
+#: least this good and this far ahead of the next person.
+FACE_VOICE_SCORE = 0.30
+FACE_VOICE_MARGIN = 0.05
+#: The only person at the wall is named when the voice couldn't score the recording, or puts
+#: them no further than this behind its best guess (it doesn't argue).
+FACE_ONLY_BEHIND = 0.10
+
+
+def faces_at_wall(parts: Parts) -> set[str]:
+    """Who the camera sees at the wall now; empty without a camera or when asking fails."""
+    if parts.at_wall is None:
+        return set()
+    try:
+        return set(parts.at_wall())
+    except Exception:  # the camera must never cost the person their answer
+        return set()
 
 
 async def identify_speaker(
@@ -152,12 +175,50 @@ def ringing_timers(listed: dict[str, Any]) -> list[str]:
     return ringing
 
 
-def speaker_from_voice(household: Any, match: VoiceMatch) -> dict[str, Any] | None:
-    """The turn's `speaker` for a voice match: the household member with that key, marked as heard."""
+def _member_speaker(household: Any, key: str, *, by_voice: bool, by_face: bool = False) -> dict[str, Any] | None:
+    """The turn's `speaker` for the household member with `key`, marked with how they were known."""
     members = household.get("members") if isinstance(household, dict) else None
     for member in members or []:
-        if isinstance(member, dict) and member.get("key") == match.key and isinstance(member.get("name"), str):
-            return {"key": match.key, "name": member["name"], "role": member.get("role"), "by_voice": True}
+        if isinstance(member, dict) and member.get("key") == key and isinstance(member.get("name"), str):
+            speaker = {"key": key, "name": member["name"], "role": member.get("role"), "by_voice": by_voice}
+            if by_face:
+                speaker["by_face"] = True
+            return speaker
+    return None
+
+
+def speaker_from_voice(household: Any, match: VoiceMatch) -> dict[str, Any] | None:
+    """The turn's `speaker` for a voice match: the household member with that key, marked as heard."""
+    return _member_speaker(household, match.key, by_voice=True)
+
+
+def decide_speaker(
+    household: Any, match: VoiceMatch | None, scores: dict[str, Any] | None, at_wall: set[str]
+) -> dict[str, Any] | None:
+    """Who is speaking, from the voice and the camera, or None.
+
+    A sure voice match decides alone. Otherwise the camera helps: the voice's best guess is
+    named when the camera sees that person at the wall (FACE_VOICE_SCORE/MARGIN), and the only
+    person at the wall is named when the voice can't say or doesn't disagree
+    (FACE_ONLY_BEHIND). Two people at the wall and an unsure voice name nobody.
+    """
+    if match is not None:
+        return speaker_from_voice(household, match)
+    if not at_wall:
+        return None
+    ranked = sorted(
+        ((k, float(v)) for k, v in (scores or {}).items() if isinstance(v, (int, float))), key=lambda kv: kv[1], reverse=True
+    )
+    if ranked:
+        best_key, best = ranked[0]
+        runner_up = ranked[1][1] if len(ranked) > 1 else 0.0
+        if best_key in at_wall and best >= FACE_VOICE_SCORE and best - runner_up >= FACE_VOICE_MARGIN:
+            return _member_speaker(household, best_key, by_voice=True, by_face=True)
+    if len(at_wall) == 1:
+        (only,) = at_wall
+        theirs = (scores or {}).get(only)
+        if not ranked or (isinstance(theirs, (int, float)) and theirs >= ranked[0][1] - FACE_ONLY_BEHIND):
+            return _member_speaker(household, only, by_voice=False, by_face=True)
     return None
 
 
@@ -241,6 +302,7 @@ class TurnRunner:
             "conversation": self.conversation,
             "speaker": speaker.get("key") or speaker.get("name"),
             "by_voice": speaker.get("by_voice") is True,
+            "by_face": speaker.get("by_face") is True,
             **self.record,
             "tools": self.context.tools,
             "cancelled": self.sender.cancelled,
@@ -283,15 +345,22 @@ class TurnRunner:
         await self.parts.hub.post_voices(book.summary())
         emit({"type": "done", "spoken": False, "expects_reply": False})
 
-    def _name_speaker(self, match: VoiceMatch | None) -> None:
-        """A clear voice match decides who is speaking, over the screen's "who's looking"."""
-        if match is None:
-            return
-        speaker = speaker_from_voice(self.turn.get("household"), match)
+    def _name_speaker(self, match: VoiceMatch | None, scores: dict[str, Any] | None = None) -> None:
+        """Who is speaking, over the screen's "who's looking": a clear voice match, or the voice
+        and the wall's camera together (`decide_speaker`). The camera alone doesn't replace a
+        person the screen already named (its lens)."""
+        at_wall = faces_at_wall(self.parts)
+        speaker = decide_speaker(self.turn.get("household"), match, scores, at_wall)
         if speaker is None:
             return
+        if not speaker.get("by_voice") and isinstance(self.turn.get("speaker"), dict) and self.turn["speaker"].get("name"):
+            return
         self.turn["speaker"] = speaker
-        self.log.info("turn.speaker", member=match.key, score=match.score, margin=match.margin)
+        self.log.info(
+            "turn.speaker", member=speaker["key"], by_voice=speaker.get("by_voice") is True,
+            by_face=speaker.get("by_face") is True, score=match.score if match else None,
+            margin=match.margin if match else None, at_wall=",".join(sorted(at_wall)) or None,
+        )  # fmt: skip
         self.sender.emit({"type": "speaker", "key": speaker["key"], "name": speaker["name"]})
 
     async def _run(self) -> None:
@@ -368,7 +437,7 @@ class TurnRunner:
         else:
             words = strip_wake(transcript)
         if who is not None:
-            self._name_speaker(await who)
+            self._name_speaker(await who, record.get("voices"))
         record["words"] = words
         self.log.info("turn.heard", chars=len(words))
         self.log.debug("turn.heard_words", text=words)

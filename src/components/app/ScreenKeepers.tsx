@@ -107,8 +107,11 @@ export function IdleHome() {
 
 /** How often an awake wall tells Hearth it wants the camera watching (Hearth keeps it 45 s). */
 const FACE_WATCH_EVERY_MS = 20_000;
-/** A touch this recent means someone is using the wall: the camera doesn't switch it. */
-const FACE_TOUCH_GUARD_MS = 20_000;
+/**
+ * A touch this recent means someone is using the wall: the camera doesn't switch it.
+ * 20 s until 2026-12-14 (Mitchell: the page should swap quicker when someone steps away).
+ */
+const FACE_TOUCH_GUARD_MS = 10_000;
 /** The longest a person the camera named keeps their page from the idle return to Today. */
 const FACE_HOLD_MS = 30 * 60_000;
 /** How often a word from the camera that had to wait (a touch, a recipe) is tried again. */
@@ -226,7 +229,7 @@ export function FaceSwitch() {
     let touchedAt = 0;
     // The camera's latest word, until it has been acted on (or is too old).
     // `waited`: it couldn't be acted on at once, so someone was using the wall.
-    let pending: { member: string | null; heardAt: number; waited: boolean } | null = null;
+    let pending: { member: string | null; several: boolean; heardAt: number; waited: boolean } | null = null;
     const touched = () => {
       touchedAt = Date.now();
     };
@@ -246,7 +249,7 @@ export function FaceSwitch() {
         pending.waited = true;
         return false;
       }
-      const { member, waited } = pending;
+      const { member, several, waited } = pending;
       pending = null;
       const current = getPref("lens");
       if (member) {
@@ -260,16 +263,21 @@ export function FaceSwitch() {
           if (pathRef.current !== target) router.push(target);
         }
       } else {
-        // Back to the family only if the camera chose who was showing.
-        if (chosenRef.current !== null && current === chosenRef.current) setPref("lens", null);
+        // Back to the family only if the camera chose who was showing. When that person
+        // walked off (nobody there, not a second face joining) and nobody was using the
+        // wall, back to Today too, rather than waiting for the idle return.
+        if (chosenRef.current !== null && current === chosenRef.current) {
+          setPref("lens", null);
+          if (!several && !waited && pathRef.current !== "/") router.push("/");
+        }
         chosenRef.current = null;
         setChosen(null);
       }
       return true;
     };
     const seen = (e: Event) => {
-      const { member } = (e as CustomEvent<{ member: string | null; several: boolean }>).detail ?? {};
-      pending = { member: member ?? null, heardAt: Date.now(), waited: false };
+      const { member, several } = (e as CustomEvent<{ member: string | null; several: boolean }>).detail ?? {};
+      pending = { member: member ?? null, several: several === true, heardAt: Date.now(), waited: false };
       apply();
     };
     const retry = setInterval(apply, FACE_RETRY_MS);
@@ -282,7 +290,7 @@ export function FaceSwitch() {
         if (cancelled || pending || !p?.member) return;
         const heardAt = Date.parse(p.at);
         if (!Number.isFinite(heardAt) || Date.now() - heardAt > FACE_PENDING_MAX_MS) return;
-        pending = { member: p.member, heardAt, waited: false };
+        pending = { member: p.member, several: false, heardAt, waited: false };
         apply();
       })
       .catch(() => {});

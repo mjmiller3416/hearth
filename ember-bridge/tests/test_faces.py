@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import json
 import logging
 import os
@@ -274,7 +275,7 @@ def test_presence_needs_two_looks_and_patience_to_go() -> None:
     assert p.look(1, ["ollie"], now=1.0) == ("ollie", False)
     assert p.look(1, ["ollie"], now=2.0) is None  # said once
     assert p.look(1, [None], now=3.0) is None  # someone unknown: no change
-    assert p.look(0, [], now=10.0) is None  # gone, but not for long
+    assert p.look(0, [], now=2.0 + faces_mod.GONE_SECONDS - 1) is None  # gone, but not for long
     assert p.look(0, [], now=2.0 + faces_mod.GONE_SECONDS + 1) == (None, False)
     # Two faces: the family's view.
     assert p.look(2, ["ollie", "lincoln"], now=100.0) is None
@@ -337,6 +338,9 @@ def test_watching_names_the_person_and_says_when_they_are_gone(tmp_path: Path, m
     asyncio.run(_run_until(check, lambda: len(hub.presence) >= 4))
     assert hub.presence[:4] == [("ollie", False), (None, True), (None, False), ("maryann", False)]
     assert tablet.switches[0] is False and tablet.switches[-1] is False  # off at the start and the end
+    # Everyone named in a look is "at the wall" for a while, for naming a speaker.
+    assert {"ollie", "lincoln", "maryann"} <= check.at_wall()
+    assert check.at_wall(now=time.monotonic() + faces_mod.AT_WALL_SECONDS + 1) == set()
 
 
 def test_watching_with_nobody_taught_takes_no_stills(tmp_path: Path) -> None:

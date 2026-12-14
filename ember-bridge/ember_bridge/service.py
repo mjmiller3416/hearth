@@ -258,7 +258,7 @@ class Bridge:
 
             parts = Parts(
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
-                passed=self.passed, acted=self.acted, usage=self.usage,
+                passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
             )  # fmt: skip
             # Real pucks hear with the speech detector; tests' fake pucks send tones, so a test
             # that hands in its own links (`satellite_links`) hears by loudness alone.
@@ -270,6 +270,10 @@ class Bridge:
         task = asyncio.create_task(self.satellites.run(), name="ember-satellites")
         task.add_done_callback(self._helper_ended)
         self._helpers.append(task)
+
+    def _at_wall(self) -> set[str]:
+        """Who the wall's camera has seen in the last few seconds (empty without a camera)."""
+        return self.faces.at_wall() if self.faces.available else set()
 
     async def _load_stt(self) -> None:
         """Load the speech model in the background so the first recording doesn't wait for it."""
@@ -371,7 +375,7 @@ class Bridge:
             parts = Parts(
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 hush_pucks=self.satellites.hush if self.satellites is not None else None,
-                passed=self.passed, acted=self.acted, usage=self.usage,
+                passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
             )  # fmt: skip
             await TurnRunner(parts, turn).run()
         finally:

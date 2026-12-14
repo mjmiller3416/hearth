@@ -71,7 +71,7 @@ from .service import Backoff
 from .stt import SttError
 from .tools import TurnContext
 from .tts import Speaker
-from .turn import SORRY_BROKEN, SORRY_HEARING, SORRY_THINKING, Parts, identify_speaker, speaker_from_voice
+from .turn import SORRY_BROKEN, SORRY_HEARING, SORRY_THINKING, Parts, decide_speaker, faces_at_wall, identify_speaker
 from .wake import after_name, has_name, strip_wake
 
 #: Waits between tries while a puck can't be reached.
@@ -891,7 +891,8 @@ class PuckRun:
             return relayed
         self._answer_here()
         # Who is talking, worked out while the words are (ember_bridge/voices.py).
-        who = asyncio.create_task(identify_speaker(parts, recording, self.log), name="ember-satellite-who")
+        voices_seen: dict[str, Any] = {}
+        who = asyncio.create_task(identify_speaker(parts, recording, self.log, seen=voices_seen), name="ember-satellite-who")
         try:
             transcript = await parts.stt.transcribe(recording)
         except SttError as exc:
@@ -916,11 +917,15 @@ class PuckRun:
         self._send(Event.INTENT_START)
         self._know_household(await self._household)
         match = await who
-        heard_as = speaker_from_voice(self.turn.get("household"), match) if match else None
+        heard_as = decide_speaker(self.turn.get("household"), match, voices_seen, faces_at_wall(parts))
         if heard_as is not None:
-            # A clear voice match outranks the puck's configured owner.
+            # A clear voice match (or the voice and the wall's camera agreeing) outranks the
+            # puck's configured owner.
             self.turn["speaker"] = heard_as
-            self.log.info("satellite.speaker", member=match.key, score=match.score, margin=match.margin)
+            self.log.info(
+                "satellite.speaker", member=heard_as["key"], by_face=heard_as.get("by_face") is True,
+                score=match.score if match else None, margin=match.margin if match else None,
+            )  # fmt: skip
 
         # ---- the answer ----
         self.speaker = self._new_speaker(warm)

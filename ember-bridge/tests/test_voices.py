@@ -324,3 +324,63 @@ def test_the_note_says_when_the_voice_decided(tmp_path: Path) -> None:
     assert "Speaking: Lincoln, a kid (key: lincoln), recognised by voice." in note
     plain = turn_note({"speaker": {"key": "lincoln", "name": "Lincoln", "role": "kid"}, "household": {}})
     assert "recognised by voice" not in plain
+
+
+# ---- the voice and the wall's camera together (2026-12-14) ----
+
+_FAMILY = {
+    "members": [
+        {"key": "mitchell", "name": "Mitchell", "role": "adult"},
+        {"key": "lincoln", "name": "Lincoln", "role": "kid"},
+        {"key": "ollie", "name": "Ollie", "role": "kid"},
+    ]
+}
+
+
+def test_a_sure_voice_decides_alone() -> None:
+    from ember_bridge.turn import decide_speaker
+    from ember_bridge.voices import VoiceMatch
+
+    found = decide_speaker(_FAMILY, VoiceMatch("mitchell", 0.7, 0.4), {"mitchell": 0.7}, {"lincoln"})
+    assert found == {"key": "mitchell", "name": "Mitchell", "role": "adult", "by_voice": True}
+
+
+def test_the_camera_confirms_an_unsure_voice() -> None:
+    """Lincoln's "who am I?" (12:25:35): voice 0.421, 0.073 ahead; the camera had him at the wall."""
+    from ember_bridge.turn import decide_speaker
+
+    scores = {"lincoln": 0.421, "ollie": 0.348, "mitchell": 0.055}
+    found = decide_speaker(_FAMILY, None, scores, {"lincoln", "mitchell"})
+    assert found == {"key": "lincoln", "name": "Lincoln", "role": "kid", "by_voice": True, "by_face": True}
+    # Nobody at the wall: the voice alone isn't enough.
+    assert decide_speaker(_FAMILY, None, scores, set()) is None
+
+
+def test_the_one_face_at_the_wall_names_the_speaker_unless_the_voice_disagrees() -> None:
+    from ember_bridge.turn import decide_speaker
+
+    # Too short to score: the one person there.
+    assert decide_speaker(_FAMILY, None, {}, {"ollie"}) == {
+        "key": "ollie", "name": "Ollie", "role": "kid", "by_voice": False, "by_face": True,
+    }  # fmt: skip
+    # The voice puts them close behind its weak best guess: still them.
+    assert decide_speaker(_FAMILY, None, {"lincoln": 0.30, "ollie": 0.25}, {"ollie"})["key"] == "ollie"
+    # The voice clearly says someone else (Ollie talking while Mitchell stands at the wall).
+    assert decide_speaker(_FAMILY, None, {"ollie": 0.549, "mitchell": 0.30}, {"mitchell"}) is None
+    # Two at the wall and a voice that agrees with neither well enough: nobody.
+    assert decide_speaker(_FAMILY, None, {"ollie": 0.25, "lincoln": 0.24}, {"ollie", "lincoln"}) is None
+
+
+def test_the_note_says_when_the_camera_helped() -> None:
+    from ember_bridge.prompt import turn_note
+
+    both = turn_note({"speaker": {"key": "lincoln", "name": "Lincoln", "role": "kid", "by_voice": True, "by_face": True}, "household": {}})
+    assert "recognised by voice and by the wall's camera." in both
+    face = turn_note({"speaker": {"key": "lincoln", "name": "Lincoln", "role": "kid", "by_voice": False, "by_face": True}, "household": {}})
+    assert "recognised by the wall's camera." in face
+
+
+def test_ollies_who_am_i_clears_the_voice_cutoff(tmp_path: Path) -> None:
+    """0.549 with a 0.17 lead was just under the old 0.55."""
+    book = VoiceBook(tmp_path, tmp_path / "none.onnx", EmberLogger("t"), fingerprints=lambda: None)
+    assert book.threshold <= 0.549 and book.margin <= 0.17

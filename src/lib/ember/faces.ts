@@ -21,7 +21,7 @@ import {
 //
 // - watch: a wall screen that is awake says so every 20 seconds (`action:
 //   "watch"`), and while one has and someone has taught the wall their face, the
-//   bridge looks once a second and says who is in front (`presence`). Hearth
+//   bridge looks three times a second and says who is in front (`presence`). Hearth
 //   passes that to the wall screens over their relay stream, and the wall
 //   switches to that person's page (FaceSwitch).
 // - teach: Settings → Faces, Teach for one person, TEACH_MS at most. The bridge

@@ -4,11 +4,12 @@ Three things, all through the wall tablet's front camera, all decided by Hearth 
 follows `GET /api/ember/bridge/faces`, a long-poll that answers when the mode changes):
 
 - **watch**: while a wall screen is awake and has asked for it (it says so every 20 seconds),
-  look once a second. Each face is compared with the face prints of the people who taught the
-  wall; when the same person is seen in two of three looks, Hearth is told (`POST
+  look three times a second. Each face is compared with the face prints of the people who
+  taught the wall; when the same person is seen in two of three looks, Hearth is told (`POST
   /api/ember/bridge/faces/presence`) and the wall switches to their page. Two faces: the
-  family's view. That person not seen for 45 seconds (nobody there, or only a face the wall
-  doesn't know): back to it.
+  family's view. That person not seen for 8 seconds (nobody there, or only a face the wall
+  doesn't know): back to it. Who was seen in the last few seconds is also kept (`at_wall`),
+  so a spoken turn the voice alone can't place can be named by the face at the wall.
 - **teach**: someone pressed Teach for a person in Settings → Faces. While they look at the
   wall, fifteen clear looks are each turned into a face print (SFace, 128 numbers), added to
   that person's file in `faces_dir` on this machine, and the counts posted to Hearth.
@@ -89,14 +90,19 @@ MATCH_MARGIN = 0.07
 #: Of the last three looks, this many must name the same person before the wall is told.
 AGREE_LOOKS = 2
 #: When the person the wall was told about hasn't been seen for this long, it is told nobody
-#: is there.
-GONE_SECONDS = 45.0
+#: is there. 45 until 2026-12-14 (Mitchell: the page should swap quicker when someone steps
+#: away); at three looks a second, 8 seconds is about 24 looks in a row without them.
+GONE_SECONDS = 8.0
 #: A change the wall didn't get (Hearth unreachable, or no wall screen listening) is said
 #: again no sooner than this.
 RETELL_SECONDS = 3.0
 
-#: How often a still is taken, by mode.
-LOOK_SECONDS = {"check": 1.0, "teach": 0.5, "watch": 1.0}
+#: How often a still is taken, by mode. Watching was once a second until 2026-12-14; a look
+#: costs ~25 ms (Fully's still over the LAN) plus ~5 ms of detection on the CPU, measured
+#: that day, so three a second makes a person's page come up in about a second.
+LOOK_SECONDS = {"check": 1.0, "teach": 0.5, "watch": 0.33}
+#: A person matched in a watch look within this long is "at the wall" for naming a speaker.
+AT_WALL_SECONDS = 10.0
 #: The camera needs a moment after motion detection starts before Fully has a still.
 WARM_UP_SECONDS = 3.0
 #: The longest one check or teaching runs, whatever Hearth says (its own limits are shorter).
@@ -552,6 +558,8 @@ class FaceCheck:
         #: When Hearth last answered the follower, and when the counts were last posted.
         self._heard_at = time.monotonic()
         self._book_at = 0.0
+        #: Each person matched in a watch look, and when (monotonic): see `at_wall`.
+        self._seen_at: dict[str, float] = {}
         self.unavailable = ""
         if not wall.configured:
             self.unavailable = "wall_file isn't set, or the file is missing"
@@ -571,6 +579,15 @@ class FaceCheck:
     def can_recognise(self) -> bool:
         """Teaching and watching also need the recogniser's model."""
         return self.available and self.recognizer_model is not None and self.recognizer_model.is_file()
+
+    def at_wall(self, now: float | None = None) -> set[str]:
+        """The people the camera has named in front of the wall in the last AT_WALL_SECONDS.
+
+        Only while watching (the camera is off otherwise, so this is empty soon after). Used to
+        name who is speaking when the voice alone isn't sure (turn.decide_speaker).
+        """
+        now = time.monotonic() if now is None else now
+        return {key for key, at in self._seen_at.items() if now - at <= AT_WALL_SECONDS}
 
     def _interval(self, mode: str) -> float:
         return self.look_seconds if self.look_seconds is not None else LOOK_SECONDS.get(mode, 1.0)
@@ -877,6 +894,10 @@ class FaceCheck:
         if reading is None:
             return
         matches = [self.book.match(p) if p is not None else None for p in reading.prints]
+        now = time.monotonic()
+        for found in matches:
+            if found is not None and found.key:
+                self._seen_at[found.key] = now
         change = presence.look(len(reading.faces), [m.key if m else None for m in matches])
         if change is None:
             return

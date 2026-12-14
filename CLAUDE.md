@@ -270,6 +270,14 @@ Run from PowerShell, or from WSL as
   The name clips are for the next puck wake-word training. Kids get a
   different Penelope from `prompt.py` (playful, simple words). Attribution,
   never auth. The voice routes are `UNCOVERED_ROUTES`: never a connector tool.
+  Voice alone needs 0.50 and a 0.15 lead (`VoiceBook`); short questions ("who
+  am I?") and the kids rarely get there, so `decide_speaker` (`turn.py`, wall
+  turns and pucks alike) also asks the wall's camera (`FaceCheck.at_wall()`:
+  who a watch look named in the last 10 s): the voice's best guess is named
+  when the camera sees them too (≥ 0.30, 0.05 ahead), and the one person at
+  the wall when the voice can't score or puts them within 0.10 of its best
+  (2026-12-14, Mitchell: "who is this" failed). The camera alone never
+  replaces a lens the screen sent. The note says how they were known.
 - Ember's tools are the connector's `TOOLS` minus allowance and the reminder
   tools (`emberTools()`), run through `POST /api/ember/bridge/tools`, so the
   same allowlists hold. A tool that writes tells the screen which areas changed
@@ -588,10 +596,12 @@ Run from PowerShell, or from WSL as
   ember_bridge face-model`); no still is ever written.
   - **Watch**: `FaceSwitch` (`ScreenKeepers.tsx`, walls only, `hearth.faceSwitch` "off" to
     stop) posts `{action:"watch"}` every 20 s while the screen is visible and not in its off
-    hours; Hearth watches for 45 s per ask, and only once someone is taught. One look a
-    second; the same person in 2 of 3 looks, or two faces (the family view), or the named
-    person not seen for 45 s (nobody, or only a face it doesn't know: until 2026-12-13 a
-    stranger kept the last person's page up)
+    hours; Hearth watches for 45 s per ask, and only once someone is taught. Three looks a
+    second (a look is ~25 ms of fetch and ~5 ms of detection); the same person in 2 of 3
+    looks, or two faces (the family view), or the named person not seen for 8 s (nobody, or
+    only a face it doesn't know: until 2026-12-13 a stranger kept the last person's page up;
+    once a second and 45 s until 2026-12-14, Mitchell: "the page swap needs to happen
+    quicker")
     is posted to `/api/ember/bridge/faces/presence` and sent to wall screens as a relay
     `presence` message. Hearth answers `told` (screens listening); at 0 the bridge says it
     again every 3 s, and a wall whose relay stream opens meanwhile is handed it once
@@ -599,8 +609,9 @@ Run from PowerShell, or from WSL as
     send someone back to Today). The wall sets the lens and goes to Today (a kid between 12:00 and
     13:00 household time goes to Chores instead: `faceLandingRoute`, `KID_CHORES_FROM/UNTIL`;
     Mitchell via Penelope, 2026-12-14), unless it was touched in
-    the last 20 s or something holds the idle reset (`idleHeld()`); it clears only a lens the
-    camera chose, and holds the idle return while that person stays (30 min cap).
+    the last 10 s or something holds the idle reset (`idleHeld()`); it clears only a lens the
+    camera chose, and holds the idle return while that person stays (30 min cap). When they
+    walk off (nobody, not a second face) it goes back to Today as well, if nobody was using it.
     `faces.presence` journal lines carry every member's score.
   - **Teach**: Settings → Screens → Faces (`FaceSettings.tsx`; it sat under Penelope for an hour
     after the regroup and nobody found it), per person, 45 s at most: 15 clear

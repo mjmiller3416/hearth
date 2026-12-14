@@ -157,14 +157,17 @@ class VoiceBook:
         model: Path,
         log: EmberLogger,
         *,
-        threshold: float = 0.55,
+        threshold: float = 0.50,
         margin: float = 0.15,
         fingerprints: Callable[[], Any] | None = None,
     ) -> None:
         self.folder = Path(folder).expanduser()
         self.model = Path(model).expanduser()
         self.log = log
-        #: The least similarity that names a person.
+        #: The least similarity that names a person. 0.55 until 2026-12-14: Ollie's "who am I?"
+        #: scored 0.549 with a 0.17 lead, and the family's turns between 0.50 and 0.55 with a
+        #: lead over 0.15 were all said by the person named. Short or unsure turns can still be
+        #: named with the camera's help (turn.decide_speaker).
         self.threshold = threshold
         #: How far the best match must be ahead of the next person's.
         self.margin = margin
