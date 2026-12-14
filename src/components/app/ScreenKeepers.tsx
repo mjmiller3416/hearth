@@ -109,6 +109,10 @@ const FACE_WATCH_EVERY_MS = 20_000;
 const FACE_TOUCH_GUARD_MS = 20_000;
 /** The longest a person the camera named keeps their page from the idle return to Today. */
 const FACE_HOLD_MS = 30 * 60_000;
+/** How often a word from the camera that had to wait (a touch, a recipe) is tried again. */
+const FACE_RETRY_MS = 2_000;
+/** A word from the camera older than this is dropped rather than acted on late. */
+const FACE_PENDING_MAX_MS = 2 * 60_000;
 
 /**
  * The wall switches to whoever is standing in front of it (lib/ember/faces.ts,
@@ -118,8 +122,13 @@ const FACE_HOLD_MS = 30 * 60_000;
  * on Today. Nobody, or several people: the family's view again, but only if
  * the camera was the one that chose the person. Someone touching the wall, or
  * something being read (a recipe, Penelope talking), is never switched away
- * from. Walls only; Settings → Faces can turn it off per screen
- * (`hearth.faceSwitch` = "off").
+ * from, but what the camera said is kept and acted on once the touch is 20
+ * seconds old or the reading is over (then only the lens changes, not the
+ * page someone was using): the camera only speaks when who is in
+ * front changes, so a word dropped under a hand was never said again (the
+ * first person taught stood there and nothing happened, 2026-12-13). A page
+ * that opens asks Hearth who is in front now, for the same reason. Walls only;
+ * Settings → Screens → Faces can turn it off per screen (`hearth.faceSwitch` = "off").
  */
 export function FaceSwitch() {
   const device = useDeviceClass();
@@ -175,31 +184,70 @@ export function FaceSwitch() {
   useEffect(() => {
     if (!enabled) return;
     let touchedAt = 0;
+    // The camera's latest word, until it has been acted on (or is too old).
+    // `waited`: it couldn't be acted on at once, so someone was using the wall.
+    let pending: { member: string | null; heardAt: number; waited: boolean } | null = null;
     const touched = () => {
       touchedAt = Date.now();
     };
-    const seen = (e: Event) => {
-      const { member } = (e as CustomEvent<{ member: string | null; several: boolean }>).detail ?? {};
-      if (document.documentElement.dataset.screen === "off") return;
+    /** Act on the pending word if nobody is using or reading the wall; true once done or dropped. */
+    const apply = (): boolean => {
+      if (!pending) return true;
+      if (Date.now() - pending.heardAt > FACE_PENDING_MAX_MS) {
+        pending = null;
+        return true;
+      }
+      if (document.documentElement.dataset.screen === "off") {
+        pending.waited = true;
+        return false;
+      }
       // Our own hold (the person still there) doesn't count as something being read.
-      if (Date.now() - touchedAt < FACE_TOUCH_GUARD_MS || idleHeld(holdingRef.current ? 1 : 0)) return;
+      if (Date.now() - touchedAt < FACE_TOUCH_GUARD_MS || idleHeld(holdingRef.current ? 1 : 0)) {
+        pending.waited = true;
+        return false;
+      }
+      const { member, waited } = pending;
+      pending = null;
       const current = getPref("lens");
       if (member) {
         if (current !== member) setPref("lens", member);
         chosenRef.current = member;
         setChosen(member);
-        if (pathRef.current !== appConfig.defaultRoute) router.push(appConfig.defaultRoute);
+        // A word that waited for someone using the wall changes whose view it is, not the page they're on.
+        if (!waited && pathRef.current !== appConfig.defaultRoute) router.push(appConfig.defaultRoute);
       } else {
         // Back to the family only if the camera chose who was showing.
         if (chosenRef.current !== null && current === chosenRef.current) setPref("lens", null);
         chosenRef.current = null;
         setChosen(null);
       }
+      return true;
     };
+    const seen = (e: Event) => {
+      const { member } = (e as CustomEvent<{ member: string | null; several: boolean }>).detail ?? {};
+      pending = { member: member ?? null, heardAt: Date.now(), waited: false };
+      apply();
+    };
+    const retry = setInterval(apply, FACE_RETRY_MS);
+    // Someone may already be standing there when this page opens.
+    let cancelled = false;
+    fetch("/api/ember/faces")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((status: { presence?: { member: string | null; at: string } | null } | null) => {
+        const p = status?.presence;
+        if (cancelled || pending || !p?.member) return;
+        const heardAt = Date.parse(p.at);
+        if (!Number.isFinite(heardAt) || Date.now() - heardAt > FACE_PENDING_MAX_MS) return;
+        pending = { member: p.member, heardAt, waited: false };
+        apply();
+      })
+      .catch(() => {});
     const events: (keyof WindowEventMap)[] = ["pointerdown", "keydown"];
     events.forEach((ev) => window.addEventListener(ev, touched, { passive: true }));
     window.addEventListener(FACE_PRESENCE_EVENT, seen);
     return () => {
+      cancelled = true;
+      clearInterval(retry);
       events.forEach((ev) => window.removeEventListener(ev, touched));
       window.removeEventListener(FACE_PRESENCE_EVENT, seen);
     };

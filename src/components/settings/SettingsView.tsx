@@ -56,12 +56,15 @@ const SECTIONS: Section[] = [
   {
     key: "screens",
     title: "Screens",
-    blurb: "Look, sleep, adding one",
+    blurb: "Look, sleep, faces",
     icon: MonitorSmartphone,
     cards: () => (
       <>
         <Tile tone="paper" title="This screen" icon={MonitorSmartphone}>
           <ScreenSettings />
+        </Tile>
+        <Tile tone="paper" title="Faces" icon={Contact}>
+          <FaceSettings />
         </Tile>
         <Tile tone="paper" title="Add another screen" icon={Smartphone}>
           <p className="text-body text-fg-soft">
@@ -70,6 +73,9 @@ const SECTIONS: Section[] = [
             (Mitchell has the token). It then stays signed in: there is no login and no timeout. On a phone, add it
             to the home screen to open it like an app.
           </p>
+        </Tile>
+        <Tile tone="paper" title="Camera check" icon={ScanFace}>
+          <CameraCheck />
         </Tile>
       </>
     ),
@@ -99,7 +105,7 @@ const SECTIONS: Section[] = [
   {
     key: "penelope",
     title: WAKE_WORD,
-    blurb: "Listening, voices, faces",
+    blurb: "Listening, voices",
     icon: Mic,
     cards: () => (
       <>
@@ -108,12 +114,6 @@ const SECTIONS: Section[] = [
         </Tile>
         <Tile tone="paper" title="Voices" icon={AudioLines}>
           <EmberVoices />
-        </Tile>
-        <Tile tone="paper" title="Faces" icon={Contact}>
-          <FaceSettings />
-        </Tile>
-        <Tile tone="paper" title="Camera check" icon={ScanFace}>
-          <CameraCheck />
         </Tile>
       </>
     ),

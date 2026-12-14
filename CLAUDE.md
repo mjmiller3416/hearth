@@ -493,7 +493,8 @@ Run from PowerShell, or from WSL as
     the last 20 s or something holds the idle reset (`idleHeld()`); it clears only a lens the
     camera chose, and holds the idle return while that person stays (30 min cap).
     `faces.presence` journal lines carry every member's score.
-  - **Teach**: Settings → Faces (`FaceSettings.tsx`), per person, 45 s at most: 15 clear
+  - **Teach**: Settings → Screens → Faces (`FaceSettings.tsx`; it sat under Penelope for an hour
+    after the regroup and nobody found it), per person, 45 s at most: 15 clear
     looks (face ≥ 14% of the picture) become prints in `faces_dir`
     (`~/.local/share/hearth-ember/faces/<key>.json`, 0600, newest 60 kept). Hearth gets
     counts only (`/api/ember/bridge/faces/book`, re-posted every 2 min); "Forget" queues
@@ -872,7 +873,9 @@ them is a decision Mitchell has not made (spec D13).
   (password in `~/.config/hearth-wall/config.json` on headless-server, mode
   600; never in the repo). Useful commands: `getDeviceInfo`, `listSettings`
   (all 405 setting keys and values), `setBooleanSetting?key=&value=`,
-  `loadStartUrl` (reload Hearth, so the wall picks up a new build),
+  `loadStartUrl` (reload Hearth, so the wall picks up a new build; only once `/health` is 200
+  and the new build answers: during a deploy's restart it loads Railway's "Application failed to
+  respond" page and stays on it),
   `unlockKiosk`/`lockKiosk`, `toForeground`, `getScreenshot`,
   `textToSpeech?text=`. To use an Android screen (Bluetooth, Wi-Fi):
   `unlockKiosk`, open it with adb, then `toForeground` and `lockKiosk`.
