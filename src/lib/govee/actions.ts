@@ -29,9 +29,17 @@ import {
 //
 // Govee's limits are per account and per light, and the Ember bridge spends
 // from the same account. So: the device list is kept 10 minutes, each light's
-// state 20 seconds (every screen shares it), at most 4 Govee calls at once, and
-// after a change Hearth remembers what it set instead of reading straight back
-// (Govee can answer a read just after a change with the old values).
+// state 20 seconds (every screen shares it), and after a change Hearth
+// remembers what it set instead of reading straight back (Govee can answer a
+// read just after a change with the old values).
+//
+// Govee is slow to answer: a light's state takes 2 to 3.5 s and the device
+// list 4 to 6 s (measured against the household's account 2026-12-14). Read
+// four at a time, the twelve lights took 9 to 11 s, and the Lights page sat on
+// its loading state for 13 s (Mitchell via Penelope, 2026-12-14: "so slowly it
+// feels broken"). So reads go to every light at once (Govee's state limit is
+// per light, not per account), the device list on hand is used while a new one
+// is fetched behind it, and the screens' reads share one read in flight.
 
 const DEVICES_TTL_MS = 10 * 60_000;
 const STATE_TTL_MS = 20_000;
@@ -42,7 +50,10 @@ const STATE_TTL_MS = 20_000;
  * account about 10,000 calls a day, and a read is one call per light.
  */
 const KNOWN_TTL_MS = 10 * 60_000;
+/** Changes: at most this many lights at once. */
 const PARALLEL = 4;
+/** Reads: every light at once (the house has 12); this is only a ceiling. */
+const READS_AT_ONCE = 24;
 
 interface Cache {
   devices: { at: number; list: GoveeDevice[] } | null;
@@ -53,6 +64,10 @@ interface Cache {
   mode?: { mode: LightMode; rooms: string[] | "all" } | null;
   /** A background re-read of every light is running. */
   refreshing?: boolean;
+  /** A fresh device list on its way from Govee (one at a time). */
+  devicesLoading?: Promise<GoveeDevice[]>;
+  /** A full read for the screens on its way, which another screen's read joins. */
+  reading?: Promise<LightView[]>;
   /**
    * How many times Hearth has changed each light. A read that began before a
    * change must not land after it and put the old state back: the page then
@@ -83,8 +98,8 @@ function configured(): boolean {
   return lightsMockOn() || goveeKey() !== "";
 }
 
-/** Run `fn` over `items`, at most PARALLEL at a time, in order. */
-async function each<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+/** Run `fn` over `items`, at most `limit` at a time, in order. */
+async function each<T, R>(items: T[], fn: (item: T) => Promise<R>, limit = PARALLEL): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   async function worker() {
@@ -93,17 +108,38 @@ async function each<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]>
       out[i] = await fn(items[i]);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return out;
 }
 
+/**
+ * The account's lights. Once Hearth has a list it answers with it and, when
+ * the list is older than DEVICES_TTL_MS, fetches a new one behind it for the
+ * next caller: every caller used to wait the 4 to 6 s Govee takes, once every
+ * ten minutes. `refresh` (an id Hearth doesn't know) waits for a new list.
+ */
 async function devices(refresh = false): Promise<GoveeDevice[]> {
   if (lightsMockOn()) return mockDevices();
   const c = cache();
-  if (!refresh && c.devices && Date.now() - c.devices.at < DEVICES_TTL_MS) return c.devices.list;
-  const list = await listDevices();
-  c.devices = { at: Date.now(), list };
-  return list;
+  if (refresh || !c.devices) return fetchDevices(c);
+  if (Date.now() - c.devices.at >= DEVICES_TTL_MS) {
+    fetchDevices(c).catch((e) => console.error("[lights] background device list failed:", e instanceof Error ? e.message : e));
+  }
+  return c.devices.list;
+}
+
+/** Fetch the device list, joining a fetch already on its way. */
+function fetchDevices(c: Cache): Promise<GoveeDevice[]> {
+  c.devicesLoading ??= (async () => {
+    try {
+      const list = await listDevices();
+      c.devices = { at: Date.now(), list };
+      return list;
+    } finally {
+      c.devicesLoading = undefined;
+    }
+  })();
+  return c.devicesLoading;
 }
 
 async function stateOf(d: GoveeDevice): Promise<GoveeState> {
@@ -155,8 +191,27 @@ function view(d: GoveeDevice, s: GoveeState): LightView {
 
 async function snapshot(): Promise<LightView[]> {
   const list = await devices();
-  const states = await each(list, stateOf);
+  const states = await each(list, stateOf, READS_AT_ONCE);
   return list.map((d, i) => view(d, states[i]));
+}
+
+/**
+ * A full read for the screens, shared: the page, the bar's switch on a fresh
+ * start and a second screen asking at the same moment get one read, not one
+ * each. Safe to join after a change, because `stateOf` hands back what a
+ * change set over a read that began before it. Not for
+ * `lightsChangedElsewhere`, which must read after the change it was told of.
+ */
+function sharedSnapshot(): Promise<LightView[]> {
+  const c = cache();
+  c.reading ??= (async () => {
+    try {
+      return await snapshot();
+    } finally {
+      c.reading = undefined;
+    }
+  })();
+  return c.reading;
 }
 
 function goveeFail(e: unknown, what: string): ActionResult {
@@ -176,11 +231,11 @@ async function knownSnapshot(): Promise<LightView[]> {
   const c = cache();
   // When each light was last looked at, whether or not it answered.
   const lookedAt = (d: GoveeDevice) => Math.max(c.states.get(d.device)?.at ?? 0, c.failed?.get(d.device) ?? 0);
-  if (list.some((d) => lookedAt(d) === 0)) return snapshot();
+  if (list.some((d) => lookedAt(d) === 0)) return sharedSnapshot();
   const oldest = Math.min(...list.map(lookedAt));
   if (Date.now() - oldest > KNOWN_TTL_MS && !c.refreshing) {
     c.refreshing = true;
-    void snapshot()
+    void sharedSnapshot()
       .catch((e) => console.error("[lights] background read failed:", e instanceof Error ? e.message : e))
       .finally(() => {
         c.refreshing = false;
@@ -235,7 +290,7 @@ export async function lightsChangedElsewhere(): Promise<void> {
 export async function getLights(opts: { cached?: boolean } = {}): Promise<ActionResult> {
   if (!configured()) return ok(NOT_SET);
   try {
-    const lights = opts.cached ? await knownSnapshot() : await snapshot();
+    const lights = opts.cached ? await knownSnapshot() : await sharedSnapshot();
     return ok({ configured: true, lights, mode: cache().mode ?? null } satisfies LightsPayload);
   } catch (e) {
     return goveeFail(e, "list");
@@ -495,7 +550,7 @@ export async function runLightAction(action: LightAction | "toggle", rooms: stri
 
   let chosen: LightAction;
   if (action === "toggle") {
-    const states = await each(targets, stateOf);
+    const states = await each(targets, stateOf, READS_AT_ONCE);
     chosen = states.some((s) => s.online !== false && s.on === true) ? "off" : "on";
   } else {
     chosen = action;

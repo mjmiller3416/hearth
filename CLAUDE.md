@@ -40,6 +40,12 @@ Run from PowerShell, or from WSL as
 - `npm run test:ember`: Ember's hub end to end (:3919, this script plays the
   bridge; ~1.5 minutes), and music against `scripts/fake-spotify.mjs` (:3991,
   started by the script). Same rule: not alongside the other two suites.
+- `npm run test:lights`: the lights' read speed against a slow fake Govee
+  served by the script (:3920, fake on :3993; ~45 s, 21 of them waiting out
+  the state cache). Same rule: not alongside the other suites.
+- In a worktree, `npm install --no-audit --no-fund` there: Turbopack refuses
+  a `node_modules` that links to the main checkout's (symlink or junction,
+  "points out of the filesystem root").
 - `npm run lint`: clean (0 errors) as of 2026-11-20; keep it that
   way. The rules that bite: no `setState` straight in an effect body (use
   `useMounted()`/`usePref()` from `src/lib/prefs.ts`, which read through
@@ -755,6 +761,14 @@ Run from PowerShell, or from WSL as
   bridge's `govee.py`), `actions.ts` (cache: device list 10 min, states 20 s on
   `globalThis`; after a change it stores what it set instead of reading back;
   a brightness/white/color for an off light sends power on first),
+  **reads are slow, so** (2026-12-14, Mitchell via Penelope: the page took
+  13 s to show): Govee takes 2 to 3.5 s per light's state and 4 to 6 s for the
+  device list, so every light is read at once (`READS_AT_ONCE`; changes stay
+  four at a time), an old device list is used while a new one is fetched
+  behind it, the screens' full reads share one in flight (`sharedSnapshot`;
+  never `lightsChangedElsewhere`, which must read after its change), and
+  `useLights` shows the `?cached=1` read until its first full read lands
+  (`npm run test:lights`),
   `mock.ts` (`HEARTH_LIGHTS_MOCK=1`, keeps changes in memory; written in
   Govee's own device shape and run through the real filter, `devicesFrom`),
   `types.ts` (`roomOf`: `LIGHT_ROOMS` first, else the name minus its trailing

@@ -12,7 +12,8 @@
     "lint": "eslint",
     "test:mcp": "node scripts/test-mcp.mjs",
     "test:home-base": "node scripts/test-home-base.mjs",
-    "test:ember": "node scripts/test-ember.mjs"
+    "test:ember": "node scripts/test-ember.mjs",
+    "test:lights": "node scripts/test-lights.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.561.0",

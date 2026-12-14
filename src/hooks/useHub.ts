@@ -732,13 +732,36 @@ function predict(light: LightView, patch: Omit<LightsChange, "lights">): Partial
  * The household's Govee lights: polled every 30 s while the page is visible,
  * with optimistic changes. A change that Govee refuses snaps back and leaves a
  * message naming the light.
+ *
+ * A full read asks Govee about every light and takes a few seconds, so until
+ * the first one lands the page shows what Hearth last knew (`?cached=1`, the
+ * bar's switch's read, answered from memory). Before this the page sat on its
+ * loading state for up to 13 s on the wall (Mitchell via Penelope, 2026-12-14).
  */
 export function useLights() {
   const mounted = useMounted();
   const visible = usePageVisible();
   const fetcher = useCallback(() => getJson<LightsPayload>("/api/lights"), []);
-  const state = useUpstream<LightsPayload>(fetcher, { enabled: mounted && visible, intervalMs: 30_000, cacheKey: "/api/lights" });
-  const { refetch } = state;
+  const fresh = useUpstream<LightsPayload>(fetcher, { enabled: mounted && visible, intervalMs: 30_000, cacheKey: "/api/lights" });
+  const { refetch } = fresh;
+  const [known, setKnown] = useState<LightsPayload | null>(null);
+  useEffect(() => {
+    if (!mounted) return;
+    let gone = false;
+    getJson<LightsPayload>("/api/lights?cached=1")
+      .then((data) => {
+        if (!gone) setKnown(data);
+      })
+      .catch(() => {
+        // The full read still comes; this was only a head start.
+      });
+    return () => {
+      gone = true;
+    };
+  }, [mounted]);
+  // The full read once it has landed; until then what Hearth last knew.
+  const state: UpstreamState<LightsPayload> =
+    fresh.data !== null || known === null ? fresh : { ...fresh, data: known, isLoading: false, failed: false, lastUpdated: null };
   useEffect(() => {
     const on = () => void refetch();
     window.addEventListener(LIGHTS_CHANGED_EVENT_FOR_PAGE, on);
