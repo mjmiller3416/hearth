@@ -30,6 +30,12 @@ export interface EmberState {
   phase: EmberPhase;
   /** Whether the panel is showing. */
   open: boolean;
+  /**
+   * True while the turn on screen is one a puck heard (`watchRelay`). The
+   * panel stays hidden for those: the puck's ring, right beside the wall, is
+   * the sign she is listening and thinking (2026-12-14, Mitchell).
+   */
+  relayed: boolean;
   /** What Ember heard. */
   heard: string;
   /** Who the home server recognised by voice for this turn, or null. */
@@ -70,6 +76,7 @@ let state: EmberState = {
   status: null,
   phase: "idle",
   open: false,
+  relayed: false,
   heard: "",
   speakerName: null,
   reply: "",
@@ -231,8 +238,8 @@ async function runTurn(input: { wav?: Blob; text?: string; quiet: boolean; relay
   turn = { abort, id: null };
   const { signal } = abort;
   clearTimeout(lingerTimer);
-  if (!input.quiet) set({ phase: "thinking", open: true, error: null, label: null, reply: "", speakerName: null });
-  else if (state.speakerName) set({ speakerName: null });
+  if (!input.quiet) set({ phase: "thinking", open: true, relayed: Boolean(input.relayed), error: null, label: null, reply: "", speakerName: null });
+  else set({ relayed: false, ...(state.speakerName ? { speakerName: null } : {}) });
 
   let ended: Extract<EmberEvent, { type: "done" | "error" | "ignored" }> | null = null;
   let gotAudio = false;
@@ -420,7 +427,7 @@ function onRelay(message: RelayMessage): void {
       if (message.oneVolume) window.dispatchEvent(new Event(EMBER_ONE_VOLUME_EVENT));
       // The "heard you" sound comes from this screen (the room's speaker), not the puck.
       if (message.sound) void player?.unlock().then(() => player?.heardYou()).catch(() => {});
-      set({ phase: "listening", open: true, heard: "", reply: "", label: null, error: null, speakerName: null });
+      set({ phase: "listening", open: true, relayed: true, heard: "", reply: "", label: null, error: null, speakerName: null });
       clearTimeout(relayTimer);
       relayTimer = setTimeout(endRelayListening, RELAY_LISTEN_MS);
       break;
@@ -486,7 +493,7 @@ async function listenAndAsk(): Promise<void> {
   const abort = new AbortController();
   turn = { abort, id: null };
   clearTimeout(lingerTimer);
-  set({ phase: "listening", open: true, error: null, heard: "", label: null, speakerName: null });
+  set({ phase: "listening", open: true, relayed: false, error: null, heard: "", label: null, speakerName: null });
   const result = await mic.listen({ ...QUESTION, onLevel: level, signal: abort.signal });
   if (turn?.abort !== abort) return;
   turn = null;
@@ -729,7 +736,7 @@ export function stop(): void {
  */
 export function openPanel(): void {
   clearTimeout(lingerTimer);
-  set({ open: true, error: null });
+  set({ open: true, relayed: false, error: null });
   if (context.device === "wall") scheduleClose();
 }
 

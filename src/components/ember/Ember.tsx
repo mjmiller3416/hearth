@@ -56,7 +56,7 @@ export function EmberMount() {
   }, [lens, device]);
 
   // The wall speaks for the household's Voice PE puck: the puck hears, the
-  // wall shows the turn and says the answer through its own speaker. Only the
+  // wall follows the turn (no panel) and says the answer through its own speaker. Only the
   // screen that was told it is the wall (2026-12-13): a browser merely guessed
   // to be one (any large touch-only screen) answered for the puck as well.
   useEffect(() => {
@@ -154,8 +154,11 @@ function TypeLine({ disabled }: { disabled: boolean }) {
 function EmberPanel() {
   const mounted = useMounted();
   const device = useDeviceClass();
-  const { open, phase, heard, speakerName, reply, label, error, status, canListen } = useEmber();
-  if (!mounted || !open) return null;
+  const { open, relayed, phase, heard, speakerName, reply, label, error, status, canListen } = useEmber();
+  // A puck's turn shows nothing here: the puck's ring is beside the wall and
+  // is the sign she heard (2026-12-14, Mitchell). The turn still holds the
+  // idle return and plays through this screen's speaker.
+  if (!mounted || !open || relayed) return null;
 
   const offline = status ? !status.online : false;
   const headline =

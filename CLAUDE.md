@@ -376,7 +376,9 @@ Run from PowerShell, or from WSL as
   host), and the relay route refuses a WAV (415). A screen's own tapped turn
   still uploads its recording. The
   wall follows it through its relay stream (`GET /api/ember/relay`,
-  `watchRelay` in `client.ts`, wall-class devices only) and reports
+  `watchRelay` in `client.ts`, wall-class devices only) without showing her
+  panel (`relayed` in the state; 2026-12-14, Mitchell: the puck's ring beside
+  the wall is enough), and reports
   `POST /api/ember/turns/[id]/played`. The puck holds "thinking" until then and
   listens again after a 0.3 s silent reply if the answer asked something. With
   no wall open the puck answers by itself. See `docs/ember-satellite.md` 9.1. Hearth restarting (a deploy, a few 502s) no longer sends the
