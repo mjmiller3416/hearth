@@ -12,7 +12,15 @@ import { ACTION_LABELS, clockLabel, daysLabel, type LightAction, type LightSched
 // (src/lib/govee/schedules.ts), so no screen has to be open at the time.
 // Everything is tapped (no keyboard): the time is steppers and AM/PM.
 
-const ACTIONS: LightAction[] = ["on", "off", "work", "relax", "party"];
+const ACTIONS: LightAction[] = ["off", "on", "work", "relax", "bedtime", "party"];
+
+/**
+ * What a schedule does, in its own words: "Lights off" rather than the page's "All
+ * off", because a schedule can be for a few rooms (Mitchell via Penelope,
+ * 2026-12-14, asked for a schedule that turns the lights off: "All off" next
+ * to "Hallway, Bathroom" didn't read as that).
+ */
+const SCHEDULE_LABELS: Record<LightAction, string> = { ...ACTION_LABELS, on: "Lights on", off: "Lights off" };
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
@@ -64,7 +72,7 @@ export function LightSchedules({ rooms, onClose }: { rooms: string[]; onClose: (
                   <li key={s.id} className={`flex items-center gap-3 rounded-2xl px-4 py-2.5 ${draft?.id === s.id ? "bg-fill-2" : "bg-fill"}`}>
                     <button type="button" onClick={() => setDraft({ ...s })} className="min-w-0 flex-1 text-left">
                       <span className="block font-display text-lead font-medium text-fg">
-                        {clockLabel(s.at)} · {ACTION_LABELS[s.action]}
+                        {clockLabel(s.at)} · {SCHEDULE_LABELS[s.action]}
                       </span>
                       <span className="block truncate text-small text-fg-soft">
                         {daysLabel(s.days)} · {whereLabel(s.rooms)}
@@ -72,7 +80,7 @@ export function LightSchedules({ rooms, onClose }: { rooms: string[]; onClose: (
                     </button>
                     <Toggle
                       on={s.enabled}
-                      label={`${clockLabel(s.at)} ${ACTION_LABELS[s.action]} on`}
+                      label={`${clockLabel(s.at)} ${SCHEDULE_LABELS[s.action]} on`}
                       disabled={saving}
                       onChange={(enabled) => void commit(schedules.map((x) => (x.id === s.id ? { ...x, enabled } : x)))}
                     />
@@ -182,8 +190,8 @@ function Editor({ draft, rooms, onChange }: { draft: Draft; rooms: string[]; onC
       <Row label="Lights">
         <div className="flex flex-wrap gap-1.5">
           {ACTIONS.map((a) => (
-            <Chip key={a} label={ACTION_LABELS[a]} active={draft.action === a} onClick={() => onChange({ ...draft, action: a })}>
-              {ACTION_LABELS[a]}
+            <Chip key={a} label={SCHEDULE_LABELS[a]} active={draft.action === a} onClick={() => onChange({ ...draft, action: a })}>
+              {SCHEDULE_LABELS[a]}
             </Chip>
           ))}
         </div>

@@ -750,6 +750,10 @@ async function run() {
       relax.done === "relax" && relax.mode?.mode === "relax" && relax.failed.length === 0 &&
       relaxed.every((l) => l.on && l.brightness === 35 && l.kelvin === Math.max(2700, l.can.kelvin[0])));
     check("wall: a mode leaves the offline light out", relax.lights.find((l) => l.name === "Hallway").online === false);
+    const bedtime = await (await jsonPost("/api/lights/mode", "POST", { action: "bedtime" })).json();
+    check("wall: bedtime mode dims every light to 30% warm white",
+      bedtime.done === "bedtime" && bedtime.mode?.mode === "bedtime" && bedtime.failed.length === 0 &&
+      bedtime.lights.filter((l) => l.online && l.can.brightness).every((l) => l.on && l.brightness === 30 && l.kelvin === Math.max(2700, l.can.kelvin[0])));
     const party = await (await jsonPost("/api/lights/mode", "POST", { action: "party", rooms: ["Master Bedroom"] })).json();
     check("wall: a dance party in one room uses the lights' own scene",
       party.failed.length === 0 && party.lights.filter((l) => l.room === "Master Bedroom").every((l) => l.on && l.rgb === null && l.kelvin === null));
@@ -780,10 +784,12 @@ async function run() {
     const everyDay = [0, 1, 2, 3, 4, 5, 6];
     const savedSchedules = await (await jsonPost("/api/lights/schedules", "PUT", { schedules: [
       { at, days: everyDay, action: "off", rooms: ["Dining Room"], enabled: true },
+      // Saved, not due today: bedtime is a schedule's action too.
+      { at: clockAt(new Date(Date.now() - 2 * 60_000)), days: everyDay, action: "bedtime", rooms: "all", enabled: false },
       // Two minutes ago: inside the window a restart catches up on, but a save is not a restart.
       { at: clockAt(new Date(Date.now() - 2 * 60_000)), days: everyDay, action: "off", rooms: ["Master Bedroom"], enabled: true },
     ] })).json();
-    check("wall: a schedule is saved with an id", savedSchedules.schedules?.length === 2 && typeof savedSchedules.schedules[0].id === "string");
+    check("wall: a schedule is saved with an id", savedSchedules.schedules?.length === 3 && typeof savedSchedules.schedules[0].id === "string");
     const listedSchedules = await (await req("/api/lights/schedules", { headers: cookie })).json();
     check("wall: GET /api/lights/schedules lists it", listedSchedules.schedules?.[0]?.at === at);
     let ranOff = false;

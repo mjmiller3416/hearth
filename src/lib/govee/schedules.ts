@@ -35,7 +35,7 @@ function parseOne(value: unknown): LightSchedule | string {
   if (!Array.isArray(v.days) || v.days.length === 0 || !v.days.every((d) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6)) {
     return "days lists at least one day, 0 (Sunday) to 6.";
   }
-  if (!isLightAction(v.action)) return "action is one of on, off, work, relax or party.";
+  if (!isLightAction(v.action)) return "action is one of on, off, work, relax, bedtime or party.";
   let rooms: string[] | "all" = "all";
   if (v.rooms !== "all") {
     if (!Array.isArray(v.rooms) || v.rooms.length === 0 || v.rooms.length > 30 || !v.rooms.every((r) => typeof r === "string" && r.trim() && r.length <= 80)) {

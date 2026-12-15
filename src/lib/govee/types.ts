@@ -40,8 +40,10 @@ export interface LightsPayload {
 // ── Modes ───────────────────────────────────────────────────────────────────
 // One tap for the whole house (or chosen rooms). Asked for by the family on
 // 2026-12-13: work mode, relax mode, dance party, and a schedule for them.
+// Bedtime added 2026-12-14 (Mitchell via Penelope: "relaxed, with the
+// brightness set to 30 percent").
 
-export type LightMode = "work" | "relax" | "party";
+export type LightMode = "work" | "relax" | "bedtime" | "party";
 
 /** What a schedule (or the page) can do: a mode, or every light on or off. */
 export type LightAction = LightMode | "on" | "off";
@@ -49,6 +51,7 @@ export type LightAction = LightMode | "on" | "off";
 export const MODES: { mode: LightMode; label: string; hint: string }[] = [
   { mode: "work", label: "Work", hint: "Bright, cool white" },
   { mode: "relax", label: "Relax", hint: "Dim, warm white" },
+  { mode: "bedtime", label: "Bedtime", hint: "Dimmer still, warm white" },
   { mode: "party", label: "Dance party", hint: "Govee's moving colors" },
 ];
 
@@ -57,6 +60,7 @@ export const ACTION_LABELS: Record<LightAction, string> = {
   off: "All off",
   work: "Work",
   relax: "Relax",
+  bedtime: "Bedtime",
   party: "Dance party",
 };
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { AlarmClock, Briefcase, Lightbulb, LightbulbOff, PartyPopper, Sofa, Sun, WifiOff, X, type LucideIcon } from "lucide-react";
+import { AlarmClock, Briefcase, Lightbulb, LightbulbOff, Moon, PartyPopper, Sofa, Sun, WifiOff, X, type LucideIcon } from "lucide-react";
 import { useLights } from "@/hooks/useHub";
 import { Page } from "@/components/ui/Page";
 import { Toggle } from "@/components/ui/Button";
@@ -25,7 +25,7 @@ import { LightSchedules } from "./LightSchedules";
 // A room is the lights' names without their numbers ("Master Bedroom 1" to 3
 // are one room), so naming lights in the Govee Home app is how rooms are made;
 // a light whose name doesn't say its room gets one from LIGHT_ROOMS.
-// Along the top: all on, all off, the three modes (Work, Relax, Dance party)
+// Along the top: all on, all off, the modes (Work, Relax, Bedtime, Dance party)
 // and the schedules. Each card switches and dims its room and sets a white or
 // a color for it; its lights are chips along the bottom, and tapping one opens
 // that light on its own (a light on a plug just switches). With more rooms
@@ -53,7 +53,7 @@ const COLORS: { label: string; rgb: [number, number, number] }[] = [
   { label: "Pink", rgb: [255, 60, 160] },
 ];
 
-const MODE_ICONS: Record<LightMode, LucideIcon> = { work: Briefcase, relax: Sofa, party: PartyPopper };
+const MODE_ICONS: Record<LightMode, LucideIcon> = { work: Briefcase, relax: Sofa, bedtime: Moon, party: PartyPopper };
 
 const css = ([r, g, b]: [number, number, number]) => `rgb(${r} ${g} ${b})`;
 

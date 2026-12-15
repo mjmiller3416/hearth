@@ -439,6 +439,8 @@ export async function changeLights(body: unknown): Promise<ActionResult> {
 /** The levels each mode sets. Whites are clamped to each light's own range. */
 const WORK = { brightness: 100, kelvin: 5000 };
 const RELAX = { brightness: 35, kelvin: 2700 };
+/** Relax's warm white, a little dimmer (Mitchell asked for 30%, 2026-12-14). */
+const BEDTIME = { brightness: 30, kelvin: 2700 };
 /** The scene the dance party asks each light for, best first. */
 const PARTY_SCENES = ["dance party", "party", "disco"];
 /** Bright colors for a light that has colors but no party scene. */
@@ -503,10 +505,12 @@ async function stepsFor(d: GoveeDevice, action: LightAction, index: number): Pro
   const caps = d.capabilities;
   const plug = !("brightness" in caps) && !("colorRgb" in caps) && !("colorTemperatureK" in caps);
   if (action === "on" || action === "off") return [power(action === "on")];
-  if (plug) return action === "work" ? [] : [power(true)];
+  // A plug (the Christmas lights) comes on for relax and the party; work and
+  // bedtime leave it as it is.
+  if (plug) return action === "work" || action === "bedtime" ? [] : [power(true)];
   const steps: Step[] = [power(true)];
-  if (action === "work" || action === "relax") {
-    const want = action === "work" ? WORK : RELAX;
+  if (action === "work" || action === "relax" || action === "bedtime") {
+    const want = action === "work" ? WORK : action === "relax" ? RELAX : BEDTIME;
     if ("brightness" in caps) steps.push(level(want.brightness));
     if ("colorTemperatureK" in caps) steps.push(white(d, want.kelvin));
     return steps;
@@ -596,7 +600,7 @@ export async function runLightAction(action: LightAction | "toggle", rooms: stri
 export async function setLightsMode(body: unknown): Promise<ActionResult> {
   if (typeof body !== "object" || body === null) return fail("Send the action as JSON.");
   const { action, rooms } = body as Record<string, unknown>;
-  if (action !== "toggle" && !isLightAction(action)) return fail("action is one of on, off, work, relax, party or toggle.");
+  if (action !== "toggle" && !isLightAction(action)) return fail("action is one of on, off, work, relax, bedtime, party or toggle.");
   let where: string[] | "all" = "all";
   if (rooms !== undefined && rooms !== "all") {
     if (!Array.isArray(rooms) || rooms.length === 0 || rooms.length > 30 || !rooms.every((r) => typeof r === "string" && r.length <= 80)) {

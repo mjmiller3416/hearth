@@ -642,7 +642,9 @@ Run from PowerShell, or from WSL as
     send someone back to Today). The wall sets the lens and goes to Today (a kid between 12:00 and
     13:00 household time goes to Chores instead: `faceLandingRoute`, `KID_CHORES_FROM/UNTIL`;
     Mitchell via Penelope, 2026-12-14), unless it was touched in
-    the last 10 s or something holds the idle reset (`idleHeld()`); it clears only a lens the
+    the last 10 s, something holds the idle reset (`idleHeld()`) or a sheet is open
+    (`sheetOpen()`, any `aria-modal`: leaning in to a sheet hides the face, and the "walked
+    off" word sent Mitchell Home three times mid-schedule, 2026-12-14); it clears only a lens the
     camera chose, and holds the idle return while that person stays (30 min cap). When they
     walk off (nobody, not a second face) it goes back to Today as well, if nobody was using it.
     `faces.presence` journal lines carry every member's score.
@@ -793,11 +795,14 @@ Run from PowerShell, or from WSL as
   `UNCOVERED_ROUTES`: the connector gets no house controls. Hook `useLights` in
   `useHub.ts` polls every 30 s only while the page is visible.
 - **Modes, schedules, the corner switch** (family's asks, 2026-12-13). Work
-  (100%, 5000 K), Relax (35%, 2700 K, plugs on) and Dance party (each bulb's
+  (100%, 5000 K), Relax (35%, 2700 K, plugs on), Bedtime (30%, 2700 K, plugs
+  left as they are; Mitchell via Penelope 2026-12-14) and Dance party (each bulb's
   own Govee scene "Dance Party", looked up per model with `/device/scenes`)
   are `runLightAction` in `actions.ts`, behind `POST /api/lights/mode`
   (`{action, rooms?}`; `toggle` = any on → all off, else all on). Lights last
-  seen offline are skipped. Schedules are `light-schedules.json` in the data
+  seen offline are skipped. In the schedule editor on/off read "Lights on"/"Lights
+  off" (`SCHEDULE_LABELS`), not the page's "All on/off": a schedule can be for a
+  few rooms. Schedules are `light-schedules.json` in the data
   dir, run by the server itself (`src/lib/govee/schedules.ts`, started from
   `src/instrumentation.ts`, checked every 20 s, household time, up to 5 min
   late, written down before running so a restart doesn't repeat one). The

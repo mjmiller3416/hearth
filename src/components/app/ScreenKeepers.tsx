@@ -118,6 +118,11 @@ const FACE_HOLD_MS = 30 * 60_000;
 const FACE_RETRY_MS = 2_000;
 /** A word from the camera older than this is dropped rather than acted on late. */
 const FACE_PENDING_MAX_MS = 2 * 60_000;
+
+/** True while a sheet or other modal (Sheet, the photo viewer, a fidget) is open on this screen. */
+function sheetOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]') !== null;
+}
 /**
  * Over lunch a kid the camera names lands on Chores, not Today (household clock,
  * "HH:MM", from inclusive, until exclusive). Mitchell via Penelope, 2026-12-14:
@@ -245,7 +250,11 @@ export function FaceSwitch() {
         return false;
       }
       // Our own hold (the person still there) doesn't count as something being read.
-      if (Date.now() - touchedAt < FACE_TOUCH_GUARD_MS || idleHeld(holdingRef.current ? 1 : 0)) {
+      // An open sheet (a schedule being made, a form) is someone using the wall too:
+      // leaning in to it hides the face from the camera, which used to read as
+      // "walked off" and send the wall Home mid-edit (Mitchell, 2026-12-14, three
+      // times in two minutes making a light schedule). The idle return still closes it.
+      if (Date.now() - touchedAt < FACE_TOUCH_GUARD_MS || idleHeld(holdingRef.current ? 1 : 0) || sheetOpen()) {
         pending.waited = true;
         return false;
       }
