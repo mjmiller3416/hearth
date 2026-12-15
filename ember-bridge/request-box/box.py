@@ -629,13 +629,19 @@ def finish(job: str, status: dict) -> None:
             log(f"{job}: the fallback email failed: {type(exc).__name__}: {exc}")
     status.update({"finished": now().isoformat(timespec="seconds"), "outcome": outcome, "summary": summary, "emailed": emailed})
     write_json(folder / "status.json", status)
+    # Read at a glance (Mitchell, 2026-12-14): a short title, what was asked under it, and the
+    # email mentioned only when none went out.
     title = {
         "shipped": "Done for Penelope",
         "asked": "Penelope's helper asked a question",
         "needs_mitchell": "A Penelope request needs you",
-        "not_a_request": "Penelope passed on something that wasn't a request",
+        "not_a_request": "Penelope skipped a request",
     }[outcome]
-    alert(f"{title}: {request.get('summary')}", summary or ("An email went out." if emailed else "No email went out."))
+    asked = " ".join(str(request.get("summary") or "").split())
+    if len(asked) > 120:
+        asked = asked[:120].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+    tail = "" if emailed or outcome == "not_a_request" else " No email went out."
+    alert(title, (asked or "A request") + tail)
     log(f"{job}: {outcome}; emailed={emailed}")
 
 

@@ -366,7 +366,7 @@ def cut_off(box: Any, tmp_path: Path, **status: Any) -> str:
 
 def test_a_job_a_run_was_cut_off_from_is_finished_by_the_next_run(box: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     alerts: list[str] = []
-    monkeypatch.setattr(box, "alert", lambda title, body="": alerts.append(title))
+    monkeypatch.setattr(box, "alert", lambda title, body="": alerts.append(f"{title}: {body}"))
     monkeypatch.setattr(box, "run_job", lambda job, status: pytest.fail("there is nothing new to run"))
     job = cut_off(box, tmp_path)
     assert run(box, "run") == 0
