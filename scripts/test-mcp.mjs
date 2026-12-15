@@ -33,9 +33,11 @@ const DEVICE = "test-device-token";
 const DATA_DIR = baseArg ? null : mkdtempSync(join(tmpdir(), "hearth-test-"));
 const PHOTOS_TOKEN = "test-photos-import-token";
 const OFFICE_TOKEN = "test-office-feed-token";
+const PACKAGES_TOKEN = "test-packages-feed-token";
 const TEST_ENV = {
   HEARTH_PHOTOS_TOKEN_SHA256: createHash("sha256").update(PHOTOS_TOKEN, "utf8").digest("hex"),
   HEARTH_OFFICE_TOKEN_SHA256: createHash("sha256").update(OFFICE_TOKEN, "utf8").digest("hex"),
+  HEARTH_PACKAGES_TOKEN_SHA256: createHash("sha256").update(PACKAGES_TOKEN, "utf8").digest("hex"),
   ...(DATA_DIR ? { HEARTH_DATA_DIR: DATA_DIR } : {}),
   HEARTH_PUBLIC_URL: BASE,
   HEARTH_MCP_SECRET: SECRET,
@@ -679,6 +681,47 @@ async function run() {
     );
     const wrongSchema = await req("/api/office/notifications", { method: "POST", headers: officeAuth, body: JSON.stringify({ schema: 2, generated_at: new Date().toISOString(), notifications: [] }) });
     check("a notification list of an unknown schema is refused", wrongSchema.status === 400);
+    // Packages (spec D19): the home server's token posts the list, a paired device reads it.
+    const parcelAuth = { authorization: `Bearer ${PACKAGES_TOKEN}`, "content-type": "application/json" };
+    const parcelEmpty = await (await req("/api/packages", { headers: cookie })).json();
+    check("packages: configured, nothing held before the first push", parcelEmpty.configured === true && parcelEmpty.packages.length === 0 && parcelEmpty.receivedAt === null);
+    const parcelSent = await req("/api/packages", {
+      method: "POST",
+      headers: parcelAuth,
+      body: JSON.stringify({
+        schema: 1,
+        generated_at: new Date().toISOString(),
+        packages: [
+          { id: "p1", carrier: "ups", status: "out_for_delivery", expected: "2026-12-15", expected_end: null, delivered_at: null, store: null, item: "MARKER-ITEM" },
+          { id: "p2", carrier: "usps", status: "shipped", expected: "2026-12-16", expected_end: "2026-12-18", delivered_at: null, store: "S".repeat(90) },
+          { id: "p3", carrier: "pigeon", status: "shipped" },
+          { id: "p4", carrier: "fedex", status: "lost" },
+          { id: "bad id!", carrier: "ups", status: "shipped" },
+          { id: "p5", carrier: "amazon", status: "delivered", expected: "Tuesday", delivered_at: "2026-12-14T15:00:00Z" },
+          ...Array.from({ length: 30 }, (_, i) => ({ id: `x${i}`, carrier: "other", status: "ordered" })),
+        ],
+      }),
+    });
+    check("the packages token posts the list", parcelSent.status === 204, String(parcelSent.status));
+    const parcels = await (await req("/api/packages", { headers: cookie })).json();
+    const p2 = parcels.packages?.find((p) => p.id === "p2");
+    const p5 = parcels.packages?.find((p) => p.id === "p5");
+    check(
+      "packages: known fields only, unknown carriers/statuses/ids dropped, at most 20, store cut to 40",
+      parcels.packages.length === 20 && !JSON.stringify(parcels).includes("MARKER-ITEM") &&
+        !parcels.packages.some((p) => ["p3", "p4"].includes(p.id)) && p2?.expectedEnd === "2026-12-18" &&
+        p2.store.length <= 40 && p5?.expected === null && p5.deliveredAt === "2026-12-14T15:00:00.000Z",
+      JSON.stringify(parcels).slice(0, 300),
+    );
+    check("packages need a paired device to read", (await req("/api/packages")).status === 401);
+    check(
+      "the device cookie can't post packages",
+      (await req("/api/packages", { method: "POST", headers: { ...cookie, "content-type": "application/json" }, body: "{}" })).status === 401,
+    );
+    check("the packages token can't read them back", (await req("/api/packages", { headers: { authorization: `Bearer ${PACKAGES_TOKEN}` } })).status === 401);
+    check("the Office token can't post packages", (await req("/api/packages", { method: "POST", headers: officeAuth, body: "{}" })).status === 401);
+    const parcelSchema = await req("/api/packages", { method: "POST", headers: parcelAuth, body: JSON.stringify({ schema: 2, generated_at: new Date().toISOString(), packages: [] }) });
+    check("a packages summary of an unknown schema is refused", parcelSchema.status === 400);
     const own = await (await req("/api/allowance?viewer=lincoln", { headers: cookie })).json();
     check("wall: a kid's lens reads their own balance", own.balance?.cents === 1250 && own.balance.source === "manual");
     const sibling = await (await req("/api/allowance?viewer=ollie", { headers: cookie })).json();

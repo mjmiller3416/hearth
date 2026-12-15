@@ -234,6 +234,12 @@ Mitchell asked for music by voice, Spotify preferred. What shapes it:
 - **A person seen is a lens, not a login.** The wall shows their page (spec §6.3: attribution, not auth). Touching the wall always wins: the camera never switches a screen someone touched in the last 20 seconds, or one holding a recipe or Penelope's answer. When they leave, the wall goes back to the family view only if the camera chose the person. Two people in front: the family view.
 - **Never to ChatGPT or any outside service.** Faces join photos and voices: no connector tool, no upstream call.
 
+**D19 — Packages on the way, from Mitchell's own mail.** *(Added 2026-12-14, Mitchell: "Build packages tile. Read mj.miller3416@gmail.com for emails. Omit my info@ emails from the scans.")*
+- **Read on the home server, never on Railway.** A small reader there (`home-server/packages/`) holds the only Gmail sign-in (read-only scope) and posts a summary to Hearth with its own key, the way the Office glance is pushed (D14). Hearth never reads mail and holds the latest summary in memory only.
+- **Known fields only, and nothing that could spoil a gift.** For each package: the carrier, the status (ordered, on the way, out for delivery, running late, delivered) and the expected day or range. No item names, tracking numbers, addresses or senders. The store's name only when the home server's config turns it on (off by default). A new field is an amendment here, on both sides.
+- **One mailbox, and not the business's.** Only the personal account named in the reader's config; mail to or from the business address is left out of every search and dropped if it gets through. The addresses live in the reader's config, not the code.
+- **On Mitchell's page only** (`lens.office`), once Hearth has the reader's key. Never a connector tool, never one of Penelope's, never in the Home Base feed.
+
 **D12 — Family colors are customizable, and that preference is Hearth's one piece of persisted state.** *(Added in Phase 2. As of D13 it is one of two.)*
 Member color is load-bearing (D3, §7), so the household can tune it. The Settings view (§4.7) lets anyone recolor each member — and the shared "Family" color — from a fixed set of swatches. The choice is written to the single shared file in D1 (`HEARTH_DATA_DIR`) and injected as CSS custom-property overrides at first paint on every device, so the wall and a phone/laptop always agree and there is no recolor flash. This is the deliberate, bounded exception to "no persistence": it holds a preference, not household data, and nothing computes on it. Swatch set, the write path, and the fallback-when-no-volume behavior are all fixed; widening this file to hold anything else is a spec amendment.
 
@@ -351,8 +357,9 @@ nothing visible happened. Now, on a wide screen:
   (`attention` or `urgent`), else his next event. Then his calendar and his
   notifications (D14's amendment), the weather with the next two days, and the
   music (what is playing, previous / play-pause / next; with nothing playing,
-  ask Penelope). The Office tile, the kids' chores, Cleaning and Shopping are
-  not on his page.
+  ask Penelope), and packages on the way once the home server sends them
+  (D19). The Office tile, the kids' chores, Cleaning and Shopping are not on
+  his page.
 - **Maryann**: Right now is her one Tada! task with its Done and her wins
   around it (D4 as below). Then her calendar, the kids' chores as one row each
   (who, a ring, "6 of 11"; the family view's Chores tile is the same rows), and

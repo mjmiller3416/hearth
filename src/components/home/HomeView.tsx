@@ -20,6 +20,7 @@ import { FidgetTile } from "@/components/fidgets/FidgetTile";
 import { KidsToday } from "@/components/home/KidsToday";
 import { NextLine, RightNow } from "@/components/home/RightNow";
 import { MusicTile } from "@/components/music/MusicTile";
+import { PackagesTile } from "@/components/packages/PackagesTile";
 import { agoLabel, LEVEL_DOT, NotificationsTile } from "@/components/office/NotificationsTile";
 import { HeaderCountdown } from "@/components/layout/HeaderCountdown";
 import { MealCardPanel, MealMeta } from "@/components/meals/MealCardPanel";
@@ -40,6 +41,7 @@ import {
   useKidsChores,
   useMealPlan,
   useOfficeNotifications,
+  usePackages,
   usePhotos,
   useSchoolWeek,
   useShoppingList,
@@ -88,7 +90,8 @@ import { dateFormat } from "@/lib/intl";
 //   a kid       their chore board (the one from Chores) and today at school;
 //               fidgets are a button in the wide bar, a tile on a phone.
 //   Mitchell    calendar and Mission Control's notifications, weather (with
-//               the next two days) and music (`lens.office`).
+//               the next two days), music and packages (`lens.office`;
+//               packages once the home server sends them, spec D19).
 //   Maryann     her Tada! task and wins in the panel; her calendar, the kids'
 //               chores in a row each, and the shopping list (`lens.cleans`).
 //
@@ -123,6 +126,7 @@ export function HomeView() {
   const weather = useWeather();
   const photos = usePhotos();
   const notes = useOfficeNotifications(Boolean(lens?.office));
+  const parcels = usePackages(Boolean(lens?.office));
 
   const events = eventsForLens(calendar.events, lens?.key ?? null);
   const sheets = useEventSheets({ calendar, events, now: clock });
@@ -390,7 +394,7 @@ export function HomeView() {
   // On the family view it takes the school tile's place once school is over;
   // the line under the clock shows only while this tile doesn't.
   const weatherTile = lens?.office ? (
-    <WeatherTile key="weather" state={weather} days={2} className="wide:min-w-0 wide:flex-1" />
+    <WeatherTile key="weather" state={weather} days={2} className="wide:min-w-0 wide:flex-[5]" />
   ) : !isKid && !schoolTile ? (
     <WeatherTile key="weather" state={weather} className="wide:min-w-0 wide:flex-1" />
   ) : null;
@@ -438,7 +442,12 @@ export function HomeView() {
   const notificationsTile = lens?.office ? (
     <NotificationsTile key="notes" feed={notes} className="wide:flex-[6]" />
   ) : null;
-  const musicTile = lens?.office ? <MusicTile key="music" className="wide:min-w-0 wide:flex-1" /> : null;
+  const musicTile = lens?.office ? <MusicTile key="music" className="wide:min-w-0 wide:flex-[3]" /> : null;
+  // Packages show once the home server is connected (a push key is set on Hearth).
+  const packagesTile =
+    lens?.office && parcels.data?.configured ? (
+      <PackagesTile key="packages" feed={parcels} className="wide:min-w-0 wide:flex-[4]" />
+    ) : null;
 
   let rows: ReactNode[][];
   if (isKid) {
@@ -446,7 +455,7 @@ export function HomeView() {
   } else if (lens?.office) {
     rows = [
       [agendaTile, notificationsTile],
-      [weatherTile, musicTile],
+      [weatherTile, musicTile, packagesTile],
     ];
   } else if (lens?.cleans) {
     rows = [

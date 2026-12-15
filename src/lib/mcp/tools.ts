@@ -115,6 +115,9 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "POST /api/office/notifications": "Mission Control's own feed route (its token, not the wall's).",
   "GET /api/office/notifications":
     "Mitchell's business notifications, for his own page only; never household data, never ChatGPT's or Penelope's.",
+  "POST /api/packages": "The home server's own feed route (its token, not the wall's).",
+  "GET /api/packages":
+    "Packages read from Mitchell's personal mail, for his own page only; never ChatGPT's or Penelope's (spec D19).",
   "PUT /api/music/speakers": "The household's usual speaker is chosen once, in Settings → Music.",
   "GET /api/music/connect": "Signing the household's Spotify account in is done by a person, in a browser.",
   "DELETE /api/music/connect": "Signing Spotify out is done by a person, in Settings → Music.",

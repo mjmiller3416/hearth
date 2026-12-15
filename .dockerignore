@@ -10,3 +10,4 @@ README.md
 .env*.local
 docs
 ember-bridge
+home-server

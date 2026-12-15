@@ -266,7 +266,8 @@ to filter the family page and the face switch changed nothing visible.
   while on screen. Sound is per device (`hearth.fidgetSound`), off by default.
 - **Mitchell** (`member.office`, `HEARTH_OFFICE_MEMBER`, default `mitchell`):
   Right now = newest `attention`/`urgent` notification, else next event.
-  Calendar + `NotificationsTile`, `WeatherTile days={2}` + `MusicTile`. The
+  Calendar + `NotificationsTile`, `WeatherTile days={2}` + `MusicTile` +
+  `PackagesTile` (only once the packages feed is configured, D19). The
   Office tile is off his page (`OfficeTile.tsx` is unused, kept until the
   glance's fate is decided).
 - **Maryann** (`member.cleans`): Right now = `TadaNext` (her task, Done, wins
@@ -300,6 +301,43 @@ to filter the family page and the face switch changed nothing visible.
   digest (the key stays in its data folder). `HEARTH_OFFICE_URL` (https) adds an
   "Open" link on personal devices only. `HEARTH_OFFICE_MOCK=1` serves a sample
   glance and notifications in development.
+
+## Packages (spec D19, 2026-12-14)
+
+- The home server reads shipping emails in Mitchell's personal Gmail and
+  POSTs `/api/packages` every 5 min (`home-server/packages/`, stdlib Python,
+  systemd user timer `hearth-packages`; its README has setup and parsing).
+  Guard `requirePackagesToken` (`HEARTH_PACKAGES_TOKEN_SHA256`, unset = 404
+  and no tile); GET is the device cookie. Both are `UNCOVERED_ROUTES`.
+- `src/lib/packages/`: `parsePackages` keeps carrier, status, expected day(s),
+  delivered time and an optional store (off on the reader by default); held
+  on `globalThis`, stale after 30 min. No item names, tracking numbers or
+  senders, ever: gifts, and Hearth is on a public host.
+- `PackagesTile` sits in Mitchell's second row (weather, music, packages)
+  only while `configured`; `data-no-usage` like Notifications.
+- The business address is never scanned: it is in the reader's
+  `exclude_addresses` config (not the repo), added to every Gmail query as
+  `-to/-from/-cc/-deliveredto` and checked again per message.
+- `home-server/` is everything in this repo that runs on the home server but
+  isn't Penelope's bridge.
+
+## Packages reader (home server, `home-server/packages/`)
+
+- The home-server half of the Packages tile: stdlib Python in WSL (no venv), a systemd
+  user timer (`hearth-packages.timer`, every 5 min, written by its `install.sh`) runs
+  `packages run`: read shipping emails from Gmail (read-only sign-in, `packages auth`),
+  push `{schema:1, generated_at, packages[]}` to `POST /api/packages` with a bearer key
+  (`packages token` prints the digest for `HEARTH_PACKAGES_TOKEN_SHA256`). Its README has
+  setup, the pushed fields and what the parser keeps and drops.
+- Privacy is the design: no address in the repo (the account and `exclude_addresses`, the
+  business mail Mitchell wants left out, live in `~/.config/hearth-packages/config.json`);
+  logs are counts only; the cache holds hashed tracking/order numbers, never mail. Never
+  push item names (gifts); `store` only with `show_store`.
+- Precision over recall: when unsure an email is a shipping notice, `shipping.py` leaves it
+  out. A store email needs an order or tracking number; personal mailboxes, food delivery
+  and carrier look-alikes are dropped. Add a sender shape with a test in `tests/` first.
+- Tests: `cd home-server/packages && python3 -m unittest discover -s tests` (~1 s). Every
+  file under `home-server/` is LF (its `.gitattributes`); the folder is in `.dockerignore`.
 
 ## The screen's off hours
 
@@ -698,9 +736,8 @@ to filter the family page and the face switch changed nothing visible.
     `presence` message. Hearth answers `told` (screens listening); at 0 the bridge says it
     again every 3 s, and a wall whose relay stream opens meanwhile is handed it once
     (`takeUntoldFacePresence`; never a word a screen already heard, or a reconnect would
-    send someone back to Today). The wall sets the lens and goes to Today (a kid between 12:00 and
-    13:00 household time goes to Chores instead: `faceLandingRoute`, `KID_CHORES_FROM/UNTIL`;
-    Mitchell via Penelope, 2026-12-14), unless it was touched in
+    send someone back to Today). The wall sets the lens and goes to Today (a kid's chore board is
+    on their own page; the 12-1 landing on Chores was removed 2026-12-14), unless it was touched in
     the last 10 s, something holds the idle reset (`idleHeld()`) or a sheet is open
     (`sheetOpen()`, any `aria-modal`: leaning in to a sheet hides the face, and the "walked
     off" word sent Mitchell Home three times mid-schedule, 2026-12-14); it clears only a lens the

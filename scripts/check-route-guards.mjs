@@ -62,6 +62,12 @@ const OAUTH_GUARDED = {
     POST: { name: "requireOfficeToken", module: "@/lib/office/auth" },
     GET: DEFAULT_GUARD,
   },
+  // Packages on the way: the home server POSTs with its own token; a screen GETs
+  // them with the device cookie (spec D19).
+  "src/app/api/packages/route.ts": {
+    POST: { name: "requirePackagesToken", module: "@/lib/packages/auth" },
+    GET: DEFAULT_GUARD,
+  },
 };
 
 const PUBLIC = {

@@ -276,6 +276,8 @@ components, and never reaches the browser bundle.
 | `HEARTH_OFFICE_URL` | Office | Optional `https://` address of the Office (a tailnet address). Mitchell's own devices then get an "Open the Office" link on the tile; the wall never does. |
 | `HEARTH_OFFICE_MEMBER` | Office | Optional member key whose page gets the tile. Default `mitchell`. |
 | `HEARTH_OFFICE_MOCK` | Office | Local dev only: a canned summary, no feed. Ignored in production. |
+| `HEARTH_PACKAGES_TOKEN_SHA256` | Packages | SHA-256 (hex) of the key the home server's packages reader sends. Unset: the route answers 404 and Mitchell's page has no Packages tile. Comma-separate two to rotate. |
+| `HEARTH_PACKAGES_MOCK` | Packages | Local dev only: a canned list, no feed. Ignored in production. |
 | `HEARTH_EMBER_BRIDGE_SHA256` | Ember | SHA-256 (hex) of the key Ember's helper on the home server uses. Unset: Ember is off, the bridge's routes answer 404 and no screen shows a microphone (timers still work). Comma-separate two to rotate. |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | Music | The household's own Spotify developer app (see Music). Unset: music is off, Ember has no music tools and Settings says it isn't set up. |
 | `HEARTH_MUSIC_EXPLICIT` | Music | `1` lets a song Spotify marks explicit be picked by name. Unset: those are skipped. |
@@ -493,6 +495,29 @@ only the latest one, in memory (spec D14).
   on the home server, or remove the variable on Railway.
 - If no summary has arrived for five minutes the tile says "as of" its time
   instead of looking current.
+
+## Packages on Mitchell's page
+
+The home server reads shipping emails in Mitchell's personal Gmail and posts a
+small list to Hearth every five minutes; Hearth keeps only the latest, in
+memory (spec D19). The reader is `home-server/packages/` (its README has the
+setup and the parsing).
+
+- **What is in it:** for each package the carrier, the status (ordered, on the
+  way, out for delivery, running late, delivered) and the expected day. No item
+  names, tracking numbers or addresses: the wall is the family's and a package
+  may be a gift. The store's name only if the reader's config says
+  `show_store` (off).
+- **Which mail:** only the account in the reader's config. Mail to or from the
+  addresses in its `exclude_addresses` (the business address) is never read.
+- **Turn it on:** `home-server/packages/packages auth` (sign in once),
+  `packages token` (prints the digest for `HEARTH_PACKAGES_TOKEN_SHA256` on
+  Railway), then `./install.sh` there. The tile appears on Mitchell's page once
+  the variable is set.
+- **Turn it off:** remove the variable on Railway (the tile goes away), or
+  `systemctl --user disable --now hearth-packages.timer` on the home server.
+- A delivered package stays a day. With no post for 30 minutes the tile says
+  the list may be out of date.
 
 ## Ember (the voice assistant)
 

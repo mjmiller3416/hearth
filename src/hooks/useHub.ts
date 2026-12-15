@@ -24,6 +24,7 @@ import type {
   ShoppingListPayload,
 } from "@/lib/spoon/types";
 import type { SchedulePayload } from "@/lib/tandem/types";
+import type { PackagesPayload } from "@/lib/packages/types";
 import type { NotificationsPayload, OfficePayload } from "@/lib/office/types";
 import type { PhotosPayload } from "@/lib/photos/types";
 import type { WeatherPayload } from "@/lib/weather/types";
@@ -529,6 +530,19 @@ export function useOfficeNotifications(enabled: boolean): UpstreamState<Notifica
     enabled: mounted && enabled,
     intervalMs: 20_000,
     cacheKey: "/api/office/notifications",
+  });
+}
+
+// ── Packages on the way (spec D19) ───────────────────────────────────────────
+
+/** Packages read from Mitchell's mail on the home server, for his own page. */
+export function usePackages(enabled: boolean): UpstreamState<PackagesPayload> {
+  const mounted = useMounted();
+  const fetcher = useCallback(() => getJson<PackagesPayload>("/api/packages"), []);
+  return useUpstream<PackagesPayload>(fetcher, {
+    enabled: mounted && enabled,
+    intervalMs: 60_000,
+    cacheKey: "/api/packages",
   });
 }
 
