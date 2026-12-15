@@ -64,6 +64,12 @@ MODEL_SHA256 = MODELS["detector"][1]
 
 #: The detector's own score below which a face isn't reported at all.
 MIN_SCORE = 0.6
+#: OpenCV's CPU threads for finding and printing faces. Its default is one per core (24 on
+#: headless-server), and they spin after every still: measured 2026-12-14 on a 352x288 still,
+#: 45 ms of CPU for 2 ms of work, about 14 % of a core at three looks a second. Two threads take
+#: the same 2 ms for 5 ms of CPU. OpenCV's thread count is for the whole process; nothing else
+#: in the bridge uses OpenCV.
+CV_THREADS = 2
 #: A face narrower than this share of the picture is "come closer". Fully's still is 352 px
 #: wide, so 0.17 is about 60 px: recognisers work on 112 px faces.
 CLOSE_ENOUGH = 0.17
@@ -203,6 +209,7 @@ class YuNetDetector:
     def __init__(self, model: Path, recognizer_model: Path | None = None) -> None:
         import cv2  # an optional dependency: FaceCheck reports it missing instead of failing
 
+        cv2.setNumThreads(CV_THREADS)
         self._cv2 = cv2
         self._net = cv2.FaceDetectorYN.create(str(model), "", (320, 320), MIN_SCORE, 0.3, 20)
         self._sface = (

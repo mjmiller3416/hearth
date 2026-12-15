@@ -740,7 +740,7 @@ def _model(name: str, sha: str) -> Path:
 def test_the_real_models_on_a_blank_still() -> None:
     """With the models installed: a still with nobody in it has no faces, measured in memory."""
     cv2 = pytest.importorskip("cv2")
-    from ember_bridge.faces import MODELS, YuNetDetector
+    from ember_bridge.faces import CV_THREADS, MODELS, YuNetDetector
 
     detector = YuNetDetector(
         _model("face_detection_yunet_2023mar.onnx", MODEL_SHA256),
@@ -750,3 +750,5 @@ def test_the_real_models_on_a_blank_still() -> None:
     reading = detector.measure(jpeg.tobytes(), 0.1)
     assert ok and reading is not None and reading.faces == [] and reading.prints == []
     assert detector.measure(b"not a picture") is None
+    # OpenCV's default (a spinning thread per core) cost 20 times the work it did (2026-12-14).
+    assert cv2.getNumThreads() == CV_THREADS
