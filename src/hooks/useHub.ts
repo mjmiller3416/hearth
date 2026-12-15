@@ -58,7 +58,7 @@ const ROW_NOTE_MS = 6000;
  * a screen stays open for days, and this is a bridge, not a second truth.
  */
 const COOKED_SETTLE_MS = 30_000;
-/** How long after the last "move" tap the plan's new order is saved. */
+/** How long after the last move (a drag's or a tap's) the plan's new order is saved. */
 const ORDER_SAVE_DELAY_MS = 800;
 
 /**
@@ -552,10 +552,11 @@ export interface MealPlan {
   /** Mark one plan entry cooked. No undo: restoring lives in Enchanted Spoon. */
   cook: (meal: PlannedMeal) => void;
   /**
-   * Move one meal a place earlier (-1) or later (+1) among the meals showing.
-   * The screen changes at once; the order is saved a moment after the last move.
+   * Move one meal to a new place (0-based) among the meals showing; the ones in
+   * between shift over by one. The screen changes at once; the order is saved a
+   * moment after the last move (a drag makes several on its way).
    */
-  move: (meal: PlannedMeal, by: -1 | 1) => void;
+  moveTo: (meal: PlannedMeal, to: number) => void;
   /** Save a waiting new order now (the "Done" button, the idle reset). */
   saveOrder: () => void;
   clearError: () => void;
@@ -682,13 +683,12 @@ export function useMealPlan(): MealPlan {
     }
   }, [refetch]);
 
-  const move = useCallback(
-    (meal: PlannedMeal, by: -1 | 1) => {
+  const moveTo = useCallback(
+    (meal: PlannedMeal, to: number) => {
       const ids = meals.map((m) => m.entryId);
       const from = ids.indexOf(meal.entryId);
-      const to = from + by;
-      if (from < 0 || to < 0 || to >= ids.length) return;
-      [ids[from], ids[to]] = [ids[to], ids[from]];
+      if (from < 0 || to < 0 || to >= ids.length || to === from) return;
+      ids.splice(to, 0, ...ids.splice(from, 1));
       setError(null);
       setOrder({ ids, at: Date.now() });
       unsaved.current = ids;
@@ -716,7 +716,7 @@ export function useMealPlan(): MealPlan {
     meals,
     error,
     cook: (meal) => void cook(meal),
-    move,
+    moveTo,
     saveOrder: flushOrder,
     clearError: () => setError(null),
   };

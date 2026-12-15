@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, GripVertical } from "lucide-react";
 import type { PlannedMeal } from "@/lib/spoon/types";
 import { planDay } from "@/lib/spoon/format";
 import { MealMeta } from "./MealCardPanel";
@@ -14,8 +14,10 @@ import { MealImage } from "./mealVisuals";
 // does it. A stray touch on the wall can't drop tonight's dinner off the plan.
 //
 // While the plan is being arranged (2026-12-14, so Maryann can reorder dinners
-// from the wall) the tile shows its place in the line and two big buttons to
-// move it earlier or later instead of "Cooked", and a tap doesn't open it.
+// from the wall) the tile shows its place in the line and a grip instead of
+// "Cooked", a tap doesn't open it, and the tile is dragged to its new place
+// (`ArrangeGrid`). The earlier/later arrow buttons it had first read as
+// confusing on the wall (Mitchell, same evening).
 
 /** The two-tap "Cooked" control. Disarms itself after a few seconds. */
 export function CookedButton({
@@ -52,38 +54,12 @@ export function CookedButton({
   );
 }
 
-/** The arrange-mode controls a tile gets: its place and the two moves. */
-export interface ArrangeControls {
+/** What a tile shows while the plan is being arranged. */
+export interface ArrangeState {
   /** 0-based place among the meals showing. */
   index: number;
-  count: number;
-  onEarlier: () => void;
-  onLater: () => void;
-}
-
-/** A round move button on a meal tile, big enough for a finger on the wall. */
-function MoveButton({
-  label,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string;
-  disabled: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      className="flex size-12 items-center justify-center rounded-full bg-white text-night shadow-tile transition-transform active:scale-90 disabled:opacity-30 wide:size-14"
-    >
-      {children}
-    </button>
-  );
+  /** True while this tile is the one under the finger. */
+  lifted: boolean;
 }
 
 export function MealTile({
@@ -99,7 +75,7 @@ export function MealTile({
   onOpen: () => void;
   onCook: () => void;
   /** Set while the plan is being arranged. */
-  arrange?: ArrangeControls;
+  arrange?: ArrangeState;
 }) {
   const day = planDay(meal.scheduledDate, today);
   const tonight = day.offset === 0;
@@ -111,8 +87,8 @@ export function MealTile({
         onClick={arrange ? undefined : onOpen}
         tabIndex={arrange ? -1 : undefined}
         aria-label={arrange ? meal.name : `Open ${meal.name}`}
-        className={`relative block h-48 w-full overflow-hidden rounded-[1.5rem] text-left shadow-tile transition-transform wide:h-[13.5rem] ${
-          arrange ? "cursor-default ring-4 ring-white/70" : "active:scale-[0.98]"
+        className={`relative block h-48 w-full overflow-hidden rounded-[1.5rem] text-left transition-[transform,box-shadow] wide:h-[13.5rem] ${
+          arrange ? (arrange.lifted ? "cursor-grabbing shadow-float" : "cursor-grab shadow-tile") : "shadow-tile active:scale-[0.98]"
         }`}
       >
         <MealImage id={meal.mealId} name={meal.name} imageUrl={meal.imageUrl} iconClassName="size-20 -translate-y-[3.1rem] translate-x-[5.6rem] opacity-85" />
@@ -130,30 +106,30 @@ export function MealTile({
           </span>
           <MealMeta totalTime={meal.totalTime} sideDishCount={meal.sideDishCount} />
         </span>
+        {arrange && (
+          // The arranging outline is drawn INSIDE the tile: a ring outside it
+          // (box-shadow) was clipped by the Pager's overflow at the edges.
+          <span
+            className={`pointer-events-none absolute inset-0 rounded-[1.5rem] border-4 ${
+              arrange.lifted ? "border-spark" : "border-white/70"
+            }`}
+            aria-hidden
+          />
+        )}
       </button>
       {arrange ? (
         <>
           <span
-            className="absolute right-3 top-3 flex size-9 items-center justify-center rounded-full bg-white font-display text-body font-semibold text-night"
+            className="pointer-events-none absolute right-3 top-3 flex size-9 items-center justify-center rounded-full bg-white font-display text-body font-semibold text-night"
             aria-hidden
           >
             {arrange.index + 1}
           </span>
-          <span className="absolute bottom-3 right-3 flex gap-2">
-            <MoveButton
-              label={`Move ${meal.name} earlier`}
-              disabled={arrange.index === 0}
-              onClick={arrange.onEarlier}
-            >
-              <ChevronLeft className="size-7" strokeWidth={3} aria-hidden />
-            </MoveButton>
-            <MoveButton
-              label={`Move ${meal.name} later`}
-              disabled={arrange.index === arrange.count - 1}
-              onClick={arrange.onLater}
-            >
-              <ChevronRight className="size-7" strokeWidth={3} aria-hidden />
-            </MoveButton>
+          <span
+            className="pointer-events-none absolute bottom-3 right-3 flex size-12 items-center justify-center rounded-full bg-white text-night shadow-tile wide:size-14"
+            aria-hidden
+          >
+            <GripVertical className="size-7" strokeWidth={2.5} />
           </span>
         </>
       ) : (

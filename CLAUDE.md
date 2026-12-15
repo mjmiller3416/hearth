@@ -180,8 +180,9 @@ Run from PowerShell, or from WSL as
   `globals.css`. Decoration only.
   Spec D4/§4.3 still bind it: no stars or streaks, no count on the session.
 - Kitchen's dinner plan takes "Cooked" and **Arrange** (2026-12-14, Maryann via
-  Mitchell): each meal moves a place earlier/later (`MealTile` `arrange`),
-  `useMealPlan().move` shows it at once and sends the visible order to
+  Mitchell): each meal is dragged to its place (`ArrangeGrid`, pointer
+  events, arrow keys too; the earlier/later buttons it had first confused
+  him), `useMealPlan().moveTo` shows it at once and sends the visible order to
   `PUT /api/meals/order` 0.8 s after the last move (one sender at a time;
   Done and the idle reset send at once). Enchanted Spoon keeps unlisted
   (cooked) entries in their slots; an entry gone since the read is a 409 and
@@ -189,6 +190,11 @@ Run from PowerShell, or from WSL as
   meals all read "Up next" and the order is what Home calls tonight; the
   mock's dates travel with their meal. Spoon's side shipped first (its route
   must be live before Hearth's).
+  `ArrangeGrid` keeps the tiles in one DOM order and places them with CSS
+  `order`: letting React reorder the elements moved the dragged one in the DOM,
+  which drops its pointer capture and ended the drag after one swap. A ring or
+  shadow outside a tile is clipped by the Pager's `overflow: hidden` on wide;
+  draw outlines inside (the arranging border is an inset `border-4` span).
 - The lens ("who's looking") and the household are `useHousehold()`
   (`src/components/app/Household.tsx`); `src/lib/household.ts` maps each member
   to their Tada! id and Tandem lane. The lens is attribution, not auth.

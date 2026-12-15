@@ -5,6 +5,7 @@ import { ArrowLeftRight, Check, CookingPot, ShoppingBasket, UtensilsCrossed } fr
 import { useTimeZone } from "@/components/common/TimeZone";
 import { MealCardPanel } from "@/components/meals/MealCardPanel";
 import { MealTile } from "@/components/meals/MealTile";
+import { ArrangeGrid } from "@/components/meals/ArrangeGrid";
 import { AddItemBar, ShoppingItems } from "@/components/shopping/ShoppingPanel";
 import { Button, Segmented } from "@/components/ui/Button";
 import { AsOf, EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
@@ -26,13 +27,17 @@ import { Pager } from "@/components/ui/Pager";
 
 type Tab = "meals" | "shopping";
 
+/** The plan's grid, the same whether it is being arranged or not. */
+const GRID_CLASS = "grid gap-3 wide:gap-4";
+const GRID_STYLE = { gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 16rem), 1fr))" };
+
 export function KitchenView({ initialTab }: { initialTab: Tab }) {
   const timeZone = useTimeZone();
   const plan = useMealPlan();
   const list = useShoppingList();
   const [tab, setTab] = useState<Tab>(initialTab);
   const [open, setOpen] = useState<PlannedMeal | null>(null);
-  // Arranging: each meal shows its place and earlier/later buttons instead of "Cooked".
+  // Arranging: each meal shows its place and is dragged to a new one (ArrangeGrid).
   const [arranging, setArranging] = useState(false);
   const today = zonedNow(timeZone);
   const canArrange = plan.meals.length > 1;
@@ -95,28 +100,28 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
             <EmptyState icon={CookingPot} title="All cooked">
               Plan the next meals in Enchanted Spoon and they&rsquo;ll appear here.
             </EmptyState>
+          ) : arranging && canArrange ? (
+            <>
+              <p className="pb-3 text-body text-fg-soft">
+                Drag each dinner to its place. Number 1 is next.
+              </p>
+              <ArrangeGrid
+                meals={plan.meals}
+                today={today}
+                onMove={plan.moveTo}
+                className={GRID_CLASS}
+                style={GRID_STYLE}
+              />
+            </>
           ) : (
-            <div
-              className="grid gap-3 wide:gap-4"
-              style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 16rem), 1fr))" }}
-            >
-              {plan.meals.map((meal, index) => (
+            <div className={GRID_CLASS} style={GRID_STYLE}>
+              {plan.meals.map((meal) => (
                 <MealTile
                   key={meal.entryId}
                   meal={meal}
                   today={today}
                   onOpen={() => setOpen(meal)}
                   onCook={() => plan.cook(meal)}
-                  arrange={
-                    arranging && canArrange
-                      ? {
-                          index,
-                          count: plan.meals.length,
-                          onEarlier: () => plan.move(meal, -1),
-                          onLater: () => plan.move(meal, 1),
-                        }
-                      : undefined
-                  }
                 />
               ))}
             </div>
