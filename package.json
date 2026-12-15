@@ -13,7 +13,8 @@
     "test:mcp": "node scripts/test-mcp.mjs",
     "test:home-base": "node scripts/test-home-base.mjs",
     "test:ember": "node scripts/test-ember.mjs",
-    "test:lights": "node scripts/test-lights.mjs"
+    "test:lights": "node scripts/test-lights.mjs",
+    "test:wall-sw": "node scripts/test-wall-sw.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.561.0",

@@ -48,6 +48,12 @@ const nextConfig: NextConfig = {
         headers: [{ key: "Cache-Control", value: "public, max-age=86400" }],
       },
       {
+        // The wall's page-load guard: always fetched fresh, so a fix to it
+        // reaches the wall at its next page load.
+        source: "/wall-sw.js",
+        headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }],
+      },
+      {
         source: "/:path*",
         headers: securityHeaders,
       },

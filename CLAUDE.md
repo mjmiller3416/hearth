@@ -46,6 +46,8 @@ Run from PowerShell, or from WSL as
 - In a worktree, `npm install --no-audit --no-fund` there: Turbopack refuses
   a `node_modules` that links to the main checkout's (symlink or junction,
   "points out of the filesystem root").
+- `npm run test:wall-sw`: the wall's page-load guard (`public/wall-sw.js`) in a
+  stand-in worker scope; no server, a second or two.
 - `npm run lint`: clean (0 errors) as of 2026-11-20; keep it that
   way. The rules that bite: no `setState` straight in an effect body (use
   `useMounted()`/`usePref()` from `src/lib/prefs.ts`, which read through
@@ -1175,6 +1177,19 @@ them is a decision Mitchell has not made (spec D13).
   shows Railpack instead of the Dockerfile stages, the builder setting was lost.
 - The service has a volume, so each deploy has a few seconds of downtime (the
   old container stops before the new one starts).
+- **The wall's page-load guard** (2026-12-14, Mitchell via Penelope: "the
+  sound is coming out of the puck"): a full page load on the wall during a
+  deploy's downtime (a `loadStartUrl`, or Next's hard navigation when a page
+  change fails) got Railway's 502 page and stayed on it, 21:10 to 21:37 that
+  night (no wall requests at all in the HTTP log), and with no wall the puck
+  answered out of its own speaker. `public/wall-sw.js` is a service worker
+  that `WallReloadGuard` (`ScreenKeepers.tsx`) installs on the chosen wall
+  only: GET page loads that get no answer or a 502/503/504 are shown a
+  "Hearth is updating" page that reloads itself every 5 s. Nothing is cached.
+  It acts on `isChosenWall()`, not the hook: during hydration the hook says
+  "not the wall", and acting on that unregistered the guard on every load.
+  Other screens unregister it. A wall already stuck on an error page still
+  needs one `loadStartUrl` to pick the guard up.
 - An open screen keeps the build it loaded. Nothing in Hearth reloads it; Next
   does a full page load at the screen's next navigation (build id mismatch), so
   a wall nobody touches stays behind. To see what a screen is running, look at

@@ -6,7 +6,7 @@ import { appConfig, IDLE_HOME_MS, NAV, NIGHT_END, NIGHT_START } from "@/lib/conf
 import type { HouseholdMember } from "@/lib/household";
 import { useHousehold } from "@/components/app/Household";
 import { zonedFields } from "@/lib/calendar/dates";
-import { getPref, setPref, useChosenWall, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
+import { getPref, isChosenWall, setPref, useChosenWall, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
 import {
   clockLabel,
   isScreenOff,
@@ -333,6 +333,48 @@ export function SpeakerKeeper() {
     keepSpeakerAwake(on);
     return () => keepSpeakerAwake(false);
   }, [on]);
+
+  return null;
+}
+
+/** The wall's page-load guard (public/wall-sw.js). */
+const WALL_SW = "/wall-sw.js";
+
+/**
+ * On the wall only: install the page-load guard (public/wall-sw.js), so a
+ * page load that lands while Hearth is restarting for an update, or while the
+ * Wi-Fi is down, shows a quiet "back in a moment" page that keeps trying
+ * instead of the hosting service's error page. Nothing on the wall ever left
+ * that page by itself: on 2026-12-14 it stayed there 27 minutes and the puck
+ * answered out of its own speaker meanwhile. Any other screen takes the guard
+ * away if it ever had it (a tablet that stopped being the wall).
+ */
+export function WallReloadGuard() {
+  const theWall = useChosenWall();
+
+  useEffect(() => {
+    const workers = typeof navigator === "undefined" ? undefined : navigator.serviceWorker;
+    if (!workers) return; // not a secure page, or a browser without them
+    // The stored setting, not `theWall`: during hydration the hook still gives
+    // the server's answer (not the wall), and acting on that took the guard
+    // away on every page load, just as the wall installed it again.
+    if (isChosenWall()) {
+      workers.register(WALL_SW, { scope: "/" }).catch(() => {
+        // Not installed: the wall simply goes on without the guard.
+      });
+      return;
+    }
+    void workers
+      .getRegistrations()
+      .then((all) =>
+        Promise.all(
+          all
+            .filter((r) => (r.active ?? r.waiting ?? r.installing)?.scriptURL.endsWith(WALL_SW))
+            .map((r) => r.unregister()),
+        ),
+      )
+      .catch(() => {});
+  }, [theWall]);
 
   return null;
 }
