@@ -580,6 +580,8 @@ class PuckRun:
         #: How the recording came about, for the hub's turn ("named", "open" or ""): only a
         #: run the bridge began itself says (`StreamRun`).
         self.heard = ""
+        #: The puck answers this one itself and her name, though detected, is not in its words.
+        self.unsure = False
         #: The name detector's score, for a run it started (the record of use).
         self.name_score = 0.0
         #: The words check of the name that began this run, still being made or done:
@@ -843,6 +845,8 @@ class PuckRun:
             fields["name_score"] = round(self.name_score, 2)
         if self.name_confirmed is not None:
             fields["name_in_words"] = self.name_confirmed
+        if self.unsure:
+            fields["unsure"] = True
         audio = pcm_to_wav(bytes(self._pcm)) if self.relay_id is None and self._pcm else None
         # On a thread of its own, and not waited for: the write (a WAV, now and then the old
         # days' deletion) held up the microphone, which arrives on this loop every 32 ms.
@@ -905,7 +909,11 @@ class PuckRun:
         # The wake word was heard by the puck and is not in the recording, but a person who
         # says the name again ("Okay Nabu ... Ember, what's for dinner") shouldn't confuse Claude.
         words = after_name(transcript) if self.heard == "named" else strip_wake(transcript)
-        self.log.info("satellite.heard", chars=len(words), seconds=round(self.endpointer.seconds, 1))
+        # The home server's detector started this recording on hearing her name, but the name
+        # is not in the words: a TV or people talking may have set it off (`turn.py` does the
+        # same for a question a screen answers).
+        self.unsure = self.heard == "named" and bool(words) and not has_name(transcript)
+        self.log.info("satellite.heard", chars=len(words), seconds=round(self.endpointer.seconds, 1), unsure=self.unsure)
         self.log.debug("satellite.heard_words", text=words)
         if not words:
             who.cancel()
@@ -941,12 +949,18 @@ class PuckRun:
                     assert self.speaker is not None
                     self.speaker.say(text)
 
-        # Words heard in the listening after an answer may not be for her: Claude is told so
+        # Words heard in the listening after an answer may not be for her, and neither may
+        # words after a name that speech to text did not write: Claude is told so
         # (`prompt.turn_note`), and the start of the reply is held back until it is known not
-        # to be the pass word.
+        # to be the pass word. Until 2026-12-15 only the first was done here, so with no screen
+        # open every false wake was answered aloud from the puck (15 times on the 14th, while
+        # deploys had the wall away), and so was whatever the room said next.
         held: list[str] | None = None
         if self.heard == "open":
             self.turn["heard"] = "open"
+            held = []
+        elif self.unsure:
+            self.turn["heard"] = "unsure"
             held = []
         self._answering = True
         try:
@@ -1874,7 +1888,8 @@ class Satellite:
 
     async def _on_audio(self, data: bytes, data2: bytes | None = None) -> None:
         """A piece of the microphone. The second channel (no noise suppression: the one the
-        puck's own wake word model hears) is used only to listen for the name."""
+        puck's own wake word model hears) is used only to listen for the name, and only when
+        `ear_both_channels` is on."""
         if self.stream_mode:
             self._last_audio = time.monotonic()
             self.streaming = True
@@ -2318,7 +2333,10 @@ class SatelliteManager:
             from .ear import DEFAULT_EAR_MODEL, NameEar
 
             hearing = ServerHearing(
-                NameEar(config.ear_model or DEFAULT_EAR_MODEL, parts.log, threads=config.ear_threads, threshold=config.ear_threshold or None, looks=config.ear_looks or None),
+                NameEar(
+                    config.ear_model or DEFAULT_EAR_MODEL, parts.log, threads=config.ear_threads, threshold=config.ear_threshold or None,
+                    looks=config.ear_looks or None, both_channels=config.ear_both_channels,
+                ),
                 TurnJudge(parts.log),
             )  # fmt: skip
         self.hearing = hearing

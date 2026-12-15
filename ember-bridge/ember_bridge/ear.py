@@ -15,7 +15,10 @@ is listened for here, by something a microcontroller could not run:
   simulated rooms under noise, music and other voices, plus the family's own recordings)
   says whether the name is in them. About 10 ms of CPU per look.
 * `NameWatch` is one puck's stream: it keeps the last few seconds of sound, looks four times
-  a second while there is anything to hear, and calls back when the name is there.
+  a second while there is anything to hear, and calls back when the name is there. Only the
+  microphone channel with noise suppression decides (`Ear.both_channels`): in the first two
+  days of real use a third of the false wakes scored as her name on the raw channel alone,
+  and every real one on the processed channel.
 * `TurnJudge` says whether a person who has gone quiet has finished or is only pausing
   (pipecat's smart-turn model), so the listening can wait through "um ..." and end quickly
   after a whole question.
@@ -109,6 +112,9 @@ class Ear(Protocol):
     threshold: float
     #: How many looks in a row must be at or above the threshold before the name counts.
     agree: int
+    #: True: the microphone's second channel (no noise suppression) is looked at as well and
+    #: the better of the two scores counts. Optional on a stand-in; False when it is missing.
+    both_channels: bool
 
     def submit(self, windows: list[bytes]) -> "Future[list[float]]":
         """Score windows of `WINDOW_BYTES` of PCM each, off the event loop."""
@@ -119,11 +125,23 @@ class NameEar:
     """The name detector: one per bridge, shared by every puck."""
 
     def __init__(
-        self, weights: str | Path, log: EmberLogger, threads: int = 2, threshold: float | None = None, looks: int | None = None
+        self,
+        weights: str | Path,
+        log: EmberLogger,
+        threads: int = 2,
+        threshold: float | None = None,
+        looks: int | None = None,
+        both_channels: bool = False,
     ) -> None:
         self.weights = Path(weights).expanduser()
         self.log = log
         self.threads = threads
+        #: Whether the channel without noise suppression may decide too (`ear_both_channels`).
+        #: Off since 2026-12-15. Replayed on the processed channel alone, the detector of the
+        #: day fired for all 63 real wakes in the record of 2026-12-13/14 and for 97 of the
+        #: 191 false ones; 58 of those never reached the bar there in any look, so only the
+        #: raw channel can have set them off (wake-word/README.md, "Retrained on the real room").
+        self.both_channels = both_channels
         #: The score at or above which the name was said. None: what the model file says.
         self._threshold = threshold
         self.threshold = threshold if threshold is not None else DEFAULT_THRESHOLD
@@ -175,7 +193,7 @@ class NameEar:
             self.ready = True
             self.log.info(
                 "ear.loaded", model=self.weights.name, whisper=self.whisper, threshold=round(self.threshold, 2), looks=self.agree,
-                seconds=round(time.monotonic() - started, 2),
+                channels=2 if self.both_channels else 1, seconds=round(time.monotonic() - started, 2),
             )  # fmt: skip
 
     def _score(self, windows: list[bytes]) -> list[float]:
@@ -229,7 +247,8 @@ class NameWatch:
         self._loop = loop or asyncio.get_running_loop()
         #: The last seconds of each microphone channel: the processed one, and (when the
         #: firmware sends it) the one without noise suppression that the puck's own wake
-        #: word model listens to.
+        #: word model listens to. The second is kept either way and looked at only when the
+        #: detector says so (`Ear.both_channels`).
         self._ring = bytearray()
         self._ring2 = bytearray()
         #: Bytes of the first channel received in all, and at the last look.
@@ -290,7 +309,7 @@ class NameWatch:
         if not self.enabled or self._busy or self._received > self._gate_until or self._received < self._deaf_until:
             return
         windows = [bytes(self._ring[-WINDOW_BYTES:])]
-        if len(self._ring2) >= WINDOW_BYTES // 2:
+        if getattr(self.ear, "both_channels", False) and len(self._ring2) >= WINDOW_BYTES // 2:
             windows.append(bytes(self._ring2[-WINDOW_BYTES:]))
         self._busy = True
         self.looks += 1

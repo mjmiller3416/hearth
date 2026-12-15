@@ -687,8 +687,25 @@ to filter the family page and the face switch changed nothing visible.
     room's speaker stays quiet. Don't
     widen the words check: with music or talk 5 to 10 dB under the voice the
     family's real "Penelope" is written as her name only about half the time
-    (66 in 68 in a quiet room). The cure is retraining `penelope-ear.npz`
-    with the TV recordings the record now collects as negatives.
+    (66 in 68 in a quiet room).
+  - **False wakes, the cure** (2026-12-15, Mitchell: "still getting a few too
+    many false triggers"). The record's first two days held 191 false wakes
+    against 63 real names (about a hundred a day), scoring as high as the
+    real ones. Three changes: (1) only the microphone channel with noise
+    suppression decides (`ear_both_channels`, off): replayed on it the old
+    network fired for every real name and half the false wakes, so the raw
+    channel alone was setting off a third or more; (2) `penelope-ear.npz` was
+    trained again with the record's own clips (false wakes as "no", the
+    family's real wakes as "yes"): trained with one day and replayed on the
+    other, 11 of 108 and 11 of 83 false wakes are left and one real name in
+    63 is lost; (3) a puck that answers by itself (no wall open) now tells
+    Claude when her name is not in the words, as a wall's turn always did;
+    before, it answered every false wake aloud (15 times on the 14th, during
+    deploys). The recipe is `wake-word/train-ear/room_*.py` +
+    `train_room.py` (README, "Retrained on the real room"; about 20 minutes).
+    Run it again as the record grows; hold a day back to measure, and check
+    `fa_ear.py` / `eval_ear.py` too. The made-by-program tests never showed
+    the real room's false wakes: trust the record's replay over them.
   - **The voice can be changed by asking** (`voice_choices`, names on the
     voice worker separated by commas): "Penelope, change your voice" steps to
     the next and says which one it is; the choice is kept in the bridge's

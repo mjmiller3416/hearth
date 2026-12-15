@@ -428,6 +428,49 @@ def test_without_a_screen_the_puck_says_the_answer_then_streams_again(hub: FakeH
     assert hub.relay_events == [("wall", "wake")] and hub.relayed == []
 
 
+def test_a_false_wake_gets_no_answer_from_a_puck_that_answers_itself(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """The detector heard her name in a TV's talk and no screen is open. Claude is told the
+    name is not in the words and passes: nothing is said. (Until 2026-12-15 this path asked
+    as if the words were hers, and the puck answered the room aloud.)"""
+    puck = FakePuck()
+    hub.relay_screens = 0
+    brain = FakeBrain(lambda words: reply("PASS"))
+    stt = ScriptedStt("we'll be right back after this")
+
+    async def scenario() -> Any:
+        async with serving(streaming(config), puck, brain, stt) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.ERROR)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "passed" and run.unsure
+    assert [turn.get("heard") for turn in brain.turns] == ["unsure"]
+    # Nothing was made to be played, and the puck was told the quiet way.
+    assert puck.fetches == [] and "TTS_END" not in puck.names()
+    assert puck.data(Event.ERROR)["code"] == "stt-no-text-recognized"
+
+
+def test_a_name_that_is_in_the_words_is_answered_as_said_to_her(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    puck = FakePuck()
+    hub.relay_screens = 0
+    brain = FakeBrain(lambda words: reply("It is four o'clock."))
+
+    async def scenario() -> Any:
+        async with serving(streaming(config), puck, brain, ScriptedStt("Penelope, what time is it")) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await puck.say(A_QUESTION)
+            await puck.wait_for(Event.RUN_END)
+            await settled(rig.satellite)
+            return run
+
+    run = asyncio.run(scenario())
+    assert run.outcome == "answered" and not run.unsure
+    assert [turn.get("heard") for turn in brain.turns] == [None]
+
+
 def test_a_tv_that_never_stops_is_not_a_follow_up(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     puck = FakePuck()
     hub.relay_screens = 1

@@ -257,6 +257,7 @@ Added to `~/.config/hearth-ember/config.json`:
 | `follow_up_seconds` | 6 | With `hearing: server`: how long she keeps listening after an answer that asked nothing. 0 turns it off. |
 | `ear_threshold` | from the model file | The detector's bar (a score; 3.0 as trained). Higher = fewer false wakes, more misses. |
 | `ear_looks` | from the model file | How many looks in a row must agree (2 as trained). 1 hears more in loud rooms and wakes by mistake more. |
+| `ear_both_channels` | false | True: the microphone channel without noise suppression may set her off too (the better of the two scores counts). More false wakes; may hear a name the noise suppression smeared. |
 | `ear_model`, `ear_threads` | the file in the repo, 2 | The detector's weights and its CPU threads. |
 | `satellite_audio_url` | none | The address the puck fetches speech from, as the puck sees it. Without it a puck hears nothing. |
 | `satellite_audio_bind` | `127.0.0.1` | Where the bridge listens inside WSL. |
@@ -637,12 +638,15 @@ API. The bridge calls them; nothing else can (the API is encrypted with the puck
 At connect the bridge switches the puck's own wake words off (`listen_for(())`), calls
 `ember_listen`, and keeps the stream alive: no audio for 1.5 seconds means it asks again.
 Both microphone channels arrive (the one with noise suppression, and the one without that
-the puck's own model listens to). On shutdown the bridge calls `ember_hush` and gives the
+the puck's own model listens to); only the first is listened to for the name, unless
+`ear_both_channels` is on. On shutdown the bridge calls `ember_hush` and gives the
 puck its wake word back, so a puck is never left deaf.
 
 **Hearing the name** (`ember_bridge/ear.py`). `NameWatch` keeps the last 6 seconds of the
 stream in memory. While there is any sound, it looks four times a second at the last
-2 seconds of both channels: Whisper base.en's encoder (the bridge already has
+2 seconds of the channel with noise suppression (of both, with `ear_both_channels`, and
+the better score counts: that was the rule until 2026-12-15, and the raw channel alone
+set off a third or more of the false wakes): Whisper base.en's encoder (the bridge already has
 faster-whisper) turns them into features, and a small network trained for this
 (`wake-word/penelope-ear.npz`) scores them. The name counts when two looks in a row score
 at or above the bar. One look takes about 5 ms of one core. A silent room is not looked

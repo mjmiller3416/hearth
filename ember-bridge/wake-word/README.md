@@ -117,8 +117,9 @@ And none of the 1,180 no-name trials fired with the shipped settings.
   test. The independent row is the first network's, which had never heard anyone in the
   family, and it is about the same. The false-wake counts are independent for every row.
 - All of it is recordings mixed by program. None of it is the puck's microphones in the
-  real living room, and the second microphone channel (which the bridge also looks at, and
-  takes the better score of) has not been measured at all.
+  real living room, and the second microphone channel (which the bridge also looked at
+  until 2026-12-15, taking the better score of the two) has not been measured at all.
+  The real room turned out very differently: the next section.
 - Two looks in a row costs about a quarter second and some of the loudest cases (the 5 and
   0 dB columns). It was chosen because a false wake makes her light up, chime and perhaps
   answer people who were not talking to her. `ear_looks: 1` in the bridge's settings is
@@ -140,6 +141,96 @@ scripts, `gen_testset.py` and `eval_mww.py` want `~/hearth-wake-training/venv-mw
 want the bridge's venv (faster-whisper). The test set
 and the family features in that folder are made from the recordings in
 `~/.local/share/hearth-ember/voices` and, like them, never leave this machine.
+
+### Retrained on the real room (2026-12-15)
+
+**What the first two days showed.** The record of real use (`ember_bridge/usage.py`) for
+2026-12-13 and 2026-12-14 holds 259 runs the detector started: 63 where the name is in the
+words, 191 where it isn't (a TV, the family talking to each other, a clatter), 5 that can't
+be told. About a hundred false wakes a day, three for every real one, and their scores
+(3.0 to 5.08) cover the real ones' (3.34 to 4.85): no bar separates them. The network's
+score tops out near 4.6 (label smoothing), so to it these sounds simply were her name.
+None of the made-by-program tests above saw it coming: they count zero.
+
+**Two changes.**
+
+1. **Only the processed microphone channel decides** (`ear_both_channels`, off). The record
+   keeps that channel. Replayed on it, the network of 2026-12-12 fires for 63 of the 63
+   real names and for only 97 of the 191 false wakes, and 58 of those never reach the bar
+   in any look around the trigger (31 never get above 0): only the raw channel (no noise
+   suppression), whose better score counted, can have set those off. So the raw channel
+   was behind a third to a half of the false wakes and was needed for none of the real
+   ones on record.
+2. **The network was trained again with the room in it.** Same network, same data as
+   before, plus three sets cut from the record: the windows around each false wake
+   (1,219, repeated 12 times), the rest of those clips (1,701, 3 times: the room as the
+   puck's microphone hears it), and the windows around each real "Penelope" (315, 10
+   times). The recipe is below.
+
+**How it measures.** The honest test is a network trained with one day's clips and replayed
+on the other day's, read as the stream is (looks a quarter second apart, two in a row at or
+over 3.0; processed channel):
+
+| | real names heard | false wakes repeated |
+| --- | --- | --- |
+| The network of 2026-12-12, live (both channels) | all (they are how the clips came to be) | all 191 |
+| The network of 2026-12-12, replayed on the processed channel | 63 / 63 | 97 / 191 |
+| Trained with the 13th, replayed on the 14th | 21 / 21 | 11 / 108 |
+| Trained with the 14th, replayed on the 13th | 41 / 42 | 11 / 83 |
+
+So on a day it has never heard, about one false wake in eight is left, and the names stay
+but for one. The shipped
+file is trained with both days, so it has no day left to be tested on: replayed on its own
+training clips it hears 63 of 63 and repeats none, which says only that it learned them.
+
+The older tests, for the shipped file against the network of 2026-12-12 (two looks in a
+row at 3.0, as live). Share of the family's 50 recorded names heard:
+
+| | quiet | household 15 / 10 / 5 / 0 dB | music 15 / 10 / 5 / 0 dB | other speech 15 / 10 / 5 / 0 dB |
+| --- | --- | --- | --- | --- |
+| 2026-12-12 | 98 % | 98 / 94 / 88 / 72 | 98 / 98 / 92 / 70 | 96 / 80 / 70 / 30 |
+| 2026-12-15 | 98 % | 94 / 94 / 86 / 68 | 98 / 96 / 94 / 68 | 96 / 78 / 64 / 36 |
+
+False wakes on the long no-name audio: none in 57 minutes of speech, 60 of household
+sounds and 12 of music, as before; one in the 13 minutes of sound-alike words said back to
+back, against none. None of the 1,180 no-name trials fired. So it gives up two to six
+points of the names said under noise, and what it buys is in the table above this one.
+Three more networks trained the same way with other seeds measured within a few points of
+it on the names and fired 0 to 3 times on the two hours of no-name audio (`ear_e`, `ear_g`,
+`ear_h` in the training folder); this one (`ear_f`) fired least. A mining round with the
+new network (`mine.py`, 17 hours) found 30 windows over -1 and one over the bar.
+
+**Read these with care.**
+
+- Two days, one room, one family, mid-December (a TV with Christmas films, school at the
+  table). Sounds it has not met will still set it off; the held-out rows say about how
+  often. Every further day in the record is more to train on: run the recipe again.
+- The replay can't show what the raw channel would do with the new network: that channel
+  is not recorded. It is why the channel was switched off rather than measured.
+- A run's recording opens 1.6 s before the name was heard, so the two looks that fired are
+  0.4 s short at the front. `room_feats.py` borrows that much from the end of the same clip.
+  The old network firing for 63 of 63 real names on such windows says the patch is fair.
+- The labels come from speech to text. A real "Penelope" it could not write would be
+  trained on as "not her name". Clips where that is likely (she answered anyway, or a real
+  name followed within 30 s) are left out, and `room_clips.py --show` prints every label
+  with its words to read through before training.
+
+**To retrain with more days** (from `~/hearth-wake-training/ear`, scripts copied from
+`train-ear/`; about 20 minutes):
+
+1. `room_clips.py ~/.local/share/hearth-ember/usage room` (bridge venv, graphics card)
+   transcribes every clip the detector started and labels it; read `--show room`.
+2. `room_feats.py room` (bridge venv) cuts the windows and runs Whisper's encoder.
+3. `train_room.py data base.en ear_x.npz room <days|all> 12 3 10` (venv-mww). First with
+   the older days only, then `room_replay.py room ear_x.npz` (bridge venv) to see what it
+   does on the newest day; then with `all` for the file to ship.
+4. `fa_ear.py`, `eval_ear.py ... twice` as before; `mine.py` and one more `train_room.py`
+   when the long no-name audio fires more than the last network did.
+5. `save_ear.py ear_x.npz penelope-ear.npz 3.0 2 "<note>"`, the bridge's tests, ship, and
+   restart the bridge.
+
+The room set (`room/clips.json`, `room/windows.npz`) is made of the family's recordings and
+stays in the training folder, like the record itself.
 
 ### When the recording ends, with talk in the room
 

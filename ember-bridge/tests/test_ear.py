@@ -130,14 +130,19 @@ def test_resting_and_switching_off_hear_nothing() -> None:
     assert asyncio.run(scenario()) == ([], [])
 
 
-def test_the_second_channel_is_looked_at_too_and_the_better_score_counts() -> None:
+def test_the_second_channel_decides_only_when_the_detector_says_so() -> None:
     class TwoChannelEar(FakeEar):
+        def __init__(self, both_channels: bool) -> None:
+            super().__init__()
+            self.both_channels = both_channels
+            self.seen = 0
+
         def _score(self, windows: list[bytes]) -> list[float]:
-            self.seen = max(getattr(self, "seen", 0), len(windows))
+            self.seen = max(self.seen, len(windows))
             return super()._score(windows)
 
-    async def scenario() -> tuple[list[float], int]:
-        ear, heard = TwoChannelEar(), []
+    async def scenario(both_channels: bool) -> tuple[list[float], int]:
+        ear, heard = TwoChannelEar(both_channels), []
         watch = NameWatch(ear, heard.append, LOG)
         # The name is only in the second channel (the one without noise suppression).
         sound = quiet(2.5) + talking(0.7) + quiet(1.0)
@@ -145,7 +150,11 @@ def test_the_second_channel_is_looked_at_too_and_the_better_score_counts() -> No
         await feed(watch, sound, other)
         return heard, ear.seen
 
-    assert asyncio.run(scenario()) == ([9.0], 2)
+    # As shipped the raw channel is not looked at: it set her off for a TV and for the room's
+    # talk far more often than it caught a name the processed channel had missed.
+    assert asyncio.run(scenario(False)) == ([], 1)
+    # `ear_both_channels`: the better of the two scores counts.
+    assert asyncio.run(scenario(True)) == ([9.0], 2)
 
 
 def test_the_last_seconds_are_kept_for_the_recording() -> None:

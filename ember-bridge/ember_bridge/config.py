@@ -156,6 +156,11 @@ class Config:
     #: How many looks in a row (a quarter second apart) must agree. 0: what the model file
     #: says. 1 = quickest and hears the most in loud rooms; 2 = far fewer false wakes.
     ear_looks: int = 0
+    #: True: the microphone channel without noise suppression may set her off as well (the
+    #: better score of the two channels counts, as it did until 2026-12-15). It may hear a
+    #: name the noise suppression has smeared, and it is where a third or more of the false
+    #: wakes came from.
+    ear_both_channels: bool = False
     #: CPU threads for the detector (it looks four times a second while there is sound).
     ear_threads: int = 2
     #: How long such a puck keeps listening after an answer that asked nothing, so the next
