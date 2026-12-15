@@ -81,6 +81,8 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "DELETE /api/photos/[id]": "Taking a photo down is done by the person looking at it.",
   "GET /api/photos/import": "The bulk importer's own route (its token, not the wall's).",
   "PUT /api/photos/import/[id]": "The bulk importer's own route (its token, not the wall's).",
+  "GET /api/photos/import/[id]": "The Photos app matching the wall to its library (its token, not the wall's).",
+  "DELETE /api/photos/import/[id]": "The Photos app taking a photo off its wall album (its token, not the wall's).",
   "GET /api/ember/status": "Whether the wall's voice assistant is connected: the wall's own plumbing.",
   "POST /api/ember/turns": "Speaking to the wall's voice assistant. ChatGPT is its own assistant and has the tools directly.",
   "DELETE /api/ember/turns/[id]": "Stopping the wall's voice assistant mid-answer.",

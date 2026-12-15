@@ -2,9 +2,10 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 // Authentication for the bulk photo importer (/api/photos/import…).
 //
-// The importer runs on the home server, not in a paired browser, so it has its
-// own bearer token made for that one job. It can list which photos Hearth has
-// and add photos; it cannot read a photo back, remove one, or touch anything
+// The importer and the Photos app run on the home server, not in a paired
+// browser, so they have their own bearer tokens made for this one job. A token
+// can list which photos Hearth has, add photos, read one back and take one
+// down (without remembering it, unlike "Don't show"); it can't touch anything
 // else. Accepted tokens are SHA-256 digests in HEARTH_PHOTOS_TOKEN_SHA256
 // (comma-separated hex). Unset → the import routes answer 404. Make a token
 // with `node scripts/home-base-token.mjs <out-file>` (the same generator).

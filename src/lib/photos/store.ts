@@ -114,6 +114,25 @@ export function removePhoto(id: string): Promise<boolean> {
   });
 }
 
+/**
+ * Take one photo down without remembering it: the Photos app taking a photo
+ * off its "On the wall" album, which may put it back later. Also forgets an
+ * earlier "Don't show" of that id. False when there was nothing to change.
+ */
+export function forgetPhoto(id: string): Promise<boolean> {
+  return queued(async () => {
+    const index = await readIndex(true);
+    const listed = index.photos.some((p) => p.id === id);
+    if (!listed && !index.removed.includes(id)) return false;
+    await writeDataFile(INDEX, {
+      photos: index.photos.filter((p) => p.id !== id),
+      removed: index.removed.filter((r) => r !== id),
+    } satisfies Index);
+    if (listed) await fs.rm(await photoPath(id), { force: true });
+    return true;
+  });
+}
+
 /** The JPEG bytes of one listed photo, or null. */
 export async function readPhoto(id: string): Promise<Buffer | null> {
   if (!isPhotoId(id)) return null;

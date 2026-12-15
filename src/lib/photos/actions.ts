@@ -1,6 +1,7 @@
 import { fail, noContent, ok, type ActionResult } from "@/lib/action";
 import {
   addPhoto,
+  forgetPhoto,
   idForBytes,
   isPhotoId,
   listPhotos,
@@ -88,5 +89,18 @@ export async function dropPhoto(id: string): Promise<ActionResult> {
 /** GET /api/photos/import : what the importer needs to skip. */
 export async function importState(): Promise<ActionResult> {
   const { photos, removed } = await listPhotos();
-  return ok({ have: photos.map((p) => p.id), removed, max: MAX_PHOTOS });
+  return ok({
+    have: photos.map((p) => p.id),
+    // When each was taken, so the Photos app can match today's wall to its library.
+    taken: Object.fromEntries(photos.map((p) => [p.id, p.takenAt])),
+    removed,
+    max: MAX_PHOTOS,
+  });
+}
+
+/** DELETE /api/photos/import/<id> : the Photos app took it off its wall album. */
+export async function forgetImported(id: string): Promise<ActionResult> {
+  if (!isPhotoId(id)) return fail("Bad photo id.");
+  await forgetPhoto(id);
+  return noContent();
 }

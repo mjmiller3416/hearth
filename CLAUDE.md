@@ -1041,8 +1041,18 @@ are gone; don't reintroduce them. Spec §7 has the direction.
 - The bulk importer is `scripts/import-photos.mjs` (Windows Node, uses the
   `sharp` already in node_modules). It has its own bearer token, digest in
   `HEARTH_PHOTOS_TOKEN_SHA256` (unset = the import routes 404), guarded by
-  `requirePhotosToken`; that token can list ids and add, nothing else. A
-  photo's id is a hash of the resized bytes, so re-running adds nothing new.
+  `requirePhotosToken`. A photo's id is a hash of the resized bytes, so
+  re-running adds nothing new.
+- The Photos app on the home server (D:\Dev\photos, 2026-12-14) owns the wall
+  now: its "On the wall" album is what the frame shows. It has its own token
+  (a second digest in `HEARTH_PHOTOS_TOKEN_SHA256`) and uses the same import
+  routes: `GET /api/photos/import` (ids, `taken` dates, `removed`), `PUT` to
+  add, `GET /api/photos/import/<id>` to read one back (matching today's wall to
+  its library once) and `DELETE /api/photos/import/<id>` when a photo leaves
+  the album. That DELETE doesn't remember the id (`forgetPhoto`), so the album
+  can add it again; "Don't show" on the wall is still remembered, and the
+  Photos app takes those photos out of its album. Photos it didn't put here
+  are left alone.
 - Tapping the photo opens `PhotoViewer` (large, arrows, a strip of all of them,
   and "Don't show", which asks once more before removing).
 - Home: `PhotoFrame` replaces the sky behind the clock when there is at least
