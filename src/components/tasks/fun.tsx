@@ -127,16 +127,16 @@ export function CheerPop({ text, className = "" }: { text: string; className?: s
   );
 }
 
-// Bubbles behind a card: big soft circles and small rings, drifting slowly.
-const BUBBLES: Array<{ left: string; top: string; size: string; ring?: boolean; delay: string; opacity: number }> = [
-  { left: "-6%", top: "-10%", size: "13rem", delay: "0s", opacity: 0.14 },
-  { left: "78%", top: "62%", size: "16rem", delay: "-3s", opacity: 0.12 },
-  { left: "58%", top: "-6%", size: "5rem", delay: "-1.5s", opacity: 0.16 },
-  { left: "88%", top: "14%", size: "2.2rem", ring: true, delay: "-4s", opacity: 0.4 },
-  { left: "6%", top: "78%", size: "3rem", ring: true, delay: "-2s", opacity: 0.35 },
-  { left: "40%", top: "88%", size: "1.4rem", delay: "-5s", opacity: 0.3 },
-  { left: "70%", top: "40%", size: "1rem", delay: "-2.5s", opacity: 0.32 },
-  { left: "24%", top: "4%", size: "1.2rem", ring: true, delay: "-3.5s", opacity: 0.4 },
+// Bubbles behind a card: big soft filled circles, most of each off the card's
+// edges, drifting slowly. Filled and big on purpose (UI handoff, 2026-12-14):
+// the small rings there were looked like unchecked check circles, and they sat
+// on the kids' names and on a room chip. These keep to the corners and edges,
+// away from the header and the controls, and read as light, not as things.
+const BUBBLES: Array<{ left: string; top: string; size: string; delay: string; opacity: number }> = [
+  { left: "-14%", top: "-22%", size: "15rem", delay: "0s", opacity: 0.12 },
+  { left: "74%", top: "66%", size: "18rem", delay: "-3s", opacity: 0.1 },
+  { left: "-10%", top: "82%", size: "9rem", delay: "-2s", opacity: 0.1 },
+  { left: "88%", top: "-12%", size: "7rem", delay: "-4s", opacity: 0.12 },
 ];
 
 /** Soft floating bubbles behind a card's content (the card needs `relative`). */
@@ -154,7 +154,7 @@ export function FunBubbles() {
             height: b.size,
             opacity: b.opacity,
             animationDelay: b.delay,
-            ...(b.ring ? { boxShadow: "inset 0 0 0 0.3rem #ffffff" } : { backgroundColor: "#ffffff" }),
+            backgroundColor: "#ffffff",
           }}
         />
       ))}

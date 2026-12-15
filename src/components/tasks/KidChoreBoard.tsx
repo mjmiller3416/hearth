@@ -256,11 +256,23 @@ function AllDone({ name, color, ink }: { name: string; color: string; ink: strin
   );
 }
 
+/**
+ * Whether the chore cards draw small. Real lists run to ten or more chores a
+ * kid (2026-12-13): past six left on any card (twelve on a kid's own page),
+ * every card's tiles shrink, so two kids' days fit the wall side by side and
+ * read at one size.
+ */
+export function choreBoardsDense(columns: KidChoreColumn[], roomy = false): boolean {
+  const most = Math.max(0, ...columns.map((c) => c.chores.filter((r) => !r.done).length));
+  return most > (roomy ? 12 : 6);
+}
+
 export function KidChoreBoard({
   column,
   onComplete,
   onUndo,
   roomy = false,
+  dense: denseAll,
   className = "",
 }: {
   column: KidChoreColumn;
@@ -268,6 +280,13 @@ export function KidChoreBoard({
   onUndo: (chore: KidChore) => void;
   /** One kid on the whole page (their own lens): more tiles to a row. */
   roomy?: boolean;
+  /**
+   * Smaller tiles and text. The page decides it for every card at once
+   * (`choreBoardsDense`), so two kids side by side get the same size of text
+   * (it was bigger in one column than the other, UI handoff 2026-12-14).
+   * Unset, the card decides from its own list.
+   */
+  dense?: boolean;
   className?: string;
 }) {
   const { kid, chores } = column;
@@ -280,9 +299,7 @@ export function KidChoreBoard({
     chores.map((c) => c.chore.name),
     kid.name.charCodeAt(0) || 0,
   );
-  // Real lists run to ten or more chores a kid (2026-12-13): past six, tiles
-  // shrink so two kids' days fit the wall side by side.
-  const dense = todo.length > (roomy ? 12 : 6);
+  const dense = denseAll ?? choreBoardsDense([column], roomy);
 
   // Cheering along, never scoring: what's left, said brightly.
   const status =

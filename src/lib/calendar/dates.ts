@@ -147,15 +147,27 @@ export function startOfWeek(d: Date): Date {
 }
 
 /**
- * The 6×7 matrix of days for a month grid: the weeks of `anchor`'s month, with
- * leading days from the previous month and trailing days from the next month
- * so every row is full (Phase 1 #6). Always six rows, so the grid never changes
- * height as months change — important for a fixed wall layout.
+ * How many week rows `anchor`'s month needs, Sunday first: 4 (a February that
+ * starts on Sunday), 5 (most months) or 6. A grid that draws only these gives
+ * each day more height than an always-six grid (UI handoff, 2026-12-14).
  */
-export function monthMatrix(anchor: Date): Date[] {
+export function monthRows(anchor: Date): number {
+  const first = startOfMonth(anchor);
+  const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  return Math.ceil((first.getDay() + days) / 7);
+}
+
+/**
+ * The matrix of days for a month grid: the weeks of `anchor`'s month, with
+ * leading days from the previous month and trailing days from the next month
+ * so every row is full (Phase 1 #6). `rows` defaults to six, so a grid that
+ * passes nothing never changes height as months change; pass
+ * `monthRows(anchor)` for only the weeks the month touches.
+ */
+export function monthMatrix(anchor: Date, rows = 6): Date[] {
   const first = startOfMonth(anchor);
   const gridStart = startOfWeek(first);
-  return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
+  return Array.from({ length: rows * 7 }, (_, i) => addDays(gridStart, i));
 }
 
 /** The seven days of the week containing `anchor`, Sunday first. */

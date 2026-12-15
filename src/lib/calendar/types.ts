@@ -62,6 +62,13 @@ export interface CalendarEvent {
    */
   defaultMemberKey: string | null;
   /**
+   * For an UNTAGGED event on a grown-up's calendar whose title names kids
+   * ("Ollie dentist"): those kids' member keys (`calendar/about.ts`). They
+   * decide its colors and faces, and their lens shows it. Absent otherwise.
+   * Presentation only: never written back, and edits still start from the owner.
+   */
+  aboutKeys?: string[];
+  /**
    * Ordered band colors (palette slugs), resolved server-side by
    * `resolveEventColors`. One entry for a solid chip; two or three for bands;
    * four or more collapse to the "everyone" treatment in the chip. Always at

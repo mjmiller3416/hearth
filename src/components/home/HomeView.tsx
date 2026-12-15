@@ -17,17 +17,20 @@ import { eventsForLens } from "@/components/calendar/CalendarView";
 import { useEventSheets } from "@/components/calendar/EventSheets";
 import { useTimeZone } from "@/components/common/TimeZone";
 import { FidgetTile } from "@/components/fidgets/FidgetTile";
+import { KidsToday } from "@/components/home/KidsToday";
+import { NextLine, RightNow } from "@/components/home/RightNow";
+import { MusicTile } from "@/components/music/MusicTile";
+import { agoLabel, LEVEL_DOT, NotificationsTile } from "@/components/office/NotificationsTile";
 import { HeaderCountdown } from "@/components/layout/HeaderCountdown";
 import { MealCardPanel, MealMeta } from "@/components/meals/MealCardPanel";
 import { CookedButton } from "@/components/meals/MealTile";
 import { MealImage } from "@/components/meals/mealVisuals";
-import { OfficeTile } from "@/components/office/OfficeTile";
 import { PhotoFrame } from "@/components/photos/PhotoFrame";
 import { SchoolDay } from "@/components/schedule/SchoolDay";
 import { AddItemBar, ShoppingItems } from "@/components/shopping/ShoppingPanel";
-import { KidChoreList } from "@/components/tasks/ChoreList";
 import { CleanTask } from "@/components/tasks/CleanSession";
-import { TadaTile } from "@/components/tasks/TadaTile";
+import { KidChoreBoard } from "@/components/tasks/KidChoreBoard";
+import { TadaNext } from "@/components/tasks/TadaTile";
 import { Button } from "@/components/ui/Button";
 import { WeatherLine, WeatherTile } from "@/components/weather/Weather";
 import { AsOf, SourceGate, Tile } from "@/components/ui/Tile";
@@ -36,6 +39,7 @@ import {
   useCleanSession,
   useKidsChores,
   useMealPlan,
+  useOfficeNotifications,
   usePhotos,
   useSchoolWeek,
   useShoppingList,
@@ -60,30 +64,33 @@ import {
 import type { CalendarEvent } from "@/lib/calendar/types";
 import { planDay, tonightsMeal } from "@/lib/spoon/format";
 import type { PlannedMeal } from "@/lib/spoon/types";
-import { isoDate, mondayOf, toMinutes } from "@/lib/tandem/week";
+import type { ScheduleActivity } from "@/lib/tandem/types";
+import { isoDate, mondayOf, schoolTitle, toMinutes } from "@/lib/tandem/week";
 import { Pager } from "@/components/ui/Pager";
 import { dateFormat } from "@/lib/intl";
 
 // Home: the screen the wall rests on, and where every phone opens.
 //
-// It is laid out like a picture frame rather than a dashboard. On a wide
-// screen the left third is the clock over a family photo that changes slowly,
-// with tonight's dinner beneath it (with no photos yet, the clock sits on the
-// sky and dinner is the big picture). The rest is a handful of tiles, each its own
-// color: the calendar (with the month beside it), the kids' chores, school,
-// the cleaning session, the weather and the shopping list. Everything is live and the
-// everyday actions are right there: check off a chore, finish a cleaning task,
-// open tonight's recipe, add to the list, add an event.
+// The family view (nobody selected) is laid out like a picture frame rather
+// than a dashboard. On a wide screen the left third is the clock over a family
+// photo that changes slowly, with tonight's dinner beneath it (with no photos
+// yet, the clock sits on the sky and dinner is the big picture). The rest is a
+// handful of tiles, each its own color: the calendar (with the month beside
+// it), the kids' chores as one row each, cleaning, school, the weather and the
+// shopping list. Everything is live and the everyday actions are right there.
 //
 // Each tile is its own source with its own loading, not-connected and stale
 // states, so one app being down never blanks the rest (spec §6.2).
 //
-// Who's looking shapes it. Nobody selected: the whole family's day, the wall's
-// resting view. A kid: their school day, their chores, their events and a
-// tray of fidgets in their own color. A parent: the family's events, the kids'
-// progress, dinner and the list, plus what is theirs alone: for the adult who
-// runs the cleaning session, her next task with her Tada! wins around it; for
-// Mitchell, his Office at a glance.
+// Under a lens it is that person's page (spec §4.0, 2026-12-14 handoff): the
+// scene takes their color and the left third becomes their Right now panel
+// (RightNow.tsx: greeting, clock, ONE next thing, dinner). Then
+//   a kid       their chore board (the one from Chores) and today at school;
+//               fidgets are a button in the wide bar, a tile on a phone.
+//   Mitchell    calendar and Mission Control's notifications, weather (with
+//               the next two days) and music (`lens.office`).
+//   Maryann     her Tada! task and wins in the panel; her calendar, the kids'
+//               chores in a row each, and the shopping list (`lens.cleans`).
 //
 // A phone shows the same things top to bottom in one scrolling column.
 
@@ -115,6 +122,7 @@ export function HomeView() {
   const list = useShoppingList();
   const weather = useWeather();
   const photos = usePhotos();
+  const notes = useOfficeNotifications(Boolean(lens?.office));
 
   const events = eventsForLens(calendar.events, lens?.key ?? null);
   const sheets = useEventSheets({ calendar, events, now: clock });
@@ -147,6 +155,16 @@ export function HomeView() {
   }
   const isOver = (e: CalendarEvent) =>
     instant !== null && !e.allDay && parseBoundary(e.end).getTime() <= instant.getTime();
+  const dayName = (date: Date) =>
+    date.getTime() === addDays(now, 1).getTime() ? "Tomorrow" : dayPanelTitle(date);
+
+  // The person's next event: the rest of today, else the next day with one.
+  const laterToday = todayEvents.find((e) => !isOver(e));
+  const nextEvent: { label: string; event: CalendarEvent } | null = laterToday
+    ? { label: "Today", event: laterToday }
+    : upcoming[0]
+      ? { label: dayName(upcoming[0].date), event: upcoming[0].event }
+      : null;
 
   const agendaTile = (
     <Tile
@@ -155,7 +173,9 @@ export function HomeView() {
       title={lens ? `${lens.name}'s calendar` : "Calendar"}
       icon={CalendarDays}
       href="/calendar"
-      className="wide:min-w-0 wide:flex-[7]"
+      // A kid's page on a wide screen has no calendar tile: their next event
+      // is in the Right now panel, and Calendar is one tap away in the dock.
+      className={`wide:min-w-0 wide:flex-[7] ${isKid ? "wide:hidden" : ""}`}
       bodyClassName="flex gap-6 wide:overflow-hidden"
       stamp={<AsOf isStale={calendar.state.isStale} lastUpdated={calendar.state.lastUpdated} />}
       action={
@@ -199,11 +219,7 @@ export function HomeView() {
             const newDay = i === 0 || upcoming[i - 1].date.getTime() !== date.getTime();
             return (
               <div key={event.id} className="page-keep">
-                {newDay && (
-                  <DayLabel className="mt-3">
-                    {date.getTime() === addDays(now, 1).getTime() ? "Tomorrow" : dayPanelTitle(date)}
-                  </DayLabel>
-                )}
+                {newDay && <DayLabel className="mt-3">{dayName(date)}</DayLabel>}
                 <EventRow event={event} members={calendar.members} now={now} onOpen={sheets.openEvent} />
               </div>
             );
@@ -211,8 +227,8 @@ export function HomeView() {
           </Pager>
         </div>
 
-        {/* The month beside the agenda, on a wide screen under the family view. */}
-        {!isKid && clock && (
+        {/* The month beside the agenda, on a wide screen, on the family view. */}
+        {lens === null && clock && (
           <MiniMonth
             now={now}
             events={events}
@@ -229,9 +245,10 @@ export function HomeView() {
   const schoolKids = (school.data?.kids ?? []).filter(
     (k) => !lens?.tandemChild || k.child === lens.tandemChild,
   );
-  const schoolToday = (school.data?.activities ?? []).filter(
-    (a) => a.day === todayIso && (!lens?.tandemChild || a.child === lens.tandemChild),
+  const schoolWeek = (school.data?.activities ?? []).filter(
+    (a) => !lens?.tandemChild || a.child === lens.tandemChild,
   );
+  const schoolToday = schoolWeek.filter((a) => a.day === todayIso);
   // When a kid is looking the whole day shows. Otherwise only what's still
   // ahead, and once the last block is over the tile steps aside for the evening.
   const schoolAhead = schoolToday.some((a) => toMinutes(a.end) > nowMinutes);
@@ -248,7 +265,7 @@ export function HomeView() {
       icon={Backpack}
       watermark={Backpack}
       href="/school"
-      className="wide:min-w-0 wide:flex-1"
+      className={isKid ? "wide:min-w-0 wide:flex-[2]" : "wide:min-w-0 wide:flex-1"}
       bodyClassName="flex flex-col"
       stamp={<AsOf isStale={school.isStale} lastUpdated={school.lastUpdated} />}
     >
@@ -272,89 +289,77 @@ export function HomeView() {
   ) : null;
 
   // ── Chores ─────────────────────────────────────────────────────────────────
-  const columns =
-    isKid && lens?.tadaId ? chores.columns.filter((c) => c.kid.id === lens.tadaId) : chores.columns;
-  const choresTile = (
-    <Tile
-      key="chores"
-      tone="grape"
-      title={isKid ? "My chores" : "Chores"}
-      icon={ListChecks}
-      watermark={ListChecks}
-      href="/chores"
-      className={isKid ? "wide:min-w-0 wide:flex-1" : "wide:min-w-0 wide:flex-[5]"}
-      bodyClassName="flex flex-col"
-      stamp={<AsOf isStale={chores.state.isStale} lastUpdated={chores.state.lastUpdated} />}
-    >
-      <Pager label="Chore pages">
-        <SourceGate
-          state={chores.state}
-          configured={chores.configured}
-          app="Tada!"
-          what="The kids' chores"
-          compact
-        >
-          {columns.length === 0 ? (
+  // Everyone but a kid sees one compact row per kid (who, a ring, "6 of 11");
+  // a kid's own page has their whole board, the one from the Chores page.
+  const kidColumn = isKid && lens?.tadaId ? (chores.columns.find((c) => c.kid.id === lens.tadaId) ?? null) : null;
+  const choresTile =
+    isKid && kidColumn ? (
+      <KidChoreBoard
+        key="chores"
+        column={kidColumn}
+        className="min-h-[24rem] wide:min-h-0 wide:min-w-0 wide:flex-[3]"
+        onComplete={(chore) => chores.complete(kidColumn.kid.id, chore)}
+        onUndo={(chore) => chores.undo(kidColumn.kid.id, chore)}
+      />
+    ) : (
+      <Tile
+        key="chores"
+        tone="grape"
+        title={isKid ? "My chores" : "Kids' chores"}
+        icon={ListChecks}
+        watermark={isKid ? ListChecks : undefined}
+        href="/chores"
+        className={isKid ? "wide:min-w-0 wide:flex-[3]" : "wide:min-w-0 wide:shrink-0"}
+        bodyClassName="flex flex-col"
+        stamp={<AsOf isStale={chores.state.isStale} lastUpdated={chores.state.lastUpdated} />}
+      >
+        <SourceGate state={chores.state} configured={chores.configured} app="Tada!" what="The kids' chores" compact>
+          {isKid ? (
             <p className="py-2 text-body text-fg-soft">No chores set up.</p>
           ) : (
-            <div
-              className="grid gap-x-6 gap-y-5"
-              style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr))" }}
-            >
-              {columns.map((col) => (
-                <KidChoreList
-                  key={col.kid.id}
-                  column={col}
-                  onComplete={(chore) => chores.complete(col.kid.id, chore)}
-                  onUndo={(chore) => chores.undo(col.kid.id, chore)}
-                />
-              ))}
-            </div>
+            <KidsToday columns={chores.columns} />
           )}
         </SourceGate>
-      </Pager>
-    </Tile>
-  );
+      </Tile>
+    );
 
   // ── Cleaning: the one next task (never a list, spec D4) ────────────────────
-  // On her own page it is the Tada! tile: the same task, with her wins around it.
-  const showClean = lens === null || lens.cleans;
-  const cleanTile = lens?.cleans ? (
-    <TadaTile key="tada" session={clean} className="wide:min-w-0 wide:flex-1" />
-  ) : showClean ? (
-    <Tile
-      key="clean"
-      tone="ocean"
-      title="Cleaning"
-      icon={Sparkles}
-      watermark={Sparkles}
-      href="/chores?view=clean"
-      className="wide:min-w-0 wide:flex-1"
-      bodyClassName="flex flex-col justify-center"
-      stamp={<AsOf isStale={clean.state.isStale} lastUpdated={clean.state.lastUpdated} />}
-    >
-      <SourceGate
-        state={clean.state}
-        configured={clean.configured}
-        app="Tada!"
-        what="The cleaning session"
-        rows={2}
-        compact
+  // On her own page the task is in her Right now panel instead.
+  const cleanTile =
+    lens === null ? (
+      <Tile
+        key="clean"
+        tone="ocean"
+        title="Cleaning"
+        icon={Sparkles}
+        watermark={Sparkles}
+        href="/chores?view=clean"
+        className="wide:min-h-0 wide:min-w-0 wide:flex-1"
+        bodyClassName="flex flex-col justify-center"
+        stamp={<AsOf isStale={clean.state.isStale} lastUpdated={clean.state.lastUpdated} />}
       >
-        <CleanTask session={clean} compact />
-      </SourceGate>
-    </Tile>
-  ) : null;
+        <SourceGate
+          state={clean.state}
+          configured={clean.configured}
+          app="Tada!"
+          what="The cleaning session"
+          rows={2}
+          compact
+        >
+          <CleanTask session={clean} compact />
+        </SourceGate>
+      </Tile>
+    ) : null;
 
   // ── Shopping: a paper list, like the one on the fridge ─────────────────────
-  const shoppingTile = !isKid ? (
+  const shoppingTile = (
     <Tile
       key="shopping"
       tone="paper"
       title="Shopping list"
       icon={ShoppingBasket}
       href="/kitchen?tab=shopping"
-      className="wide:min-w-0 wide:flex-1"
+      className="wide:min-h-0 wide:min-w-0 wide:flex-1"
       bodyClassName="flex flex-col"
       stamp={<AsOf isStale={list.state.isStale} lastUpdated={list.state.lastUpdated} />}
     >
@@ -372,39 +377,102 @@ export function HomeView() {
         </SourceGate>
       </Pager>
     </Tile>
-  ) : null;
+  );
 
-  // ── Fidgets: something to do with your hands, on a kid's own page ──────────
+  // ── Fidgets: a phone's kid page only (the wide bar has a button for them) ──
   // Keyed by the kid, so each gets a fresh tray in their own color.
   const fidgetTile =
     isKid && lens ? (
-      <FidgetTile key={`fidgets-${lens.key}`} member={lens} className="wide:min-w-0 wide:flex-[5]" />
+      <FidgetTile key={`fidgets-${lens.key}`} member={lens} className="wide:hidden" />
     ) : null;
 
-  // ── The Office: Mitchell's staff at a glance, on his page only ─────────────
-  const officeTile = lens?.office ? <OfficeTile key="office" className="wide:min-w-0 wide:flex-1" /> : null;
+  // ── Weather: the hours ahead (and, on Mitchell's page, the next two days).
+  // On the family view it takes the school tile's place once school is over;
+  // the line under the clock shows only while this tile doesn't.
+  const weatherTile = lens?.office ? (
+    <WeatherTile key="weather" state={weather} days={2} className="wide:min-w-0 wide:flex-1" />
+  ) : !isKid && !schoolTile ? (
+    <WeatherTile key="weather" state={weather} className="wide:min-w-0 wide:flex-1" />
+  ) : null;
 
-  // ── Weather: the hours ahead, in the school tile's place once school is
-  // over (or on a day with none). The line under the clock is always there.
-  const weatherTile =
-    !isKid && !schoolTile ? (
-      <WeatherTile key="weather" state={weather} className="wide:min-w-0 wide:flex-1" />
-    ) : null;
+  // ── The one next thing, for the Right now panel ────────────────────────────
+  const eventNext = nextEvent ? (
+    <div>
+      <p className="mb-1 px-2 text-small font-semibold text-fg-soft">{nextEvent.label}</p>
+      <EventRow event={nextEvent.event} members={calendar.members} now={now} onOpen={sheets.openEvent} />
+    </div>
+  ) : (
+    <NextLine title="Nothing on the calendar" detail="Nothing in the next week." />
+  );
 
-  // Two rows of tiles on a wide screen; a phone stacks them in this order. A
-  // kid's day leads with what a kid needs first: school and chores, then their
-  // calendar and the fidgets.
-  const rows: ReactNode[][] = isKid
-    ? [
-        [schoolTile, choresTile],
-        [agendaTile, fidgetTile],
-      ]
-    : [
-        [agendaTile, choresTile],
-        [schoolTile, weatherTile, cleanTile, officeTile, shoppingTile],
-      ];
+  let next: ReactNode = eventNext;
+  if (isKid) {
+    const schoolNow = kidSchoolNext(schoolWeek, todayIso, nowMinutes);
+    next = (
+      <div className="space-y-4">
+        {schoolNow && <NextLine {...schoolNow} />}
+        {nextEvent ? eventNext : !schoolNow ? <NextLine title="Nothing coming up" detail="A free week!" /> : null}
+      </div>
+    );
+  } else if (lens?.cleans) {
+    next = <TadaNext session={clean} />;
+  } else if (lens?.office) {
+    // The newest notification that wants him, else his next event.
+    const note = (notes.data?.notifications ?? []).find((n) => n.level !== "info");
+    next = note ? (
+      <div data-no-usage>
+        <NextLine
+          eyebrow={`${note.level === "urgent" ? "Urgent" : "Needs you"} · ${agoLabel(note.at, instant)}`}
+          marker={<span className={`size-3 shrink-0 rounded-full ${LEVEL_DOT[note.level]}`} aria-hidden />}
+          title={note.title}
+          detail={note.body}
+        />
+      </div>
+    ) : (
+      eventNext
+    );
+  }
 
-  const greeting = !clock ? "Hello" : lens ? `${lens.name}'s day` : greetingFor(now);
+  // Wide rows; a phone stacks the same tiles in this order. Kept null-free
+  // below with `filter`.
+  const notificationsTile = lens?.office ? (
+    <NotificationsTile key="notes" feed={notes} className="wide:flex-[6]" />
+  ) : null;
+  const musicTile = lens?.office ? <MusicTile key="music" className="wide:min-w-0 wide:flex-1" /> : null;
+
+  let rows: ReactNode[][];
+  if (isKid) {
+    rows = [[choresTile, schoolTile, agendaTile, fidgetTile]];
+  } else if (lens?.office) {
+    rows = [
+      [agendaTile, notificationsTile],
+      [weatherTile, musicTile],
+    ];
+  } else if (lens?.cleans) {
+    rows = [
+      [
+        agendaTile,
+        <div key="side" className="flex flex-col gap-4 wide:min-h-0 wide:min-w-0 wide:flex-[5] wide:gap-5">
+          {choresTile}
+          {shoppingTile}
+        </div>,
+      ],
+    ];
+  } else {
+    // The family view (and any other adult's page).
+    rows = [
+      [
+        agendaTile,
+        <div key="side" className="flex flex-col gap-4 wide:min-h-0 wide:min-w-0 wide:flex-[5] wide:gap-5">
+          {choresTile}
+          {cleanTile ?? shoppingTile}
+        </div>,
+      ],
+      [schoolTile, weatherTile, cleanTile ? shoppingTile : null],
+    ];
+  }
+
+  const greeting = !clock ? "Hello" : greetingFor(now);
 
   // ── Family photos: the picture behind the clock ────────────────────────────
   const photoList = photos.data?.photos ?? [];
@@ -415,7 +483,7 @@ export function HomeView() {
   };
 
   // The greeting, the time, the date and the weather: on the sky, or laid over
-  // the photo.
+  // the photo. The weather line steps aside while its tile is showing.
   const clockface = (
     <>
       <p className="font-display text-lead font-medium text-fg-soft wide:text-big">{greeting}</p>
@@ -425,39 +493,56 @@ export function HomeView() {
           ? dateFormat({ weekday: "long", month: "long", day: "numeric" }).format(now)
           : " "}
       </p>
-      <WeatherLine weather={weather.data} className="mt-2 wide:mt-3" />
+      {!weatherTile && <WeatherLine weather={weather.data} className="mt-2 wide:mt-3" />}
     </>
   );
 
+  const tonight = plan.configured ? tonightsMeal(plan.meals, now) : null;
+
   return (
     <div className="flex flex-col gap-4 px-4 pb-4 wide:h-full wide:flex-row wide:gap-6 wide:px-7 wide:pb-1 wide:pt-6">
-      {/* The left side: the clock over a family photo (or over the sky when
-          there are none yet), and tonight's dinner. */}
-      <div className="relative flex flex-col gap-4 wide:min-h-0 wide:w-[31%] wide:shrink-0 wide:gap-5">
-        {hasPhotos ? (
-          <>
-            <PhotoFrame
-              photos={photoList}
-              daySeed={todayIso}
-              onRemove={removePhoto}
-              className="min-h-[25rem] wide:min-h-0 wide:flex-1"
-            >
-              {clockface}
-            </PhotoFrame>
-            <HeaderCountdown className="wide:hidden" />
-            <DinnerFeature plan={plan} now={now} showLater={false} onOpen={setOpenMeal} compact />
-          </>
-        ) : (
-          <>
-            <Orb hour={clock ? now.getHours() + now.getMinutes() / 60 : 12} />
-            <div className="relative px-1 pt-1 wide:px-2 wide:pt-0">
-              {clockface}
-              <HeaderCountdown className="mt-3 wide:hidden" />
-            </div>
-            <DinnerFeature plan={plan} now={now} showLater={!isKid} onOpen={setOpenMeal} />
-          </>
-        )}
-      </div>
+      {lens ? (
+        // A personal page: Right now, in their color.
+        <RightNow
+          member={lens}
+          greeting={clock ? `${greetingFor(now)}, ${lens.name}` : `Hello, ${lens.name}`}
+          instant={instant}
+          timeZone={timeZone}
+          weather={weather.data}
+          next={next}
+          dinner={tonight}
+          onOpenDinner={isKid ? undefined : setOpenMeal}
+          className="wide:w-[31%] wide:shrink-0"
+        />
+      ) : (
+        /* The family view: the clock over a family photo (or over the sky when
+           there are none yet), and tonight's dinner. */
+        <div className="relative flex flex-col gap-4 wide:min-h-0 wide:w-[31%] wide:shrink-0 wide:gap-5">
+          {hasPhotos ? (
+            <>
+              <PhotoFrame
+                photos={photoList}
+                daySeed={todayIso}
+                onRemove={removePhoto}
+                className="min-h-[25rem] wide:min-h-0 wide:flex-1"
+              >
+                {clockface}
+              </PhotoFrame>
+              <HeaderCountdown className="wide:hidden" />
+              <DinnerFeature plan={plan} now={now} showLater={false} onOpen={setOpenMeal} compact />
+            </>
+          ) : (
+            <>
+              <Orb hour={clock ? now.getHours() + now.getMinutes() / 60 : 12} />
+              <div className="relative px-1 pt-1 wide:px-2 wide:pt-0">
+                {clockface}
+                <HeaderCountdown className="mt-3 wide:hidden" />
+              </div>
+              <DinnerFeature plan={plan} now={now} showLater onOpen={setOpenMeal} />
+            </>
+          )}
+        </div>
+      )}
 
       {/* The tiles. */}
       <div className="flex flex-col gap-4 wide:min-h-0 wide:min-w-0 wide:flex-1 wide:gap-5">
@@ -465,10 +550,10 @@ export function HomeView() {
           <div
             key={i}
             className={`flex flex-col gap-4 wide:min-h-0 wide:flex-row wide:gap-5 ${
-              i === 0 ? "wide:flex-[11]" : "wide:flex-[9]"
+              rows.length === 1 ? "wide:flex-1" : i === 0 ? "wide:flex-[11]" : "wide:flex-[9]"
             }`}
           >
-            {row}
+            {row.filter(Boolean)}
           </div>
         ))}
       </div>
@@ -488,6 +573,54 @@ export function HomeView() {
       )}
     </div>
   );
+}
+
+/** "9:00 AM" from a 24h "HH:MM". */
+function clockLabel(time: string): string {
+  const minutes = toMinutes(time);
+  const h = Math.floor(minutes / 60);
+  return `${h % 12 || 12}:${String(minutes % 60).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
+/**
+ * A kid's school, as their Right now panel says it: the class they are in, or
+ * the next one; once the last is over, "School's done" and tomorrow's first
+ * class (when this week's schedule has tomorrow). Null on a day with no school.
+ */
+function kidSchoolNext(
+  schedule: ScheduleActivity[],
+  todayIso: string,
+  nowMinutes: number,
+): { eyebrow: string; title: string; detail?: string } | null {
+  const byStart = (a: ScheduleActivity, b: ScheduleActivity) => toMinutes(a.start) - toMinutes(b.start);
+  // A canceled class is never "now" or "next"; titles lose "LiveLesson" and the like.
+  const week = schedule
+    .filter((a) => !schoolTitle(a).canceled)
+    .map((a) => ({ ...a, name: schoolTitle(a).title }));
+  const today = week.filter((a) => a.day === todayIso).sort(byStart);
+  if (today.length === 0) return null;
+  const current = today.find((a) => toMinutes(a.start) <= nowMinutes && toMinutes(a.end) > nowMinutes);
+  if (current) return { eyebrow: "In class now", title: current.name, detail: `Until ${clockLabel(current.end)}` };
+  const nextClass = today.find((a) => toMinutes(a.start) > nowMinutes);
+  if (nextClass) return { eyebrow: "Next class", title: nextClass.name, detail: `At ${clockLabel(nextClass.start)}` };
+  const laterDays = [...new Set(week.map((a) => a.day))].filter((d) => d > todayIso).sort();
+  const tomorrowFirst = laterDays.length
+    ? week.filter((a) => a.day === laterDays[0]).sort(byStart)[0]
+    : undefined;
+  const isTomorrow = laterDays[0] === isoDate(addDays(parseIsoDay(todayIso), 1));
+  return tomorrowFirst
+    ? {
+        eyebrow: "School's done",
+        title: tomorrowFirst.name,
+        detail: `${isTomorrow ? "Tomorrow" : "Next school day"} at ${clockLabel(tomorrowFirst.start)}`,
+      }
+    : { eyebrow: "School's done", title: "School's done for the week" };
+}
+
+/** A "YYYY-MM-DD" as a local midnight. */
+function parseIsoDay(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
 }
 
 function greetingFor(now: Date): string {
@@ -620,7 +753,9 @@ function DinnerFeature({
       </button>
 
       <span className="pointer-events-none absolute left-4 top-4 rounded-full bg-black/35 px-3.5 py-1.5 text-tiny font-bold uppercase leading-none tracking-[0.12em] text-white wide:left-5 wide:top-5">
-        {planDay(tonight.scheduledDate, now).label === "Tonight"
+        {/* Enchanted Spoon's planner sets no dates, so the first meal waiting
+            ("Up next") is tonight's; only a dated meal on another day says so. */}
+        {[null, 0].includes(planDay(tonight.scheduledDate, now).offset)
           ? "Tonight's dinner"
           : `Dinner · ${planDay(tonight.scheduledDate, now).label}`}
       </span>
@@ -684,8 +819,14 @@ function MiniMonth({
   onDay: (date: Date) => void;
   className?: string;
 }) {
-  const days = monthMatrix(now);
   const month = now.getMonth();
+  // Six weeks always fit any month; a week wholly in the next month is left
+  // off, so a month that fits in five shows five.
+  const all = monthMatrix(now);
+  const days = all.filter((_, i) => {
+    const week = Math.floor(i / 7) * 7;
+    return all.slice(week, week + 7).some((d) => d.getMonth() === month);
+  });
   return (
     <div className={className}>
       <p className="mb-2 text-center font-display text-lead font-medium text-fg">{monthTitle(now)}</p>

@@ -7,6 +7,7 @@ import {
   Clock,
   Flame,
   Gauge,
+  Lightbulb,
   type LucideIcon,
   Salad,
   Timer,
@@ -15,9 +16,11 @@ import {
   X,
 } from "lucide-react";
 import type { CardRecipe, Ingredient, MealCard, MealCardPayload } from "@/lib/spoon/types";
-import { Button, IconButton } from "@/components/ui/Button";
+import { Button, IconButton, Segmented } from "@/components/ui/Button";
 import { EmptyState, Loading } from "@/components/ui/Tile";
+import { Pager } from "@/components/ui/Pager";
 import { Sheet, SheetBody, SheetFooter } from "@/components/ui/Sheet";
+import { categoryLabel, unitLabel } from "@/lib/spoon/format";
 import { useIdleHold } from "@/hooks/useIdleReset";
 import { FoodGlyph, mealTone, type MealTone } from "./mealVisuals";
 
@@ -27,40 +30,48 @@ import { FoodGlyph, mealTone, type MealTone } from "./mealVisuals";
 // in its planner. Read-only (D6) but for "Mark as cooked"; planning stays in
 // Enchanted Spoon.
 
-/** "1 lb", "3 cloves"; plain numbers (JS already drops a trailing .0). */
+/** "1 lb", "3 cloves", "2 tbsp"; plain numbers (JS already drops a trailing .0). */
 function formatQuantity(quantity: number | null, unit: string | null): string {
-  if (quantity == null) return unit ?? "";
-  return unit ? `${quantity} ${unit}` : String(quantity);
+  const u = unit ? unitLabel(unit) : null;
+  if (quantity == null) return u ?? "";
+  return u ? `${quantity} ${u}` : String(quantity);
 }
 
 // Ingredients are grouped by aisle, the way a shopping list reads. Known
 // categories sort in a sensible kitchen order; anything else falls to the end.
+// Enchanted Spoon sends lowercase slugs ("oils-and-vinegars"), so groups are
+// keyed on the slug and labeled with `categoryLabel`.
 const CATEGORY_ORDER = [
-  "Produce",
-  "Meat",
-  "Seafood",
-  "Dairy",
-  "Bakery",
-  "Bread",
-  "Pasta",
-  "Canned",
-  "Frozen",
-  "Pantry",
-  "Spices",
-  "Other",
+  "produce",
+  "meat",
+  "seafood",
+  "dairy",
+  "bakery",
+  "bread",
+  "pasta",
+  "canned",
+  "frozen",
+  "pantry",
+  "oils and vinegars",
+  "spices",
+  "other",
 ];
 
 function groupIngredients(ingredients: Ingredient[]): Array<{ category: string; items: Ingredient[] }> {
   const byCategory = new Map<string, Ingredient[]>();
   for (const ing of ingredients) {
-    const category = ing.category?.trim() || "Other";
+    const category = categoryLabel(ing.category?.trim() || "other");
     const bucket = byCategory.get(category);
     if (bucket) bucket.push(ing);
     else byCategory.set(category, [ing]);
   }
-  const known = CATEGORY_ORDER.filter((c) => byCategory.has(c));
-  const extra = [...byCategory.keys()].filter((c) => !CATEGORY_ORDER.includes(c)).sort();
-  return [...known, ...extra].map((category) => ({ category, items: byCategory.get(category)! }));
+  const rank = (label: string) => {
+    const i = CATEGORY_ORDER.indexOf(label.toLowerCase());
+    return i === -1 ? CATEGORY_ORDER.length - 1 : i;
+  };
+  return [...byCategory.keys()]
+    .sort((a, b) => rank(a) - rank(b) || (a === "Other" ? 1 : b === "Other" ? -1 : a.localeCompare(b)))
+    .map((category) => ({ category, items: byCategory.get(category)! }));
 }
 
 function SectionHeader({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
@@ -94,96 +105,181 @@ function Stats({ recipe }: { recipe: CardRecipe }) {
   );
 }
 
+/**
+ * A recipe's name, its "Side" badge, its stats and its description. The name
+ * is left off when it only repeats the meal's (the hero already says it: the
+ * title appeared twice on the first page, UI handoff 2026-12-14).
+ */
+function RecipeHead({ recipe, mealTitle }: { recipe: CardRecipe; mealTitle: string }) {
+  const showName = recipe.role === "side" || !sameName(recipe.name, mealTitle);
+  return (
+    <>
+      {showName && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h3 className="font-display text-big font-medium leading-tight text-fg">{recipe.name}</h3>
+          {recipe.role === "side" && (
+            <span className="rounded-full bg-fill px-3 py-1 text-tiny font-semibold uppercase tracking-wide text-fg-soft">
+              Side
+            </span>
+          )}
+        </div>
+      )}
+      <Stats recipe={recipe} />
+      {recipe.description && (
+        <p className="mb-5 text-body leading-relaxed text-fg-soft">{recipe.description}</p>
+      )}
+    </>
+  );
+}
+
+/** Same words, ignoring case and spacing. */
+function sameName(a: string, b: string): boolean {
+  const norm = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
+  return norm(a) === norm(b);
+}
+
+/** One recipe's ingredients, grouped by aisle. */
+function IngredientList({ recipe, tone }: { recipe: CardRecipe; tone: MealTone }) {
+  if (recipe.ingredients.length === 0) {
+    return <p className="text-body text-fg-faint">No ingredients listed.</p>;
+  }
+  return (
+    <div className="space-y-4">
+      {groupIngredients(recipe.ingredients).map((group) => (
+        <div key={group.category}>
+          <p className="mb-1.5 break-after-avoid text-tiny font-semibold uppercase tracking-[0.1em] text-fg-faint">
+            {group.category}
+          </p>
+          <ul className="flex flex-col gap-1.5">
+            {group.items.map((ing, i) => {
+              const measure = formatQuantity(ing.quantity, ing.unit).trim();
+              return (
+                <li key={`${ing.name}-${i}`} className="flex items-baseline gap-2.5 text-body text-fg">
+                  <span
+                    className="relative top-[-0.15em] size-1.5 shrink-0 rounded-full"
+                    style={{ background: tone.ink }}
+                    aria-hidden
+                  />
+                  <span className="min-w-0">
+                    {measure && <span className="font-semibold">{measure} </span>}
+                    {ing.name}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** One recipe's numbered steps, then its tip. */
+function Directions({ recipe }: { recipe: CardRecipe }) {
+  return (
+    <>
+      {recipe.steps.length === 0 ? (
+        <p className="text-body text-fg-faint">No directions listed.</p>
+      ) : (
+        <ol className="space-y-3.5">
+          {recipe.steps.map((step, i) => (
+            <li key={i} className="flex gap-3.5 text-body leading-relaxed text-fg">
+              <span
+                className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent font-display text-small leading-none text-on-accent"
+                aria-hidden
+              >
+                {i + 1}
+              </span>
+              <span className="min-w-0">{step}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {recipe.notes && (
+        // Labeled: an unlabeled box under the last step read as a stray paragraph.
+        <div className="page-keep mt-5 rounded-2xl bg-fill p-4">
+          <p className="mb-1.5 flex items-center gap-2 text-tiny font-semibold uppercase tracking-[0.1em] text-fg-soft">
+            <Lightbulb className="size-4 text-fg-faint" strokeWidth={2.25} aria-hidden />
+            Tip
+          </p>
+          <p className="text-body text-fg-soft">{recipe.notes}</p>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** A recipe whole, top to bottom: how a phone reads it (it scrolls). */
 function RecipeBlock({
   recipe,
   isFirst,
   tone,
+  mealTitle,
 }: {
   recipe: CardRecipe;
   isFirst: boolean;
   tone: MealTone;
+  mealTitle: string;
 }) {
-  const groups = groupIngredients(recipe.ingredients);
   return (
     <section className={isFirst ? "" : "border-t border-line pt-7"}>
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h3 className="font-display text-big font-medium leading-tight text-fg">{recipe.name}</h3>
-        {recipe.role === "side" && (
-          <span className="rounded-full bg-fill px-3 py-1 text-tiny font-semibold uppercase tracking-wide text-fg-soft">
-            Side
-          </span>
-        )}
-      </div>
-
-      <Stats recipe={recipe} />
-
-      {recipe.description && (
-        <p className="mb-5 text-body leading-relaxed text-fg-soft">{recipe.description}</p>
-      )}
-
-      <div className="grid gap-8 wide:grid-cols-[minmax(0,5fr)_minmax(0,8fr)]">
+      <RecipeHead recipe={recipe} mealTitle={mealTitle} />
+      <div className="space-y-8">
         <div>
           <SectionHeader icon={BookOpen} label="Ingredients" />
-          {recipe.ingredients.length === 0 ? (
-            <p className="text-body text-fg-faint">No ingredients listed.</p>
-          ) : (
-            <div className="flex flex-col gap-4">
-              {groups.map((group) => (
-                <div key={group.category}>
-                  <p className="mb-1.5 break-after-avoid text-tiny font-semibold uppercase tracking-[0.1em] text-fg-faint">
-                    {group.category}
-                  </p>
-                  <ul className="flex flex-col gap-1.5">
-                    {group.items.map((ing, i) => {
-                      const measure = formatQuantity(ing.quantity, ing.unit).trim();
-                      return (
-                        <li key={`${ing.name}-${i}`} className="flex items-baseline gap-2.5 text-body text-fg">
-                          <span
-                            className="relative top-[-0.15em] size-1.5 shrink-0 rounded-full"
-                            style={{ background: tone.ink }}
-                            aria-hidden
-                          />
-                          <span className="min-w-0">
-                            {measure && <span className="font-semibold">{measure} </span>}
-                            {ing.name}
-                          </span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          )}
+          <IngredientList recipe={recipe} tone={tone} />
         </div>
-
         <div>
           <SectionHeader icon={Utensils} label="Directions" />
-          {recipe.steps.length === 0 ? (
-            <p className="text-body text-fg-faint">No directions listed.</p>
-          ) : (
-            <ol className="flex flex-col gap-3.5">
-              {recipe.steps.map((step, i) => (
-                <li key={i} className="flex gap-3.5 text-body leading-relaxed text-fg">
-                  <span
-                    className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent font-display text-small leading-none text-on-accent"
-                    aria-hidden
-                  >
-                    {i + 1}
-                  </span>
-                  <span className="min-w-0">{step}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-          {recipe.notes && (
-            <p className="mt-5 rounded-2xl bg-fill p-4 text-body text-fg-soft">
-              {recipe.notes}
-            </p>
-          )}
+          <Directions recipe={recipe} />
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * The card on a wide screen: one recipe at a time, its ingredients staying put
+ * in the left column while only its directions turn pages on the right. Paging
+ * the two together left later pages with an empty left column (UI handoff,
+ * 2026-12-14), and a cook wants the list in view at every step. A meal with
+ * sides gets a switch along the top, main dish first; the ingredients page by
+ * themselves only if one recipe's list can't fit.
+ */
+function WideRecipes({ card, tone, mealTitle }: { card: MealCard; tone: MealTone; mealTitle: string }) {
+  const [picked, setPicked] = useState(card.recipes[0]?.id ?? "");
+  const recipe = card.recipes.find((r) => r.id === picked) ?? card.recipes[0];
+  if (!recipe) return null;
+  return (
+    <div className="hidden min-h-0 flex-1 flex-col gap-4 px-7 py-5 wide:flex">
+      {card.recipes.length > 1 && (
+        <Segmented
+          label="Recipe"
+          className="self-start"
+          value={recipe.id}
+          onChange={setPicked}
+          options={card.recipes.map((r) => ({
+            value: r.id,
+            label: r.role === "side" ? `${r.name} (side)` : r.name,
+          }))}
+        />
+      )}
+      <div className="flex min-h-0 flex-1 gap-10">
+        <aside className="flex min-h-0 w-[36%] shrink-0 flex-col">
+          <SectionHeader icon={BookOpen} label="Ingredients" />
+          <Pager key={recipe.id} label="Ingredient pages">
+            <IngredientList recipe={recipe} tone={tone} />
+          </Pager>
+        </aside>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <Pager key={recipe.id} label="Direction pages">
+            <RecipeHead recipe={recipe} mealTitle={mealTitle} />
+            <SectionHeader icon={Utensils} label="Directions" />
+            <Directions recipe={recipe} />
+          </Pager>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -274,27 +370,33 @@ export function MealCardPanel({
         </IconButton>
       </div>
 
-      <SheetBody>
-        {state === "loading" ? (
-          <Loading rows={5} />
-        ) : state === "gone" ? (
-          <EmptyState icon={Salad} title="This meal isn't on the plan anymore" />
-        ) : state === "error" ? (
-          <EmptyState
-            icon={Salad}
-            title="Couldn't open this recipe"
-            action={<Button onClick={() => { setState("loading"); setAttempt((n) => n + 1); }}>Try again</Button>}
-          >
-            Enchanted Spoon didn&rsquo;t answer.
-          </EmptyState>
-        ) : card ? (
-          <div className="flex flex-col gap-7">
+      {state === "ready" && card ? (
+        <>
+          <WideRecipes card={card} tone={tone} mealTitle={title} />
+          {/* A phone: each recipe whole, one after another, scrolling. */}
+          <SheetBody className="wide:hidden" contentClassName="space-y-7">
             {card.recipes.map((recipe, i) => (
-              <RecipeBlock key={recipe.id} recipe={recipe} isFirst={i === 0} tone={tone} />
+              <RecipeBlock key={recipe.id} recipe={recipe} isFirst={i === 0} tone={tone} mealTitle={title} />
             ))}
-          </div>
-        ) : null}
-      </SheetBody>
+          </SheetBody>
+        </>
+      ) : (
+        <SheetBody>
+          {state === "gone" ? (
+            <EmptyState icon={Salad} title="This meal isn't on the plan anymore" />
+          ) : state === "error" ? (
+            <EmptyState
+              icon={Salad}
+              title="Couldn't open this recipe"
+              action={<Button onClick={() => { setState("loading"); setAttempt((n) => n + 1); }}>Try again</Button>}
+            >
+              Enchanted Spoon didn&rsquo;t answer.
+            </EmptyState>
+          ) : (
+            <Loading rows={5} />
+          )}
+        </SheetBody>
+      )}
 
       {onCooked && (
         <SheetFooter>

@@ -22,6 +22,7 @@ import {
   isToday,
   monthGridRange,
   monthMatrix,
+  monthRows,
   monthTitle,
   toDateParam,
   weekDays,
@@ -219,17 +220,28 @@ export function CalendarView() {
 
 // The most chips a wide cell ever shows. How many it shows today depends on
 // the room it has (see useChipRoom): a day with more collapses to "+N more".
-const MAX_CHIPS = 4;
+const MAX_CHIPS = 6;
 
 /**
  * How many event chips fit in one month cell, measured from the page: the
- * cell's height changes with the screen's shape (six rows always), and a chip
- * that only half fits is worse than "+1 more". Measures a hidden sample chip
- * against the room under a cell's date. Starts at 2, which fits everywhere.
+ * cell's height changes with the screen's shape and the month's row count, and
+ * a chip that only half fits is worse than "+1 more". Measures a hidden sample
+ * chip and a hidden sample "+N more" line against the room under a cell's date.
+ *
+ *   all       chips that fit when the day needs no "+N more" line
+ *   withMore  chips that fit above a "+N more" line (which is shorter than a
+ *             chip, so a full cell no longer gives up a whole chip for it:
+ *             "+2 more" under one chip with room to spare, UI handoff 2026-12-14)
+ *
+ * Starts at what fits everywhere. `rows` re-measures when the grid changes
+ * shape without the grid itself changing size.
  */
-function useChipRoom(): { gridRef: React.RefObject<HTMLDivElement | null>; room: number } {
+function useChipRoom(rows: number): {
+  gridRef: React.RefObject<HTMLDivElement | null>;
+  room: { all: number; withMore: number };
+} {
   const gridRef = useRef<HTMLDivElement | null>(null);
-  const [room, setRoom] = useState(2);
+  const [room, setRoom] = useState({ all: 2, withMore: 1 });
   useEffect(() => {
     const grid = gridRef.current;
     if (!grid || typeof ResizeObserver === "undefined") return;
@@ -237,17 +249,27 @@ function useChipRoom(): { gridRef: React.RefObject<HTMLDivElement | null>; room:
       const cell = grid.querySelector<HTMLElement>("[data-cell]");
       const list = grid.querySelector<HTMLElement>("[data-chips]");
       const sample = grid.querySelector<HTMLElement>("[data-chip-sample]");
+      const moreSample = grid.querySelector<HTMLElement>("[data-more-sample]");
       // Hidden on a phone (the cells show dots there): nothing to measure.
-      if (!cell || !list || !sample || sample.offsetHeight === 0) return;
+      if (!cell || !list || !sample || !moreSample || sample.offsetHeight === 0) return;
       const gap = parseFloat(getComputedStyle(list).rowGap) || 0;
-      const space = cell.clientHeight - list.offsetTop - gap;
-      const fit = Math.floor((space + gap) / (sample.offsetHeight + gap));
-      setRoom(Math.max(1, Math.min(MAX_CHIPS, fit)));
+      const space = cell.clientHeight - list.offsetTop;
+      const chip = sample.offsetHeight + gap;
+      // n chips take n*chip - gap; with the line, n*chip + its height.
+      const all = Math.floor((space + gap) / chip);
+      const withMore = Math.floor((space - moreSample.offsetHeight) / chip);
+      const next = {
+        all: Math.max(1, Math.min(MAX_CHIPS, all)),
+        withMore: Math.max(0, Math.min(MAX_CHIPS - 1, withMore)),
+      };
+      setRoom((cur) => (cur.all === next.all && cur.withMore === next.withMore ? cur : next));
     };
     const observer = new ResizeObserver(measure);
     observer.observe(grid);
+    const cell = grid.querySelector<HTMLElement>("[data-cell]");
+    if (cell) observer.observe(cell);
     return () => observer.disconnect();
-  }, []);
+  }, [rows]);
   return { gridRef, room };
 }
 
@@ -266,9 +288,12 @@ function MonthGrid({
   onDay: (date: Date) => void;
 }) {
   const timeZone = useTimeZone();
-  const days = monthMatrix(anchor);
+  // Only the weeks this month touches (five rows for most months): each day
+  // gets the height a sixth, empty row used to take.
+  const rows = monthRows(anchor);
+  const days = monthMatrix(anchor, rows);
   const month = anchor.getMonth();
-  const { gridRef, room } = useChipRoom();
+  const { gridRef, room } = useChipRoom(rows);
 
   return (
     <div className="flex flex-col wide:h-full">
@@ -282,11 +307,10 @@ function MonthGrid({
           </div>
         ))}
       </div>
-      {/* Always six rows so the layout never jumps between months. */}
       <div
         ref={gridRef}
         className="relative grid grid-cols-7 gap-1 wide:min-h-0 wide:flex-1 wide:gap-1.5"
-        style={{ gridTemplateRows: "repeat(6, minmax(0, 1fr))" }}
+        style={{ gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}
       >
         {/* A chip nobody sees, the size of a real one: useChipRoom measures it. */}
         <div
@@ -296,15 +320,22 @@ function MonthGrid({
         >
           0
         </div>
+        <div
+          data-more-sample
+          className="pointer-events-none invisible absolute left-0 top-0 hidden px-2 text-tiny font-semibold wide:block"
+          aria-hidden
+        >
+          +0 more
+        </div>
         {days.map((date) => {
           const dayEvents = eventsForDay(events, date, timeZone);
           const inMonth = date.getMonth() === month;
           const today = isToday(date, now);
           const past = isPastDay(date, now);
           const isSelected = selected !== null && isSameDay(date, selected);
-          // Everything when it fits; otherwise one chip fewer, leaving a line
-          // for "+N more" (which is shorter than a chip).
-          const visible = dayEvents.length > room ? dayEvents.slice(0, room - 1) : dayEvents;
+          // Everything when it fits; otherwise as many as fit above a
+          // "+N more" line.
+          const visible = dayEvents.length > room.all ? dayEvents.slice(0, room.withMore) : dayEvents;
           const overflow = dayEvents.length - visible.length;
           return (
             <button

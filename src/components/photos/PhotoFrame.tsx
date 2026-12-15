@@ -138,6 +138,16 @@ export function PhotoFrame({
         <span className="absolute inset-x-0 bottom-0 h-[22%] bg-gradient-to-t from-black/55 to-transparent" aria-hidden />
       </button>
 
+      {/* The clock is read across the room over any photo (faces, sky, snow):
+          a dark wash from the top keeps it legible. Literal colors, not
+          Tailwind's gradient variables (the wall's WebView has dropped those). */}
+      {children && (
+        <span
+          className="pointer-events-none absolute inset-x-0 top-0 h-[62%]"
+          style={{ backgroundImage: "linear-gradient(180deg, rgba(8,10,30,0.62) 0%, rgba(8,10,30,0.38) 55%, rgba(8,10,30,0) 100%)" }}
+          aria-hidden
+        />
+      )}
       {children && <div className="pointer-events-none relative p-4 wide:p-6">{children}</div>}
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-4 wide:p-5">

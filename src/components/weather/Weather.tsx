@@ -18,6 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { AsOf, SourceGate, Tile } from "@/components/ui/Tile";
+import { dateFormat } from "@/lib/intl";
 import type { UpstreamState } from "@/hooks/useUpstream";
 import { hourLabel, type Sky, type WeatherPayload } from "@/lib/weather/types";
 
@@ -86,12 +87,20 @@ export function WeatherLine({ weather, className = "" }: { weather: WeatherPaylo
   );
 }
 
-/** The weather tile: now, large, and the hours ahead. */
+/** "Tue" for a "YYYY-MM-DD" (read as that calendar day, whatever the device's zone). */
+function weekdayOf(date: string): string {
+  return dateFormat({ weekday: "short", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`));
+}
+
+/** The weather tile: now, large, and the hours ahead (and, with `days`, the next days). */
 export function WeatherTile({
   state,
+  days = 0,
   className = "",
 }: {
   state: UpstreamState<WeatherPayload>;
+  /** How many days after today to list under the hours (Mitchell's page: two). */
+  days?: number;
   className?: string;
 }) {
   const weather = state.data;
@@ -99,6 +108,7 @@ export function WeatherTile({
   const today = weather?.days[0];
   // Every third hour after this one: enough to plan an afternoon by.
   const ahead = (weather?.hours ?? []).filter((_, i) => i > 0 && i % 3 === 0).slice(0, 3);
+  const nextDays = days > 0 ? (weather?.days ?? []).slice(1, 1 + days) : [];
 
   return (
     <Tile
@@ -128,7 +138,7 @@ export function WeatherTile({
           <p className="font-display text-lead leading-tight text-fg">No town chosen yet</p>
           <p className="mt-1 text-small text-fg-soft">Pick one and the forecast shows here.</p>
           <Link
-            href="/settings?s=home"
+            href="/settings?s=setup"
             className="mt-3 inline-flex min-h-10 items-center rounded-full bg-accent px-4 text-small font-semibold text-on-accent"
           >
             Choose in Settings
@@ -148,8 +158,20 @@ export function WeatherTile({
               )}
             </div>
           </div>
+          {/* With days to list as well, the hours sit side by side in one row. */}
+          {nextDays.length > 0 && (
+            <ul className="grid grid-cols-3 gap-2">
+              {ahead.map((h) => (
+                <li key={h.time} className="flex items-center gap-2 rounded-xl bg-fill px-2.5 py-1.5 tabular-nums text-fg">
+                  <span className="text-small font-semibold text-fg-soft">{hourLabel(h.time)}</span>
+                  <SkyIcon sky={h.sky} isDay={h.isDay} className="size-5 shrink-0" />
+                  <span className="font-display text-body font-medium">{h.temp}°</span>
+                </li>
+              ))}
+            </ul>
+          )}
           <ul className="flex flex-col">
-            {ahead.map((h) => (
+            {nextDays.length === 0 && ahead.map((h) => (
               <li
                 key={h.time}
                 className="flex items-center gap-3 border-t border-line py-1.5 text-body tabular-nums text-fg"
@@ -161,6 +183,24 @@ export function WeatherTile({
                   <span className="ml-auto flex items-center gap-1 text-small font-semibold text-fg-soft">
                     <Droplets className="size-4" strokeWidth={2.25} aria-hidden />
                     {h.rainChance}%
+                  </span>
+                )}
+              </li>
+            ))}
+            {nextDays.map((d) => (
+              <li
+                key={d.date}
+                className="flex items-center gap-3 border-t border-line py-1.5 text-body tabular-nums text-fg"
+              >
+                <span className="w-[3.6em] text-small font-semibold text-fg-soft">{weekdayOf(d.date)}</span>
+                <SkyIcon sky={d.sky} isDay className="size-6" />
+                <span className="font-display font-medium">
+                  {d.high}° <span className="font-normal text-fg-soft">/ {d.low}°</span>
+                </span>
+                {d.rainChance !== null && d.rainChance >= 20 && (
+                  <span className="ml-auto flex items-center gap-1 text-small font-semibold text-fg-soft">
+                    <Droplets className="size-4" strokeWidth={2.25} aria-hidden />
+                    {d.rainChance}%
                   </span>
                 )}
               </li>

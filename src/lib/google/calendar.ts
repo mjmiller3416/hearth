@@ -5,8 +5,8 @@ import {
   getDefaultMemberKey,
   getFamilyCalendarId,
   getMemberCalendarTargets,
-  resolveEventColorsFor,
 } from "@/lib/calendar/config";
+import { eventColoring } from "@/lib/calendar/about";
 import { forLog } from "@/lib/action";
 import { addMonths, startOfMonth } from "@/lib/calendar/dates";
 import { resolveTimeZone, zonedWallToUtc } from "@/lib/calendar/recurrence";
@@ -153,10 +153,11 @@ export function normalize(
   const memberKeys = parseMemberKeys(priv);
   const countdown = priv?.hearthCountdown === "1";
   const hearthGroupId = priv?.hearthGroupId ?? null;
+  const title = raw.summary?.trim() || "Busy";
 
   return {
     id: raw.id,
-    title: raw.summary?.trim() || "Busy",
+    title,
     start: startVal,
     end: endVal,
     allDay: Boolean(raw.start?.date && !raw.start?.dateTime),
@@ -166,7 +167,7 @@ export function normalize(
     countdown,
     recurring: Boolean(raw.recurringEventId),
     defaultMemberKey,
-    colors: resolveEventColorsFor(memberKeys, calendarId, defaultMemberKey),
+    ...eventColoring(title, memberKeys, calendarId, defaultMemberKey),
   };
 }
 
@@ -695,7 +696,7 @@ function mockInsert(calendarId: string, input: GoogleEventInput): CalendarEvent 
     countdown: priv.hearthCountdown === "1",
     recurring: false,
     defaultMemberKey,
-    colors: resolveEventColorsFor(memberKeys, calendarId, defaultMemberKey),
+    ...eventColoring(input.summary, memberKeys, calendarId, defaultMemberKey),
   };
   return event;
 }
@@ -729,7 +730,7 @@ function mockPatch(
     countdown: priv.hearthCountdown === "1",
     recurring: false,
     defaultMemberKey,
-    colors: resolveEventColorsFor(memberKeys, calendarId, defaultMemberKey),
+    ...eventColoring(patch.summary ?? "", memberKeys, calendarId, defaultMemberKey),
   };
 }
 

@@ -6,8 +6,8 @@ import { EVERYONE_COLOR } from "@/lib/calendar/palette";
 import { getColorConfig } from "@/lib/settings/store";
 import { DEFAULT_COLORS, SWATCHES } from "@/lib/settings/swatches";
 
-// Settings, in groups (see SettingsView): screens, family & home, Penelope,
-// sound & music, connected apps. The auth guard MUST stay the first statement
+// Settings, in four groups (see SettingsView): people, this screen, sound &
+// music, setup. The auth guard MUST stay the first statement
 // (Phase 0.1).
 export default async function SettingsPage() {
   await requireAuthorizedPage();
@@ -20,13 +20,14 @@ export default async function SettingsPage() {
     const hex = DEFAULT_COLORS[slug]?.toLowerCase();
     return SWATCHES.find((s) => s.hex.toLowerCase() === hex)?.id ?? null;
   };
-  const entry = (slug: string, label: string): ColorEntry => ({
+  const entry = (slug: string, label: string, member?: string): ColorEntry => ({
     slug,
     label,
+    member,
     activeSwatchId: selection[slug] ?? defaultSwatchId(slug),
   });
   const entries: ColorEntry[] = [
-    ...members.map((m) => entry(m.color, m.name)),
+    ...members.map((m) => entry(m.color, m.name, m.key)),
     entry(EVERYONE_COLOR, "Family"),
   ];
 

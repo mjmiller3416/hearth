@@ -1,16 +1,22 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import { usePathname } from "next/navigation";
 import { useTimeZone } from "@/components/common/TimeZone";
 import { useNow } from "@/hooks/useNow";
+import { colorVar } from "@/lib/calendar/palette";
+import { useHousehold } from "./Household";
 
 // The scene behind everything: which sky the screen is showing, and the lights
 // drifting across it.
 //
 // Home follows the household clock (dawn, day, dusk); every other page takes
-// its area's color, so you can tell where you are from across the room. In the
-// evening theme every scene becomes the night sky (globals.css does that from
-// <html data-theme>, so nothing here needs to know the theme).
+// its area's color, so you can tell where you are from across the room. Under
+// a lens Home takes that person's color instead (`.scene-person`, 2026-12-14
+// handoff), so the face switch reads from across the room. In the evening
+// theme every scene becomes the night sky (globals.css does that from
+// <html data-theme>, so nothing here needs to know the theme); the person's
+// Right now panel still carries their color then.
 
 const AREA_SCENES: [prefix: string, scene: string][] = [
   ["/calendar", "scene-ocean"],
@@ -29,14 +35,20 @@ function homeScene(hour: number): string {
   return "scene-dusk";
 }
 
-/** The CSS class of the scene this page should show. */
-export function useScene(): string {
+/** The scene this page should show: its class, and the person's color under a lens on Home. */
+export function useScene(): { className: string; style?: CSSProperties } {
   const pathname = usePathname();
   const now = useNow(useTimeZone());
+  const { lens } = useHousehold();
   const area = AREA_SCENES.find(([prefix]) => pathname.startsWith(prefix));
-  if (area) return area[1];
+  if (area) return { className: area[1] };
+  if (pathname === "/" && lens) {
+    // The color goes in a custom property that `.scene-person` puts on a solid
+    // background-color (the washes over it are literal colors).
+    return { className: "scene-person", style: { "--scene-person": `var(${colorVar(lens.color)})` } as CSSProperties };
+  }
   // Before the clock is known (SSR and the first paint) Home shows the day sky.
-  return now ? homeScene(now.getHours()) : "scene-day";
+  return { className: now ? homeScene(now.getHours()) : "scene-day" };
 }
 
 // A fixed scatter of stars (left %, top %, size rem, delay s). They only show

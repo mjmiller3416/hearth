@@ -3,8 +3,10 @@
 import { Users } from "lucide-react";
 import { colorVar, EVERYONE_COLOR } from "@/lib/calendar/palette";
 import { useTextOn } from "@/components/common/ColorProvider";
+import { useHousehold } from "@/components/app/Household";
 
-// A person's mark: their initial on their color. The same circle everywhere a
+// A person's mark: their initial on their color (two letters, "Ma" and "Mi",
+// for members whose names start alike: `initialsFor` in Household.tsx). The same circle everywhere a
 // person appears (the dock, calendar, chores, school), so color and
 // initial together are the family's whole visual vocabulary for "who".
 //
@@ -43,6 +45,7 @@ export function Avatar({
 }) {
   const textOn = useTextOn();
   const dark = textOn(color) === "dark";
+  const letters = useHousehold().initialsFor(name) ?? name.slice(0, 1).toUpperCase();
   return (
     <span
       className={`flex shrink-0 items-center justify-center rounded-full font-display font-semibold leading-none ${RIM} ${SIZES[size]} ${className}`}
@@ -52,7 +55,8 @@ export function Avatar({
       }}
       aria-hidden
     >
-      {name.slice(0, 1).toUpperCase()}
+      {/* Two letters a little smaller, so they sit inside the circle. */}
+      {letters.length > 1 ? <span className="text-[0.78em] tracking-tight">{letters}</span> : letters}
     </span>
   );
 }

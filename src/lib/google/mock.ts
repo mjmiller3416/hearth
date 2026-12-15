@@ -4,8 +4,8 @@ import {
   getReadCalendarIds,
   getDefaultMemberKey,
   getFamilyCalendarId,
-  resolveEventColorsFor,
 } from "@/lib/calendar/config";
+import { eventColoring } from "@/lib/calendar/about";
 
 // Synthetic events for LOCAL development only. Building the full month grid,
 // overflow panel, filters, week view, color bands, and the header countdown is
@@ -98,7 +98,7 @@ export function getMockEvents(start: Date, end: Date): CalendarEvent[] {
       countdown,
       recurring: false,
       defaultMemberKey,
-      colors: resolveEventColorsFor(memberKeys, calId, defaultMemberKey),
+      ...eventColoring(title, memberKeys, calId, defaultMemberKey),
     });
   };
 
@@ -179,6 +179,13 @@ export function getMockEvents(start: Date, end: Date): CalendarEvent[] {
       [members[0].key, members[1].key],
       true,
     );
+  }
+
+  // A phone-made event about a kid on a grown-up's own calendar, untagged: it
+  // paints in the kid's color (calendar/about.ts), not the maker's.
+  const maker = members.find((m) => m.calendarId && (m.key === "maryann" || m.key === "mitchell"));
+  if (maker?.calendarId) {
+    push("mock-kid-1", maker.calendarId, "Ollie dentist", iso(now, 2, 15), iso(now, 2, 16), false, [], null, false);
   }
 
   return events.filter((ev) => {

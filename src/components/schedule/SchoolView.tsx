@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Backpack, ChevronLeft, ChevronRight, Star } from "lucide-react";
+import { Backpack, ChevronLeft, ChevronRight, Star, Video } from "lucide-react";
 import { useHousehold } from "@/components/app/Household";
 import { useTextOn } from "@/components/common/ColorProvider";
 import { useTimeZone } from "@/components/common/TimeZone";
@@ -25,6 +25,7 @@ import {
   mondayOf,
   parseIsoDate,
   restingMonday,
+  schoolTitle,
   shortTime,
   toMinutes,
   visibleHours,
@@ -241,8 +242,12 @@ function WeekGrid({
   }, [openId]);
   const toggle = useCallback((id: string) => setOpenId((cur) => (cur === id ? null : id)), []);
 
-  const pxPerMin = bodyHeight / ((lastHour - firstHour) * 60);
-  const y = (minutes: number) => (minutes - firstHour * 60) * pxPerMin;
+  // A little room above the first hour and below the last, so a block that
+  // starts or ends there isn't cut by the tile's rounded edge and the hour
+  // labels at the ends sit inside the tile.
+  const pad = rem * 0.75;
+  const pxPerMin = Math.max(0, bodyHeight - 2 * pad) / ((lastHour - firstHour) * 60);
+  const y = (minutes: number) => pad + (minutes - firstHour * 60) * pxPerMin;
   const nowInView =
     nowMinutes !== null && nowMinutes >= firstHour * 60 && nowMinutes <= lastHour * 60;
 
@@ -298,12 +303,10 @@ function WeekGrid({
       <div ref={bodyRef} className="grid min-h-0 flex-1" style={{ gridTemplateColumns: columns }}>
         <div className="relative">
           {bodyHeight > 0 &&
-            hours.map((hour, i) => (
+            hours.map((hour) => (
               <span
                 key={hour}
-                className={`absolute right-2.5 whitespace-nowrap text-tiny tabular-nums text-fg-faint ${
-                  i === 0 ? "translate-y-1" : i === hours.length - 1 ? "-translate-y-full" : "-translate-y-1/2"
-                }`}
+                className="absolute right-2.5 -translate-y-1/2 whitespace-nowrap text-tiny tabular-nums text-fg-faint"
                 style={{ top: y(hour * 60) }}
               >
                 {hourLabel(hour)}
@@ -321,7 +324,7 @@ function WeekGrid({
               style={{ gridTemplateColumns: `repeat(${Math.max(kids.length, 1)}, minmax(0, 1fr))` }}
             >
               {bodyHeight > 0 &&
-                hours.slice(1, -1).map((hour) => (
+                hours.map((hour) => (
                   <div
                     key={hour}
                     aria-hidden
@@ -334,7 +337,7 @@ function WeekGrid({
                   key={kid.child}
                   role="group"
                   aria-label={`${kid.name}, ${day}`}
-                  className={`relative ${i > 0 ? "border-l border-dashed border-line" : ""} ${past ? "opacity-55" : ""}`}
+                  className={`relative ${i > 0 ? "border-l border-dashed border-line" : ""}`}
                 >
                   {bodyHeight > 0 &&
                     layoutLane(
@@ -347,21 +350,22 @@ function WeekGrid({
                         top={y(toMinutes(item.activity.start))}
                         height={(toMinutes(item.activity.end) - toMinutes(item.activity.start)) * pxPerMin}
                         rem={rem}
+                        over={past || (isToday && nowMinutes !== null && nowMinutes >= toMinutes(item.activity.end))}
                         open={openId === item.activity.id}
                         onToggle={toggle}
                       />
                     ))}
                 </div>
               ))}
-              {/* The current time, across today's column. */}
+              {/* The current time, across today's column, over the blocks. */}
               {isToday && nowInView && bodyHeight > 0 && (
                 <div
                   aria-hidden
-                  className="pointer-events-none absolute inset-x-0 z-10 flex items-center"
+                  className="pointer-events-none absolute inset-x-0 z-10 flex -translate-y-1/2 items-center"
                   style={{ top: y(nowMinutes) }}
                 >
-                  <span className="-ml-1 size-2.5 -translate-y-1/2 rounded-full bg-spark" />
-                  <span className="h-0.5 flex-1 -translate-y-1/2 bg-spark" />
+                  <span className="-ml-1.5 size-3 shrink-0 rounded-full bg-spark shadow-[0_0_0_2px_rgba(0,0,0,0.25)]" />
+                  <span className="h-[3px] flex-1 bg-spark shadow-[0_0_0_1px_rgba(0,0,0,0.2)]" />
                 </div>
               )}
             </div>
@@ -383,6 +387,7 @@ function Block({
   top,
   height,
   rem,
+  over,
   open,
   onToggle,
 }: {
@@ -392,6 +397,8 @@ function Block({
   height: number;
   /** The root font size in px, to know how many lines fit. */
   rem: number;
+  /** Already over (an earlier day, or earlier today): faded back. */
+  over: boolean;
   /** Tapped open: show everything, above whatever it overlaps. */
   open: boolean;
   onToggle: (id: string) => void;
@@ -401,6 +408,7 @@ function Block({
   const color = `var(${colorVar(kid.color)})`;
   const h = Math.max(height - 3, rem);
   const range = `${shortTime(activity.start)} – ${shortTime(activity.end)}`;
+  const { title, canceled, live } = schoolTitle(activity);
   // Two lines of stamp text plus padding need about 2.9rem; below that the
   // name alone, centered.
   const roomy = h >= rem * 2.9;
@@ -409,7 +417,7 @@ function Block({
   return (
     <button
       type="button"
-      aria-label={`${activity.name}, ${kid.name}, ${range}${activity.important ? ", important" : ""}`}
+      aria-label={`${title}, ${kid.name}, ${range}${live ? ", live lesson" : ""}${canceled ? ", canceled" : ""}${activity.important ? ", important" : ""}`}
       aria-expanded={open}
       onClick={(e) => {
         // The grid closes an open block on any tap; this one decides for itself.
@@ -418,7 +426,7 @@ function Block({
       }}
       className={`absolute flex flex-col overflow-hidden rounded-xl px-2.5 text-left leading-tight ${
         showRange ? "py-1.5" : "justify-center py-0"
-      } ${open ? "z-20" : ""}`}
+      } ${open ? "z-20" : ""} ${canceled ? "opacity-40" : over && !open ? "opacity-55" : ""}`}
       style={{
         top: top + 1,
         // Open, it grows to fit its text but never shrinks below its slot.
@@ -442,10 +450,15 @@ function Block({
     >
       <span className="flex min-w-0 items-center gap-1 text-tiny font-semibold">
         {activity.important && <Star className="size-3.5 shrink-0 fill-current" aria-hidden />}
-        <span className={open ? "break-words" : "truncate"}>{activity.name}</span>
+        {live && <Video className="size-3.5 shrink-0" strokeWidth={2.5} aria-hidden />}
+        <span className={`${open ? "break-words" : "truncate"} ${canceled ? "line-through decoration-2" : ""}`}>
+          {title}
+        </span>
       </span>
       {showRange && (
-        <span className={`text-tiny tabular-nums ${open ? "" : "truncate opacity-80"}`}>{range}</span>
+        <span className={`text-tiny tabular-nums ${open ? "" : "truncate opacity-80"}`}>
+          {canceled ? `Canceled · ${range}` : range}
+        </span>
       )}
     </button>
   );

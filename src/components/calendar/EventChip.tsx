@@ -111,8 +111,9 @@ export function EventChip({ event, now }: { event: CalendarEvent; now?: Date }) 
 }
 
 /**
- * Who an event is for: the tagged members, the owning member of an untagged
- * personal event, or the whole family.
+ * Who an event is for: the tagged members, the kids an untagged event's title
+ * names (`aboutKeys`), the owning member of an untagged personal event, or the
+ * whole family.
  */
 export function eventPeople(
   event: CalendarEvent,
@@ -126,9 +127,11 @@ export function eventPeople(
   const keys =
     event.memberKeys.length > 0
       ? event.memberKeys
-      : event.defaultMemberKey
-        ? [event.defaultMemberKey]
-        : [];
+      : event.aboutKeys?.length
+        ? event.aboutKeys
+        : event.defaultMemberKey
+          ? [event.defaultMemberKey]
+          : [];
   const people = keys
     .map((k) => members.find((m) => m.key === k))
     .filter((m): m is Member => Boolean(m));

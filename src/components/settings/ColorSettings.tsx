@@ -1,15 +1,15 @@
 "use client";
 
 import { ON_LIGHT } from "@/components/ui/Avatar";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Check } from "lucide-react";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { SWATCHES } from "@/lib/settings/swatches";
 
-// The family colors (spec D12): one row per person plus Family, each showing
-// its current color. Tapping a row opens the palette; picking a color recolors
-// that person everywhere, on every device.
+// The family colors (spec D12). Settings → People shows each person's color on
+// their row (and Family's on a row of its own); tapping it opens the palette,
+// and picking a color recolors that person everywhere, on every device.
 //
 // The choice is saved to Hearth's shared settings file and applied by
 // refreshing the server tree. The optimistic selection rolls back only if the
@@ -18,13 +18,28 @@ import { SWATCHES } from "@/lib/settings/swatches";
 export interface ColorEntry {
   slug: string;
   label: string;
+  /** The household member this color belongs to (MEMBERS key); absent for Family. */
+  member?: string;
   activeSwatchId: string | null;
 }
 
 const hexFor = (swatchId: string | null): string =>
   SWATCHES.find((s) => s.id === swatchId)?.hex ?? "var(--color-neutral)";
 
-export function ColorSettings({ entries }: { entries: ColorEntry[] }) {
+export interface ColorPicker {
+  /** The color a slug shows now (the optimistic choice while it saves). */
+  hexOf: (slug: string) => string;
+  /** Open the palette for one slug. */
+  edit: (slug: string) => void;
+  /** The palette sheet and any save error: render once, anywhere in the card. */
+  element: ReactNode;
+}
+
+/**
+ * The family colors' state and their palette sheet. The People card draws the
+ * buttons (one per row) and renders `element` once.
+ */
+export function useColorPicker(entries: ColorEntry[]): ColorPicker {
   const router = useRouter();
   const [selection, setSelection] = useState<Record<string, string | null>>(() =>
     Object.fromEntries(entries.map((e) => [e.slug, e.activeSwatchId])),
@@ -54,35 +69,13 @@ export function ColorSettings({ entries }: { entries: ColorEntry[] }) {
     }
   }
 
-  return (
+  const element = (
     <>
-      <ul className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 12rem), 1fr))" }}>
-        {entries.map((entry) => (
-          <li key={entry.slug}>
-            <button
-              type="button"
-              onClick={() => setEditingSlug(entry.slug)}
-              aria-label={`Change ${entry.label}'s color`}
-              aria-haspopup="dialog"
-              className="flex min-h-14 w-full items-center gap-3 rounded-2xl bg-fill px-4 text-left active:bg-fill-2"
-            >
-              <span
-                className="size-8 shrink-0 rounded-full"
-                style={{ backgroundColor: hexFor(selection[entry.slug]) }}
-                aria-hidden
-              />
-              <span className="flex-1 text-body text-fg">{entry.label}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-
       {error && (
-        <p role="alert" className="mt-3 text-small text-bad">
+        <p role="alert" className="text-small text-bad">
           {error}
         </p>
       )}
-
       {editing && (
         <Sheet label={`${editing.label}'s color`} onClose={() => setEditingSlug(null)} size="sm">
           <SheetHeader title={`${editing.label}'s color`} onClose={() => setEditingSlug(null)} />
@@ -112,4 +105,6 @@ export function ColorSettings({ entries }: { entries: ColorEntry[] }) {
       )}
     </>
   );
+
+  return { hexOf: (slug) => hexFor(selection[slug] ?? null), edit: setEditingSlug, element };
 }

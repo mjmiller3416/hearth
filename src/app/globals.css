@@ -297,6 +297,14 @@
   background-color: #33407a;
   background-image: linear-gradient(160deg, #46589c 0%, #33407a 50%, #3b2f7a 100%);
 }
+/* Home under a lens: that person's color (2026-12-14). The color is a solid
+   background-color; the washes over it are literal white and black, never
+   built from the variable (the wall's WebView has dropped such gradients). The
+   darker foot keeps white text readable on a light member color. */
+.scene-person {
+  background-color: var(--scene-person, #2f7ff0);
+  background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 42%, rgba(10, 12, 40, 0.38) 100%);
+}
 :root[data-theme="dark"] .scene {
   background-color: #0d1030;
   background-image: linear-gradient(165deg, #161d4d 0%, #0d1030 52%, #1d1245 100%);

@@ -8,7 +8,7 @@ import { useIdleReset } from "@/hooks/useIdleReset";
 import { Segmented } from "@/components/ui/Button";
 import { AsOf, EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
-import { KidChoreBoard } from "./KidChoreBoard";
+import { choreBoardsDense, KidChoreBoard } from "./KidChoreBoard";
 import { FunBubbles } from "./fun";
 import { CleanTask, DoneToday, RoomPicker } from "./CleanSession";
 import { Pager } from "@/components/ui/Pager";
@@ -91,6 +91,7 @@ export function ChoresView({ initialMode }: { initialMode: Mode | null }) {
                   key={col.kid.id}
                   column={col}
                   roomy={columns.length === 1}
+                  dense={choreBoardsDense(columns, columns.length === 1)}
                   className="wide:h-full"
                   onComplete={(chore) => kids.complete(col.kid.id, chore)}
                   onUndo={(chore) => kids.undo(col.kid.id, chore)}

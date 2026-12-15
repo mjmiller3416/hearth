@@ -1,10 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AudioLines, CircleCheck, Trash2 } from "lucide-react";
-import { useHousehold } from "@/components/app/Household";
-import { Avatar } from "@/components/ui/Avatar";
+import { CircleCheck } from "lucide-react";
+import { useEmber } from "@/components/ember/Ember";
 import { Button } from "@/components/ui/Button";
 import { Sheet, SheetBody, SheetFooter, SheetHeader } from "@/components/ui/Sheet";
 import { useUpstream } from "@/hooks/useUpstream";
@@ -12,11 +11,12 @@ import { useIdleHold } from "@/hooks/useIdleReset";
 import { forgetVoice, recordVoiceSample, type SampleOutcome } from "@/lib/ember/client";
 import { WAKE_WORD, type MemberVoice, type VoicesStatus } from "@/lib/ember/types";
 
-// Settings → Penelope → Voices: each person teaches her their voice once (a
+// Voices (Settings → People): each person teaches Penelope their voice once (a
 // few sentences read aloud, then her name said over and over), so she knows
 // who is talking and answers a kid as a kid. The recordings go to the home
 // server and stay there (docs/ember.md, "Voices"); Hearth only learns the
-// counts. "Forget" deletes everything kept for that person.
+// counts. "Forget" deletes everything kept for that person. People draws the
+// controls; this file holds the state behind them and the teaching sheet.
 
 /** Sentences for a grown-up to read. Varied sounds; nothing personal. */
 const ADULT_SENTENCES = [
@@ -54,103 +54,84 @@ async function getVoices(): Promise<VoicesStatus> {
   return (await res.json()) as VoicesStatus;
 }
 
-/** One line about where a person is: not started, part way, or known. */
-function progressWords(v: MemberVoice, readyAt: number): string {
-  if (v.ready) {
-    const names = v.wake > 0 ? ` · said “${WAKE_WORD}” ${v.wake} times` : "";
-    return `Knows this voice${names}`;
-  }
-  if (v.sentences > 0) return `Part way: ${v.sentences} of ${readyAt} sentences`;
-  return "Not taught yet";
+/** One person's voice, as People shows it. */
+export type VoiceState = "known" | "partway" | "none";
+
+export interface Voices {
+  /** Penelope is set up; false hides the Voice control. */
+  configured: boolean;
+  /** This screen can record (teaching means reading aloud to it). */
+  canTeachHere: boolean;
+  /** Why voices can't be taught right now (a sentence), or null when they can. */
+  blocked: string | null;
+  /** Where a person stands, or null before the first read. */
+  of: (member: string) => MemberVoice | null;
+  stateOf: (member: string) => VoiceState;
+  /** The person whose voice is being taught (the sheet is open), or null. */
+  teaching: MemberVoice | null;
+  teach: (member: string) => void;
+  forget: (member: string) => Promise<void>;
+  busy: boolean;
+  error: string | null;
+  /** The teaching sheet, when open: render once, anywhere in the card. */
+  element: ReactNode;
 }
 
-export function VoiceSettings() {
-  const voices = useUpstream<VoicesStatus>(getVoices, { intervalMs: 60_000 });
-  const { members } = useHousehold();
+/**
+ * Voices: who Penelope knows by voice, and teaching or forgetting one. Only
+ * read while Penelope is set up; teaching needs a screen with a microphone.
+ */
+export function useVoices(): Voices {
+  const { status, canListen } = useEmber();
+  const configured = status?.configured ?? false;
+  const voices = useUpstream<VoicesStatus>(getVoices, { intervalMs: 60_000, enabled: configured });
   const [teaching, setTeaching] = useState<MemberVoice | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const [forgetError, setForgetError] = useState<string | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const data = voices.data;
-  const colorOf = (key: string) => members.find((m) => m.key === key)?.color ?? "slate";
 
   const forget = async (key: string) => {
-    setBusyKey(key);
-    setForgetError(null);
+    setBusy(true);
+    setError(null);
     const outcome = await forgetVoice(key);
-    setBusyKey(null);
-    setConfirming(null);
-    if (outcome.kind === "error") setForgetError(outcome.message);
+    setBusy(false);
+    if (outcome.kind === "error") setError(outcome.message);
     await voices.refetch();
   };
 
-  let note: string | null = null;
-  if (!data) note = voices.failed ? "Couldn’t check the voices." : "Checking…";
-  else if (!data.online) note = "The home server isn’t answering, so voices can’t be taught right now.";
-  else if (!data.known) note = "Waiting to hear from the home server. Try again in a minute.";
-  else if (!data.available) note = "Voice recognition isn’t installed on the home server yet.";
+  let blocked: string | null = null;
+  if (configured) {
+    if (!data) blocked = voices.failed ? "Couldn’t check the voices." : null;
+    else if (!data.online) blocked = "The home server isn’t answering, so voices can’t be taught right now.";
+    else if (!data.known) blocked = "Waiting to hear from the home server. Try again in a minute.";
+    else if (!data.available) blocked = "Voice recognition isn’t installed on the home server yet.";
+  }
 
-  return (
-    <div className="flex flex-col gap-3">
-      <div>
-        <p className="text-small text-fg-soft">
-          Teach {WAKE_WORD} each person&rsquo;s voice and she&rsquo;ll know who is talking, so kids get answers made for
-          kids. It takes about three minutes. The recordings stay on the home server, never in Hearth or anywhere else.
-        </p>
-      </div>
-      {note ? (
-        <p className="text-small text-fg-soft">{note}</p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {data!.members.map((v) => (
-            <li key={v.key} className="flex flex-wrap items-center gap-3 rounded-2xl bg-fill px-3 py-2.5">
-              <Avatar name={v.name} color={colorOf(v.key)} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="text-body font-semibold text-fg">{v.name}</p>
-                <p className="flex items-center gap-1.5 text-small text-fg-soft">
-                  {v.ready && <CircleCheck className="size-4 text-good" strokeWidth={2.4} aria-hidden />}
-                  {progressWords(v, data!.readyAt)}
-                </p>
-              </div>
-              {confirming === v.key ? (
-                <div className="flex items-center gap-2">
-                  <span className="text-small text-fg">Forget {v.name}&rsquo;s voice?</span>
-                  <Button size="sm" variant="secondary" onClick={() => setConfirming(null)} disabled={busyKey === v.key}>
-                    Keep
-                  </Button>
-                  <Button size="sm" variant="danger" onClick={() => void forget(v.key)} disabled={busyKey === v.key}>
-                    Forget
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  {(v.sentences > 0 || v.wake > 0) && (
-                    <Button size="sm" variant="ghost" onClick={() => setConfirming(v.key)} aria-label={`Forget ${v.name}'s voice`}>
-                      <Trash2 className="size-4" strokeWidth={2.25} aria-hidden />
-                    </Button>
-                  )}
-                  <Button size="sm" variant={v.ready ? "secondary" : "primary"} onClick={() => setTeaching(v)}>
-                    <AudioLines className="size-4" strokeWidth={2.25} aria-hidden />
-                    {v.ready ? "Teach more" : "Teach"}
-                  </Button>
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {forgetError && <p className="text-small text-bad">{forgetError}</p>}
-      {teaching && (
-        <TeachVoice
-          person={teaching}
-          onClose={() => {
-            setTeaching(null);
-            void voices.refetch();
-          }}
-        />
-      )}
-    </div>
-  );
+  const of = (key: string) => data?.members.find((v) => v.key === key) ?? null;
+  return {
+    configured,
+    canTeachHere: canListen,
+    blocked,
+    of,
+    stateOf: (key) => {
+      const v = of(key);
+      return v?.ready ? "known" : v && (v.sentences > 0 || v.wake > 0) ? "partway" : "none";
+    },
+    teaching,
+    teach: (key) => setTeaching(of(key)),
+    forget,
+    busy,
+    error,
+    element: teaching ? (
+      <TeachVoice
+        person={teaching}
+        onClose={() => {
+          setTeaching(null);
+          void voices.refetch();
+        }}
+      />
+    ) : null,
+  };
 }
 
 type Step = "intro" | "sentences" | "wake" | "done";

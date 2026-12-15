@@ -23,6 +23,13 @@ interface HouseholdValue {
   setLens: (key: string | null) => void;
   /** Look a member up by MEMBERS key. */
   byKey: (key: string) => HouseholdMember | undefined;
+  /**
+   * What a person's avatar says: their initial, or two letters ("Ma", "Mi")
+   * when another member's name starts with the same letter. Looked up by name,
+   * so every Avatar gets it without its caller knowing; null for a name that
+   * isn't a member.
+   */
+  initialsFor: (name: string) => string | null;
 }
 
 const HouseholdContext = createContext<HouseholdValue>({
@@ -30,7 +37,23 @@ const HouseholdContext = createContext<HouseholdValue>({
   lens: null,
   setLens: () => {},
   byKey: () => undefined,
+  initialsFor: () => null,
 });
+
+/** Each member's avatar letters: one, or two where first letters clash. */
+function initialsOf(members: HouseholdMember[]): Map<string, string> {
+  const byLetter = new Map<string, number>();
+  for (const m of members) {
+    const letter = m.name.slice(0, 1).toUpperCase();
+    byLetter.set(letter, (byLetter.get(letter) ?? 0) + 1);
+  }
+  const out = new Map<string, string>();
+  for (const m of members) {
+    const first = m.name.slice(0, 1).toUpperCase();
+    out.set(m.name, (byLetter.get(first) ?? 0) > 1 ? first + m.name.slice(1, 2).toLowerCase() : first);
+  }
+  return out;
+}
 
 export function HouseholdProvider({
   members,
@@ -44,12 +67,14 @@ export function HouseholdProvider({
 
   const value = useMemo<HouseholdValue>(() => {
     const map = new Map(members.map((m) => [m.key, m]));
+    const initials = initialsOf(members);
     return {
       members,
       // A stored key that no longer names a member is simply "everyone".
       lens: stored ? map.get(stored) ?? null : null,
       setLens,
       byKey: (key) => map.get(key),
+      initialsFor: (name) => initials.get(name) ?? null,
     };
   }, [members, stored, setLens]);
 

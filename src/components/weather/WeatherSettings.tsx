@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { useTouchWall } from "@/hooks/useTouchWall";
 import type { PlaceMatch, PlacesPayload, WeatherPlace, WeatherPlacePayload } from "@/lib/weather/types";
 
-// Settings → Weather: choose the town the forecast is for. Type a town (or a
+// Settings → Setup → Weather: choose the town the forecast is for. Type a town (or a
 // ZIP code), pick the right match, done; every screen then shows its weather.
 //
 // The forecast comes from Open-Meteo, a free service that needs no account.
@@ -179,16 +179,13 @@ export function WeatherSettings() {
         </p>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-0 flex-1 text-small text-fg-faint">
-          The forecast comes from Open-Meteo. Only the town&rsquo;s location is sent to it.
-        </p>
-        {place && !fromEnv && (
+      {place && !fromEnv && (
+        <div className="flex justify-end">
           <Button size="sm" onClick={() => void save(null)} disabled={busy}>
             Turn weather off
           </Button>
-        )}
-      </div>
+        </div>
+      )}
 
       {isWall &&
         kbOpen &&

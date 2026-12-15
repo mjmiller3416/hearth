@@ -1,7 +1,10 @@
 import { fail, noContent, ok, type ActionResult } from "@/lib/action";
 import { officeFeedConfigured } from "./auth";
+import { parseNotifications } from "./notifications";
 import {
   OFFICE_STALE_MS,
+  type NotificationsPayload,
+  type OfficeNotification,
   type OfficeGlance,
   type OfficePayload,
   type OfficePerson,
@@ -21,8 +24,17 @@ interface Held {
   receivedAt: number;
 }
 
-const store = globalThis as typeof globalThis & { __hearthOffice?: { latest: Held | null } };
+/** Mission Control's current notifications (the only text it sends; see types). */
+interface HeldNotifications {
+  notifications: OfficeNotification[];
+  receivedAt: number;
+}
+
+const store = globalThis as typeof globalThis & {
+  __hearthOffice?: { latest: Held | null; notifications?: HeldNotifications | null };
+};
 store.__hearthOffice ??= { latest: null };
+store.__hearthOffice.notifications ??= null;
 
 const PRESENCE: OfficePresence[] = ["working", "away", "unavailable"];
 /** The version of Mission Control's summary this reads (`SCHEMA` in its office/glance.py). */
@@ -148,6 +160,58 @@ export async function officeGlance(): Promise<ActionResult> {
     glance: latest?.glance ?? null,
     receivedAt: latest ? new Date(latest.receivedAt).toISOString() : null,
     stale: latest ? Date.now() - latest.receivedAt > OFFICE_STALE_MS : false,
+    openUrl: openUrl(),
+  };
+  return ok(payload);
+}
+
+// ── Notifications ───────────────────────────────────────────────────────────
+
+/**
+ * POST /api/office/notifications: Mission Control hands over its whole current
+ * list, which replaces the last. Held in memory only; logged as a count, never
+ * as text.
+ */
+export async function receiveNotifications(input: unknown): Promise<ActionResult> {
+  const parsed = parseNotifications(input);
+  if (!parsed) return fail("That isn't a notification list.", 400);
+  const before = store.__hearthOffice!.notifications?.notifications.length ?? null;
+  store.__hearthOffice!.notifications = { notifications: parsed.notifications, receivedAt: Date.now() };
+  if (before !== parsed.notifications.length) {
+    console.log(`[office] notifications: ${parsed.notifications.length} held (was ${before ?? "none"})`);
+  }
+  return noContent();
+}
+
+function mockNotifications(): OfficeNotification[] {
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  return [
+    { id: "mock-1", title: "Approve the Smith change order", body: "Dana drafted it from this morning's call.", level: "urgent", at: ago(4) },
+    { id: "mock-2", title: "Two questions from Gus", body: "About the Lee deck's stair count.", level: "attention", at: ago(38) },
+    { id: "mock-3", title: "Bank sync finished", body: null, level: "info", at: ago(95) },
+    { id: "mock-4", title: "Rosa sent the weekly schedule", body: "Five days booked, one open.", level: "info", at: ago(60 * 5) },
+    { id: "mock-5", title: "Server backup done", body: "Nightly backup took 6 minutes.", level: "info", at: ago(60 * 9) },
+  ];
+}
+
+/** GET /api/office/notifications: the latest list, for the tile on Mitchell's page. */
+export async function officeNotifications(): Promise<ActionResult> {
+  if (officeMockOn()) {
+    const payload: NotificationsPayload = {
+      configured: true,
+      notifications: mockNotifications(),
+      receivedAt: new Date().toISOString(),
+      stale: false,
+      openUrl: openUrl(),
+    };
+    return ok(payload);
+  }
+  const held = store.__hearthOffice!.notifications ?? null;
+  const payload: NotificationsPayload = {
+    configured: officeFeedConfigured(),
+    notifications: held?.notifications ?? [],
+    receivedAt: held ? new Date(held.receivedAt).toISOString() : null,
+    stale: held ? Date.now() - held.receivedAt > OFFICE_STALE_MS : false,
     openUrl: openUrl(),
   };
   return ok(payload);

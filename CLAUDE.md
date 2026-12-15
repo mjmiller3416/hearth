@@ -28,6 +28,8 @@ Run from PowerShell, or from WSL as
   `requireDevice()` (`requireMcpAccess()` for `/api/mcp`; public routes are the
   explicit list in `scripts/check-route-guards.mjs`), or a route file has no
   handler the check recognises (written another way, it used to pass unread).
+  An entry there may name a guard per method (`/api/office/notifications`:
+  POST takes the Office token, GET the device cookie).
 - `npm run check:mcp`: fails if a route method under `src/app/api` has no MCP
   tool (`routes` in `src/lib/mcp/tools.ts`) and isn't in `UNCOVERED_ROUTES`.
 - `npm run test:home-base`: the Home Base feed end to end (:3918, mocks plus a fake
@@ -84,28 +86,43 @@ Run from PowerShell, or from WSL as
   Chores, Kitchen; exactly five, because the same list is the phone's tab bar)
   plus Settings. The old addresses redirect in `next.config.ts`. The frame is
   `src/components/app/AppShell.tsx`: the scene, the page, and one bottom bar
-  (people/lens, the dock, the countdown, Settings) on a wide screen; a top line
-  and a floating tab bar on a phone. There is no rail and no header. The bar
-  is full: while a timer's chip shows, the countdown drops its name and
-  smallest units (`compact`) and a phone's top line drops the date. Anything
-  new in the bar has to take its room from something.
-  `Backdrop.tsx` picks the scene (time of day on Home, the area's color
-  elsewhere). Home ("Today" in `NAV`) is `src/components/home/HomeView.tsx`.
+  (people/lens, the dock, the countdown, the microphone, a kid's fidgets,
+  Settings, the lights) on a wide screen; a top line and a floating tab bar on
+  a phone. There is no rail and no header. The bar is full: while a timer's
+  chip shows, the countdown drops its name and smallest units (`compact`) and
+  a phone's top line drops the date. Anything new in the bar has to take its
+  room from something (the fidgets button's came from the lights pill becoming
+  a circle, 2026-12-14). The people strip keeps one width whoever is chosen
+  (every name stacked invisibly in the chosen chip), so the dock never moves.
+  Avatars show two letters where first names start alike ("Ma", "Mi"),
+  worked out once in `Household.tsx` (`initialsFor`), not by callers.
+  `Backdrop.tsx` picks the scene (time of day on Home, the person's color on
+  Home under a lens (`.scene-person`), the area's color elsewhere). Home ("Today" in `NAV`) is `src/components/home/HomeView.tsx`.
 - `src/app/(protected)/<view>/page.tsx`: one per destination; each awaits
   `requireAuthorizedPage()` first and renders a client view from
   `src/components/<area>/`. A server page can't hand a lucide icon (or any
   function) to a client component: put the icon-bearing markup in a client
   component (see `SettingsView`).
-- Settings is five groups (`SECTIONS` in `SettingsView.tsx`: Screens, Family &
-  home, Penelope, Sound & music, Connected apps; 2026-12-13, eleven cards in one
-  paged book felt fragmented). A list on the left on wide, a row of buttons on a
-  phone. A link opens a group with `?s=<key>`, and `?music=` (back from
-  Spotify) opens Sound & music; picking a group on the page is React state and
-  never touches the address. Don't write it back with `history.replaceState`:
-  that plus the `router.refresh()` a color save does left the router out of
-  step, and every later tap on Settings did nothing until a reload (2026-12-14,
-  Mitchell via Penelope). A new settings card goes in the group it belongs to,
-  not a new group.
+- Settings is four groups (`SECTIONS` in `SettingsView.tsx`, 2026-12-14
+  after Mitchell's review of the wall's Settings; five on 2026-12-13, eleven
+  cards in one book before): People (one row per person: Color, Face, Voice,
+  a check or Teach, Forget behind the row's "…" sheet; `PeopleSettings.tsx`),
+  This screen (per-device day-to-day: appearance, off hours, the face switch,
+  "Play music on this screen"; must fit one wall page), Sound & music (room
+  volume, usual speaker) and Setup (Connected apps as the one status list
+  incl. Penelope, Spotify, Govee; weather, photos, "This screen is", speaker
+  awake, camera check). A list on the left on wide, a row of buttons on a
+  phone. A link opens a group with `?s=<key>` (`people`, `screen`, `sound`,
+  `setup`; the old `home`/`apps`/`screens`/`penelope` are `ALIASES`), and
+  `?music=` (back from Spotify) opens Sound & music; picking a group on the
+  page is React state and never touches the address. Don't write it back with
+  `history.replaceState`: that plus the `router.refresh()` a color save does
+  left the router out of step, and every later tap on Settings did nothing
+  until a reload (2026-12-14, Mitchell via Penelope). A new settings card goes
+  in the group it belongs to, not a new group. Copy rule: at most one helper
+  line per control, saying what it does; longer text only in the state it
+  explains; how things work goes in the README's Settings section. On the
+  chosen wall (`useChosenWall`), changing "This screen is" asks first.
 - `src/app/api/**/route.ts`: every handler calls `requireDevice()` as its first
   statement (except the connector's, below). There is deliberately no middleware
   (README → Security). Handlers are thin: the rules live in
@@ -135,6 +152,15 @@ Run from PowerShell, or from WSL as
   event to the day before. `zonedWallToUtc` is two-pass: one pass put times
   on a clock-change Sunday an hour out (a 6:30 alarm at 7:30); a wall time in
   the skipped hour maps to the later one.
+- An untagged event on a grown-up's own calendar whose title names a kid
+  (first name, whole word) is painted, faced and lens-filtered as that kid's
+  (`calendar/about.ts` → `aboutKeys`, 2026-12-14). Presentation only: edits
+  start from the owner; Home Base and the connector still report the owner.
+  The month grid draws `monthRows(anchor)` rows (4 to 6); `monthMatrix(anchor)`
+  without `rows` is still six.
+- Tandem has no canceled flag: `schoolTitle()` (`tandem/week.ts`) reads
+  canceled and LiveLesson from the name and strips them; School and
+  `SchoolDay` strike canceled classes through, and a kid's Right now skips them.
 - Code that is handed real `{calendarId, eventId}` must look at
   `getSourceFields().hearthGroupId` and act on the GROUP when there is one:
   the connector's `list_events` gives out every copy's real ids, and editing
@@ -166,7 +192,8 @@ Run from PowerShell, or from WSL as
   `<body>` since 2026-12-13, so a caller inside a tile or a Pager needn't;
   `SheetBody`'s `className` is the outer box, `contentClassName` the
   children's box, which follows the Pager's block-layout rule),
-  `Button`/`Segmented`/`Toggle`, `Avatar`, `Page`, `Keypad`.
+  `Button`/`Segmented`/`Toggle` (`Toggle` is one fixed blue, `#3f5bff`,
+  everywhere, never `accent`, which is white on a tile), `Avatar`, `Page`, `Keypad`.
 - The Chores page (redesigned 2026-12-13, Mitchell via Penelope: "boring and plain"):
   each kid is a card in their member color (`KidChoreBoard`: picture tiles to tap,
   a ring that fills, a cheer with confetti when all are done); Home keeps the
@@ -197,6 +224,12 @@ Run from PowerShell, or from WSL as
   which drops its pointer capture and ended the drag after one swap. A ring or
   shadow outside a tile is clipped by the Pager's `overflow: hidden` on wide;
   draw outlines inside (the arranging border is an inset `border-4` span).
+- Recipe sheet on wide: one recipe at a time (a switch for sides),
+  ingredients fixed on the left, only directions paged (`WideRecipes` in
+  `MealCardPanel.tsx`). Units and category slugs are formatted in Hearth
+  (`unitLabel`, `categoryLabel`). Only the first undated meal is tagged "Up
+  next"; the button says "Mark cooked". Shopping check-off isn't built
+  (Enchanted Spoon has no route for it); the list says to check off there.
 - The lens ("who's looking") and the household are `useHousehold()`
   (`src/components/app/Household.tsx`); `src/lib/household.ts` maps each member
   to their Tada! id and Tandem lane. The lens is attribution, not auth.
@@ -215,34 +248,58 @@ Run from PowerShell, or from WSL as
 
 ## Personal pages (Home under a lens)
 
-`HomeView` gives each person one tile of their own (spec §4.0):
+Rebuilt 2026-12-14 from Mitchell's review of the wall (spec §4.0): a lens used
+to filter the family page and the face switch changed nothing visible.
 
-- **Kids: fidgets.** `src/lib/fidgets/` is the canvas engine ported from Drift
-  (`D:\Dev\drift`; the ten widgets are unchanged, the layout and dealing are
-  Hearth's), with no React in it; `src/components/fidgets/` mounts it. The loop
-  runs only while the tray is on screen and visible. Sound is per device
-  (`hearth.fidgetSound`), off by default.
-- **Mitchell: the Office** (`member.office`, `HEARTH_OFFICE_MEMBER`, default
-  `mitchell`). See the Office glance below.
-- **Maryann: Tada!** (`member.cleans`). `TadaTile` is her next task plus her
-  wins from Tada `GET /api/hearth/me` (`/api/tasks/wins`). Spec D4 binds it:
-  one task, and only numbers that go up. A failed wins read shows no wins, never
-  an error.
+- Under a lens the left column is `RightNow` (`src/components/home/`): the
+  person's color (solid `background-color` + literal washes; `.paper` tokens
+  on a light color, `.on-color` on a dark one), greeting, clock, ONE next
+  thing on a white card, dinner as a slim row (kids: name only). The scene
+  takes their color too. HomeView picks the rows per person; nothing new
+  lives in a view (same hooks as the full pages).
+- **Kids**: Right now = class now/next or "School's done" + tomorrow's first
+  (`kidSchoolNext`), plus their next event. Main area: their `KidChoreBoard`
+  and `SchoolDay` (whole day). No calendar tile on wide. **Fidgets** are
+  `FidgetsButton` in the wide bar (kid lens only) opening `FidgetsFullScreen`;
+  `FidgetTile` stays for phones. `src/lib/fidgets/` is the canvas engine
+  ported from Drift (`D:\Dev\drift`), no React in it; the loop runs only
+  while on screen. Sound is per device (`hearth.fidgetSound`), off by default.
+- **Mitchell** (`member.office`, `HEARTH_OFFICE_MEMBER`, default `mitchell`):
+  Right now = newest `attention`/`urgent` notification, else next event.
+  Calendar + `NotificationsTile`, `WeatherTile days={2}` + `MusicTile`. The
+  Office tile is off his page (`OfficeTile.tsx` is unused, kept until the
+  glance's fate is decided).
+- **Maryann** (`member.cleans`): Right now = `TadaNext` (her task, Done, wins
+  from Tada `GET /api/hearth/me` via `/api/tasks/wins`; D4: one task, only
+  numbers that go up; a failed wins read shows no wins). Then calendar,
+  `KidsToday` (one row per kid, ring, "6 of 11"; also the family view's
+  Chores tile) and the shopping list. A minimum until she says what she wants.
 
-## The Office glance (spec D14)
+## The Office glance and notifications (spec D14)
 
-- Mission Control PUSHES it: `POST /api/office/glance` about once a minute
-  (`office/glance.py` there, decision 106), guarded by `requireOfficeToken`
-  (digests in `HEARTH_OFFICE_TOKEN_SHA256`, unset = 404). Hearth never calls
-  Mission Control: it is tailnet-only.
-- `src/lib/office/`: `parseGlance` keeps only the fields it knows (first names,
-  titles, presence, counts; `schema` must be 1) and the latest summary lives on
-  `globalThis`, not on disk. Stale after five minutes without a push.
-- No free text, ever: a new field on the summary is a spec amendment (D14), on
-  both sides. Nothing from Mission Control's other workspaces may reach Hearth.
+- Mission Control PUSHES both: `POST /api/office/glance` about once a minute
+  (`office/glance.py` there, decision 106) and `POST /api/office/notifications`
+  (its whole current list, on every change and as a heartbeat), both guarded by
+  `requireOfficeToken` (digests in `HEARTH_OFFICE_TOKEN_SHA256`, unset = 404).
+  Hearth never calls Mission Control: it is tailnet-only.
+- `src/lib/office/`: `parseGlance` and `parseNotifications`
+  (`notifications.ts`) keep only the fields they know (`schema` must be 1;
+  notifications `{id, title, body?, level, at}`, 20 at most, title 80, body
+  160, one line) and the latest of each lives on `globalThis`, never on disk.
+  Stale after five minutes without a push. Notification text is never logged
+  (counts only).
+- The glance has no free text: a new field is a spec amendment (D14), on both
+  sides. Notifications are the only text from Mission Control, of the kinds
+  its own config list allows; nothing else from it (inbox, sessions, drafts,
+  messages, other workspaces) may reach Hearth. `GET /api/office/notifications`
+  is device-only, in `UNCOVERED_ROUTES`, never a connector or Penelope tool,
+  never in the Home Base feed; `NotificationsTile` carries `data-no-usage`.
+- With the Office tile gone nothing shows the glance; retiring it is Mitchell's
+  call (handoff Part 6).
 - Key: `scripts/backend.sh hearth-glance-token` in mission-control prints the
   digest (the key stays in its data folder). `HEARTH_OFFICE_URL` (https) adds an
-  "Open the Office" link on personal devices only.
+  "Open" link on personal devices only. `HEARTH_OFFICE_MOCK=1` serves a sample
+  glance and notifications in development.
 
 ## The screen's off hours
 
@@ -289,7 +346,7 @@ Run from PowerShell, or from WSL as
   `error`, `ignored`) → screen reads them as SSE from
   `/api/ember/turns/{id}/stream`. The stream needs
   `cache-control: no-cache, no-transform`, or a proxy buffers it.
-- **Who is speaking** (2026-12-09): Settings → Penelope → Voices records each
+- **Who is speaking** (2026-12-09): Settings → People (Voice → Teach) records each
   person (sentences, then her name); the bridge keeps the clips and a voice
   fingerprint per person (`ember_bridge/voices.py`, sherpa-onnx + WeSpeaker,
   model fetched by `python -m ember_bridge voice-model`) and names the speaker
@@ -326,7 +383,7 @@ Run from PowerShell, or from WSL as
   into one recorder and the audio came out interleaved. A browser that refuses
   the microphone (`MicError.blocked`; a kiosk WebView does unless its app
   allows it) sets `micBlocked` in the store, only once the page has been
-  touched, and Settings then says a setting is in the way, not a missing tap.
+  touched, and Settings → Setup → Connected apps (Penelope row) then says a setting is in the way, not a missing tap.
   The microphone is let go when her panel closes (`releaseMic`, 2026-12-13:
   it stayed on after every answer until the page reloaded); code that needs it
   open holds a turn or `sampling`. A turn that said nothing (the music did it,
@@ -650,8 +707,8 @@ Run from PowerShell, or from WSL as
     camera chose, and holds the idle return while that person stays (30 min cap). When they
     walk off (nobody, not a second face) it goes back to Today as well, if nobody was using it.
     `faces.presence` journal lines carry every member's score.
-  - **Teach**: Settings → Screens → Faces (`FaceSettings.tsx`; it sat under Penelope for an hour
-    after the regroup and nobody found it), per person, 45 s at most: 15 clear
+  - **Teach**: Settings → People, Face → Teach (`PeopleSettings.tsx`; state in
+    `FaceSettings.tsx`; Forget is in the row's "…" sheet), per person, 45 s at most: 15 clear
     looks (face ≥ 14% of the picture) become prints in `faces_dir`
     (`~/.local/share/hearth-ember/faces/<key>.json`, 0600, newest 60 kept). Hearth gets
     counts only (`/api/ember/bridge/faces/book`, re-posted every 2 min); "Forget" queues
@@ -659,9 +716,9 @@ Run from PowerShell, or from WSL as
     mean of a person's three closest prints, needs ≥ 0.45 and 0.07 ahead of the next
     person. `python -m ember_bridge faces` prints how far apart everyone is: tune
     `MATCH_THRESHOLD`/`MATCH_MARGIN` from it once the family has taught it.
-  - **Check**: Settings → Camera check (`CameraCheck.tsx`), three minutes of numbers per
-    still (face width as a share of the picture, score, light, sharpness, verdict); learns
-    nothing. One `faces.check_ended` journal line per check (`ended` = stopped / time_up /
+  - **Check**: Settings → Setup → Camera check (`CameraCheck.tsx`): one button, a plain
+    verdict on screen; the per-still numbers (face width, score, light, sharpness, verdict)
+    still reach Hearth but show only in the journal; learns nothing. One `faces.check_ended` journal line per check (`ended` = stopped / time_up /
     not_started from Hearth, or bridge_limit / bridge_stopping / camera_wont_start /
     refused_N / mode_changed / error; `unreachable` = readings lost to a restart).
   - Hearth never gets a picture or a print; `faces.ts` keeps only known fields and writes
@@ -706,7 +763,7 @@ Run from PowerShell, or from WSL as
   tool list every turn and kills a process that has anything else. Change those
   flags only with that test (`tests/test_e2e_real.py`) passing.
 
-## The room's volume (Settings → Volume, 2026-12-13)
+## The room's volume (Settings → Sound & music → Volume, 2026-12-13)
 
 - **The tablet's media volume is the room's one level, and the puck's dial is
   its main control** (Mitchell, 2026-12-13 evening: "the main source of
@@ -808,11 +865,20 @@ Run from PowerShell, or from WSL as
   dir, run by the server itself (`src/lib/govee/schedules.ts`, started from
   `src/instrumentation.ts`, checked every 20 s, household time, up to 5 min
   late, written down before running so a restart doesn't repeat one). The
-  bottom-right switch on every wide page (`LightsSwitch`) reads
+  bottom-right switch on every wide page (`LightsSwitch`, a round button the
+  size of Settings since 2026-12-14: amber bulb while any light is on) reads
   `GET /api/lights?cached=1`: what Hearth last knew, re-read in the background
   at most every 10 min, because Govee allows ~10,000 calls a day per account
   and a full read is one call per light. The page fits every room without
-  scrolling (`columnsFor`; past two rows the cards move colors into a sheet).
+  scrolling (`columnsFor`; rows capped at 18rem and centred). Every room card
+  is compact (2026-12-14 handoff): name, switch, brightness ("Off" when off),
+  "Colors" for the room's sheet, and plug lights as named switches; a lit room
+  glows in its color (literal `rgba()` gradient plus a rim), an off room is
+  darker glass. The room sheet holds whites and colors, then one row per light
+  with its own switch; a row opens that light (back arrow to the room). The
+  top row is three kinds: power (one "All on | All off", each half sends what
+  it says), the modes (bigger, the active one white with a check), Schedules
+  (a quiet link).
 - **What the 2026-12-13 review changed in the lights** (each was a real fault):
   the corner switch sends `on`/`off`, what its label says, never `toggle`
   (the label is from the cache, a toggle is decided from a fresh read, so a
@@ -1046,7 +1112,7 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   `photos.json` (the list, and the ids of photos someone removed). At most
   1000 photos, 4 MB each; in practice about 250 KB each.
 - A paired device lists, views, adds (`POST /api/photos`, the browser shrinks
-  the picture to 1600px first; Settings → Photos; both upload routes read the
+  the picture to 1600px first; Settings → Setup → Photos; both upload routes read the
   body through `photoBytes`, which stops at the size limit instead of taking
   the whole upload into memory first) and removes (`DELETE`, the
   "Don't show" control on Home). A removed id is remembered so the importer
@@ -1078,7 +1144,7 @@ are gone; don't reintroduce them. Spec §7 has the direction.
 - `src/lib/weather/`: Open-Meteo forecast (`client.ts`), kept in process memory
   ten minutes per place and served stale for up to two hours if the service
   stops answering. Fahrenheit; times in the household timezone.
-- The town is chosen in Settings → Weather (`GET /api/weather/places?q=`, then
+- The town is chosen in Settings → Setup → Weather (`GET /api/weather/places?q=`, then
   `PUT /api/weather/place`) and stored in `settings.json` beside the colors, so
   `setColorOverride` and `setWeatherPlace` share one write queue and each keeps
   the other's data. `HEARTH_WEATHER_LAT/LON/NAME` are a fallback only.
@@ -1150,7 +1216,7 @@ them is a decision Mitchell has not made (spec D13).
   sound: `src/lib/speakerKeeper.ts` (a 25 Hz tone at -30 dBFS plus hiss at
   -66 dBFS, its own AudioContext, checked every minute), mounted by
   `SpeakerKeeper` in `ScreenKeepers.tsx`, on unless `hearth.speakerAwake` is
-  `off` (Settings, This screen). It runs through the screen's off hours too.
+  `off` (Settings → Setup → Screens). It runs through the screen's off hours too.
   The speaker must stay plugged in. To see the link:
   `adb shell dumpsys bluetooth_manager | grep -E "rec\[.*(CONNECTION|AUDIO)_STATE"`.
 - Sound goes to a paired WONDERBOOM 4 (Bluetooth, music profile only). An open

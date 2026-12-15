@@ -15,12 +15,16 @@ export const FAMILY_FILTER_KEY = "__family__";
 /**
  * Whether a member (by key) is "concerned" with an event — the filter-chip
  * predicate. A member concerns an event when they are tagged on it, or, for an
- * untagged event, when they own the calendar it lives on (the Phase 1 fallback).
+ * untagged event, when they own the calendar it lives on (the Phase 1 fallback)
+ * or are a kid its title names (`aboutKeys`).
  * This is exactly the set `resolveEventColors` would paint for that member, so
  * filtering and coloring never disagree.
  */
 export function memberConcerns(event: CalendarEvent, memberKey: string): boolean {
   if (event.memberKeys.length > 0) return event.memberKeys.includes(memberKey);
+  // An untagged event about kids (`aboutKeys`, painted in their colors) is
+  // theirs too, and still its owner's.
+  if (event.aboutKeys?.includes(memberKey)) return true;
   return event.defaultMemberKey === memberKey;
 }
 

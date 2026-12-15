@@ -32,8 +32,10 @@ const DEVICE = "test-device-token";
 // suite never touches a developer's local .hearth-data.
 const DATA_DIR = baseArg ? null : mkdtempSync(join(tmpdir(), "hearth-test-"));
 const PHOTOS_TOKEN = "test-photos-import-token";
+const OFFICE_TOKEN = "test-office-feed-token";
 const TEST_ENV = {
   HEARTH_PHOTOS_TOKEN_SHA256: createHash("sha256").update(PHOTOS_TOKEN, "utf8").digest("hex"),
+  HEARTH_OFFICE_TOKEN_SHA256: createHash("sha256").update(OFFICE_TOKEN, "utf8").digest("hex"),
   ...(DATA_DIR ? { HEARTH_DATA_DIR: DATA_DIR } : {}),
   HEARTH_PUBLIC_URL: BASE,
   HEARTH_MCP_SECRET: SECRET,
@@ -638,6 +640,45 @@ async function run() {
     const again = await (await req(`/api/photos/import/${newId}`, { method: "PUT", headers: importAuth, body: jpeg(2) })).json();
     check("the importer adds a photo once", imported.status === 201 && again.status === "exists");
     check("the import token opens nothing else", (await req("/api/photos", { headers: importAuth })).status === 401);
+    // Mission Control's notifications: its token posts the list, a paired device reads it.
+    const officeAuth = { authorization: `Bearer ${OFFICE_TOKEN}`, "content-type": "application/json" };
+    const longTitle = "T".repeat(200);
+    const sent = await req("/api/office/notifications", {
+      method: "POST",
+      headers: officeAuth,
+      body: JSON.stringify({
+        schema: 1,
+        generated_at: new Date().toISOString(),
+        notifications: [
+          { id: "a", title: "Older", level: "info", at: "2026-12-14T10:00:00Z", secret: "MARKER-EXTRA" },
+          { id: "b", title: longTitle, body: "line\nbreak", level: "urgent", at: "2026-12-14T11:00:00Z" },
+          { id: "c", title: "Unknown level", level: "loud", at: "2026-12-14T12:00:00Z" },
+          ...Array.from({ length: 30 }, (_, i) => ({ id: `n${i}`, title: `n${i}`, level: "info", at: "2026-12-13T00:00:00Z" })),
+        ],
+      }),
+    });
+    check("Mission Control's token posts its notifications", sent.status === 204, String(sent.status));
+    const noteRead = await req("/api/office/notifications", { headers: cookie });
+    const notes = await noteRead.json();
+    check(
+      "notifications: newest first, at most 20, title cut to 80, one line, unknown fields and levels dropped",
+      noteRead.status === 200 && notes.configured === true && notes.notifications.length === 20 &&
+        notes.notifications[0].id === "b" && notes.notifications[0].title.length <= 80 &&
+        notes.notifications[0].body === "line break" && !JSON.stringify(notes).includes("MARKER-EXTRA") &&
+        !notes.notifications.some((n) => n.id === "c"),
+      JSON.stringify(notes).slice(0, 300),
+    );
+    check("notifications need a paired device to read", (await req("/api/office/notifications")).status === 401);
+    check(
+      "the device cookie can't post notifications",
+      (await req("/api/office/notifications", { method: "POST", headers: { ...cookie, "content-type": "application/json" }, body: "{}" })).status === 401,
+    );
+    check(
+      "the Office token can't read them back",
+      (await req("/api/office/notifications", { headers: { authorization: `Bearer ${OFFICE_TOKEN}` } })).status === 401,
+    );
+    const wrongSchema = await req("/api/office/notifications", { method: "POST", headers: officeAuth, body: JSON.stringify({ schema: 2, generated_at: new Date().toISOString(), notifications: [] }) });
+    check("a notification list of an unknown schema is refused", wrongSchema.status === 400);
     const own = await (await req("/api/allowance?viewer=lincoln", { headers: cookie })).json();
     check("wall: a kid's lens reads their own balance", own.balance?.cents === 1250 && own.balance.source === "manual");
     const sibling = await (await req("/api/allowance?viewer=ollie", { headers: cookie })).json();

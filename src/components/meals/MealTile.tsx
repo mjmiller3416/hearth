@@ -19,7 +19,7 @@ import { MealImage } from "./mealVisuals";
 // (`ArrangeGrid`). The earlier/later arrow buttons it had first read as
 // confusing on the wall (Mitchell, same evening).
 
-/** The two-tap "Cooked" control. Disarms itself after a few seconds. */
+/** The two-tap "Mark cooked" control. Disarms itself after a few seconds. */
 export function CookedButton({
   name,
   onCook,
@@ -49,7 +49,9 @@ export function CookedButton({
       } ${className}`}
     >
       <Check className="size-4" strokeWidth={3} aria-hidden />
-      {armed ? "Sure?" : "Cooked"}
+      {/* "Mark cooked", as the recipe sheet says: a bare "Cooked" by a
+          check read as a status, not a button (UI handoff, 2026-12-14). */}
+      {armed ? "Sure?" : "Mark cooked"}
     </button>
   );
 }
@@ -67,11 +69,18 @@ export function MealTile({
   today,
   onOpen,
   onCook,
+  index,
   arrange,
 }: {
   meal: PlannedMeal;
   /** Household-zone "now", for the day label. */
   today: Date;
+  /**
+   * Its place in the plan (0 = next). Only the first undated meal is tagged
+   * "Up next"; Enchanted Spoon's planner sets no dates, so every tile said it
+   * (UI handoff, 2026-12-14). Unset counts as first.
+   */
+  index?: number;
   onOpen: () => void;
   onCook: () => void;
   /** Set while the plan is being arranged. */
@@ -79,6 +88,10 @@ export function MealTile({
 }) {
   const day = planDay(meal.scheduledDate, today);
   const tonight = day.offset === 0;
+  const place = arrange?.index ?? index ?? 0;
+  // A dated meal says its day; an undated one is "Up next" only at the front.
+  const tag = day.offset !== null ? (day.sub && !tonight ? `${day.label} · ${day.sub}` : day.label) : place === 0 ? day.label : null;
+  const lead = tonight || (day.offset === null && place === 0);
   return (
     // "Cooked" is a sibling of the open button, not nested inside it.
     <div className="on-color relative">
@@ -93,18 +106,25 @@ export function MealTile({
       >
         <MealImage id={meal.mealId} name={meal.name} imageUrl={meal.imageUrl} iconClassName="size-20 -translate-y-[3.1rem] translate-x-[5.6rem] opacity-85" />
         <span className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 via-50% to-transparent" aria-hidden />
-        <span
-          className={`absolute left-3 top-3 rounded-full px-3 py-1.5 text-tiny font-bold uppercase leading-none tracking-wide ${
-            tonight ? "bg-spark text-night" : "bg-black/35 text-white"
-          }`}
-        >
-          {day.sub && !tonight ? `${day.label} · ${day.sub}` : day.label}
-        </span>
-        <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 p-4 pr-[7.25rem]">
+        {tag && (
+          <span
+            className={`absolute left-3 top-3 rounded-full px-3 py-1.5 text-tiny font-bold uppercase leading-none tracking-wide ${
+              lead ? "bg-spark text-night" : "bg-black/35 text-white"
+            }`}
+          >
+            {tag}
+          </span>
+        )}
+        {/* The name gets the tile's whole width; only the facts' row under it
+            keeps clear of the button in the corner (the name used to stop
+            short of it on both lines and cut off with room to spare). */}
+        <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1 px-4 pb-3.5 pt-4">
           <span className="line-clamp-2 font-display text-lead font-medium leading-tight text-white">
             {meal.name}
           </span>
-          <MealMeta totalTime={meal.totalTime} sideDishCount={meal.sideDishCount} />
+          <span className="flex min-h-10 items-center pr-[8.5rem] wide:min-h-14">
+            <MealMeta totalTime={meal.totalTime} sideDishCount={meal.sideDishCount} />
+          </span>
         </span>
         {arrange && (
           // The arranging outline is drawn INSIDE the tile: a ring outside it

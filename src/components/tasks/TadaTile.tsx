@@ -97,23 +97,50 @@ function Wins({ wins, onBadges }: { wins: TadaWins; onBadges: () => void }) {
               type="button"
               onClick={onBadges}
               aria-label={`Your badges (${wins.badges.length})`}
-              className="flex items-center gap-1.5 self-start rounded-full bg-fill py-1 pl-1 pr-3.5 transition-colors active:bg-fill-2"
+              className="flex max-w-full shrink-0 items-center gap-1.5 self-start overflow-hidden rounded-full bg-fill py-1 pl-1 pr-3.5 transition-colors active:bg-fill-2"
             >
               {wins.badges.slice(0, BADGES_ON_TILE).map((b) => (
                 <span
                   key={b.code}
                   title={b.name}
-                  className="flex size-9 items-center justify-center rounded-full bg-fill-2 text-[1.15rem] leading-none"
+                  className="flex size-9 shrink-0 items-center justify-center rounded-full bg-fill-2 text-[1.15rem] leading-none"
                 >
                   {b.emoji || "⭐"}
                 </span>
               ))}
-              <span className="pl-1 text-small font-semibold text-fg">Badges</span>
+              <span className="shrink-0 pl-1 text-small font-semibold text-fg">Badges</span>
             </button>
           )}
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * Her one next task with its Done, and her wins and badges under it: the
+ * tile's content, which her own page's Right now panel shows instead of the
+ * tile (2026-12-14 handoff).
+ */
+export function TadaNext({ session }: { session: CleanSession }) {
+  const refreshKey = `${session.completions.length}:${session.justDone?.task.id ?? ""}`;
+  const wins = useTadaWins(true, refreshKey).data?.wins ?? null;
+  const [badgesOpen, setBadgesOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-3.5">
+      <SourceGate
+        state={session.state}
+        configured={session.configured}
+        app="Tada!"
+        what="Your next task and your wins"
+        rows={2}
+        compact
+      >
+        <CleanTask session={session} compact />
+        {wins && <Wins wins={wins} onBadges={() => setBadgesOpen(true)} />}
+      </SourceGate>
+      {badgesOpen && wins && <BadgeSheet badges={wins.badges} onClose={() => setBadgesOpen(false)} />}
+    </div>
   );
 }
 

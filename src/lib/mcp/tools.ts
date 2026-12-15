@@ -112,6 +112,9 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "GET /api/office":
     "Mitchell's business staff at a glance, for his own page; it isn't household data and ChatGPT has no part in it.",
   "POST /api/office/glance": "Mission Control's own feed route (its token, not the wall's).",
+  "POST /api/office/notifications": "Mission Control's own feed route (its token, not the wall's).",
+  "GET /api/office/notifications":
+    "Mitchell's business notifications, for his own page only; never household data, never ChatGPT's or Penelope's.",
   "PUT /api/music/speakers": "The household's usual speaker is chosen once, in Settings → Music.",
   "GET /api/music/connect": "Signing the household's Spotify account in is done by a person, in a browser.",
   "DELETE /api/music/connect": "Signing Spotify out is done by a person, in Settings → Music.",

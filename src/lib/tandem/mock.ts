@@ -35,14 +35,14 @@ const ROUTINE: Block[][] = [
     ["link", "Piano", "15:30", "16:00"],
   ],
   [
-    ["link", "Math live class", "09:00", "09:45"],
+    ["link", "CANCELED: Math LiveLesson - Ms. Rivera", "09:00", "09:45"],
     ["link", "Writing", "10:00", "11:00"],
     ["link", "Book club", "10:30", "11:30"],
     ["ollie", "Circle time", "09:00", "09:30"],
     ["ollie", "Swim lesson", "16:00", "16:45"],
   ],
   [
-    ["link", "History", "09:00", "10:00"],
+    ["link", "History LiveLesson - Mr. Chen", "09:00", "10:00"],
     ["ollie", "Phonics", "09:30", "10:30"],
     ["ollie", "Music", "11:00", "11:45"],
     ["link", "Soccer practice", "16:00", "17:30"],
@@ -65,7 +65,8 @@ export function mockWeek(monday: string): ScheduleActivity[] {
       end,
       important: Boolean(important),
       // All three states: "live" names are live lessons, Piano is marked not
-      // live, and everything else is unset.
+      // live, and everything else is unset. Wednesday's canceled LiveLesson
+      // shows how the School page draws one.
       liveLesson: /live/i.test(name) ? true : name === "Piano" ? false : null,
     })),
   );

@@ -38,7 +38,7 @@ Tada!: her next task with its Done button, and her wins (days in a row, ta-das
 today and this week, badges). Only numbers that go up are shown there.
 
 **Family photos.** Home shows one family photo behind the clock, changing every
-45 seconds. Add them from a phone or laptop in Settings → Photos (they are shrunk
+45 seconds. Add them from a phone or laptop in Settings → Setup → Photos (they are shrunk
 before they are sent), or in bulk from folders on the home server with
 `node scripts/import-photos.mjs` (see the top of that script). Tap the photo on
 Home to open it large: the arrows and the strip along the bottom go through all
@@ -51,12 +51,12 @@ lights on. Or say "Penelope" to the living room's puck. See
 [Ember](#ember-the-voice-assistant).
 
 **Screen off hours.** Any screen can turn itself off on a schedule (Settings →
-This screen → Screen off: an off time and a back-on time). It goes black once
+This screen: an off time and a back-on time). It goes black once
 the screen has been left alone for a couple of minutes inside those hours, never
 while someone is using it, and the black says "Touch anywhere to wake it" for a
 few seconds. A touch wakes it for two minutes; so does a timer going off.
 
-**Weather.** Choose the town once in Settings → Weather (type a town or ZIP
+**Weather.** Choose the town once in Settings → Setup → Weather (type a town or ZIP
 code and pick the match). Home then shows the conditions under the clock, and
 the hours ahead in a tile once the school day is over. The forecast comes from
 Open-Meteo, a free service with no account; only the town's location is sent.
@@ -65,10 +65,10 @@ Open-Meteo, a free service with no account; only the town's location is sent.
 when the screen comes back into view) and shows one of the same four states
 everywhere: loading, not connected, can't reach it right now, or its data with a
 quiet "as of 8:14" once it has gone stale. One app being down never blanks the
-rest. Settings → Connected apps checks all of them live.
+rest. Settings → Setup → Connected apps checks all of them live.
 
 **Shared screens and personal screens.** Hearth tells the wall from a phone or
-laptop by its size and pointer (Settings → This screen overrides the guess):
+laptop by its size and pointer (Settings → Setup → This screen is overrides the guess):
 
 - A **shared** screen (large, touch-only) types with the in-app keyboard,
   switches to the evening theme at night
@@ -87,6 +87,60 @@ real apps. Chores and Cleaning call the Tada! contract in
 `docs/tada-integration-requirements.md`. Tada!'s lists and supplies shelf
 (spec §4.4, §4.6) are not built. The allowance card is off the screens (see
 [Allowance](#allowance-and-greenlight)).
+
+## Settings
+
+Four groups (the gear in the bar). The screens keep the words short; how each
+thing works is here.
+
+- **People:** one row per person: their color, whether the wall knows their
+  face, whether Penelope knows their voice (a check, or Teach), and a "…" sheet
+  to teach more or forget. Family has a color only.
+  - *Color* recolors that person on every screen at once (spec D12).
+  - *Face* is taught at the wall, where the camera is: Teach, then stand in
+    front of the wall looking at the screen for about ten seconds. The home
+    server keeps a face print per person (numbers, not a picture); Forget
+    deletes it. Shown once Penelope's helper is set up.
+  - *Voice* takes about three minutes of reading sentences aloud, then saying
+    "Penelope" a few times, on a screen with a microphone (the wall). The
+    recordings stay on the home server, never in Hearth. Forget deletes
+    everything kept for that person.
+- **This screen** (kept in this browser only): Appearance; the off hours (see
+  Screen off hours above; while dark the screen also stops holding the display
+  awake, so the display's own sleep can take over); on the wall, switching to
+  whoever the camera sees (touching the screen always wins); and "Play music on
+  this screen" (see Music).
+- **Sound & music:** the room's one volume (the puck's dial, "Penelope,
+  louder" and the slider all move it), a day and a night level that are set
+  once at each start time, the least a ringing timer is turned up to, and the
+  usual speaker. Only speakers Spotify can see right now are listed: a phone or
+  computer shows up while Spotify is open on it.
+- **Setup:** Connected apps (each app Hearth talks to, checked live: Google
+  Calendar, Tada!, Tandem, Enchanted Spoon, Penelope, Spotify with its sign-in
+  and Disconnect, Govee), the weather town, photos, what kind of screen this is,
+  keeping the wall's Bluetooth speaker awake, and the camera check.
+  - *Not set up* means that app's address or key isn't on the Hearth server;
+    *Not answering* means it is but didn't reply just now (Hearth keeps showing
+    what it last heard and tries again every minute).
+  - *This screen is:* on the screen that has been told it is the wall, changing
+    this asks first: Penelope speaking a puck's answers, the face switch and
+    the room's volume belong to that screen only, and Auto clears what tells it
+    so.
+  - *Keep the speaker awake* (shared screens): the screen always plays a sound
+    too quiet and too low to hear, so a Bluetooth speaker that switches itself
+    off after a few quiet minutes stays on. Keep the speaker plugged in:
+    staying awake uses its battery.
+  - *Camera check:* stand in front of the wall for up to three minutes and it
+    says whether the camera can make out a face. It keeps nothing and learns
+    nobody's face; the numbers per check are in the bridge's journal
+    (`faces.check_ended`).
+  - *Add another screen:* open Hearth's address with `/setup?token=…` on the
+    end, once (Mitchell has the token). It then stays signed in, with no login
+    and no timeout. On a phone, add it to the home screen to open it like an
+    app.
+
+Old links still work: `?s=home` and `?s=apps` open Setup, `?s=screens` This
+screen, `?s=penelope` People, and `?music=` (back from Spotify) Sound & music.
 
 ## Stack
 
@@ -457,11 +511,9 @@ home server is never opened to the internet. The contract between them is
 - **Timers and alarms** are kept by Hearth, so every screen shows the same ones:
   a chip in the bar while one runs, and a full-screen "Time's up" with a chime
   when it rings (tap Stop on any screen). They survive a restart.
-- **Listening for its name** is off until someone turns it on, per screen, in
-  Settings → Ember. While on, that screen's microphone stays open and each thing
-  it hears is sent through Hearth to the home server, which checks for "Ember".
-  Nothing is kept, and what wasn't for Ember goes no further and shows nothing.
-  With it off, Ember only listens after a tap on the microphone.
+- **Listening for its name** is the puck's job (the home server listens to
+  it). No screen listens for her name: a screen listens after a tap on the
+  microphone.
 - **Turn it on:** install the bridge on the home server
   ([`ember-bridge/README.md`](ember-bridge/README.md)); its `token` command
   prints a digest. Set `HEARTH_EMBER_BRIDGE_SHA256` on Railway to that. Until
@@ -532,15 +584,16 @@ Set it up once:
    under the app's User Management (up to five people).
 2. Put the app's Client ID and Client secret on Railway as `SPOTIFY_CLIENT_ID`
    and `SPOTIFY_CLIENT_SECRET`.
-3. On a phone or computer, open Hearth, Settings, Music, **Connect Spotify**,
+3. On a phone or computer, open Hearth, Settings, Setup, **Connect Spotify**
+   (in Connected apps),
    and sign in with the family's account. (The wall has no keyboard for
    Spotify's sign-in page.)
-4. In the same tile, pick the **usual speaker**: where music goes when nobody
+4. In Settings → Sound & music, pick the **usual speaker**: where music goes when nobody
    names one. Without one, Hearth uses the speaker music is already on, or
    asks which. To make it the wall tablet itself, see the next part.
 
 **The wall tablet as the speaker.** On the tablet (after step 3 was done on any
-device): Settings, Music, turn on **Play music on this screen**. The tablet
+device): Settings → This screen, turn on **Play music on this screen**. The tablet
 then registers with Spotify as "Hearth Wall", and on a wall screen that switch
 also makes it the usual speaker. From then on "Ember, play some jazz" plays out
 of the tablet. What can get in the way:
@@ -576,7 +629,7 @@ Things to know:
   them: the account's own "Allow explicit content" switch is the full control.
 - The Home Assistant Voice puck cannot be a Spotify speaker (Spotify doesn't
   know it). Ask it for music and the music plays on the usual speaker.
-- **Turn it off:** remove the two variables, or Disconnect in Settings.
+- **Turn it off:** remove the two variables, or Disconnect in Settings → Setup.
 
 `npm run test:ember` covers music end to end against `scripts/fake-spotify.mjs`
 (the sign-in, renewed and withdrawn tokens, speakers, play, controls, refusals).

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Cog, Maximize2, Shuffle, Volume2, VolumeX, X } from "lucide-react";
+import { Maximize2, Shapes, Shuffle, Volume2, VolumeX, X } from "lucide-react";
+import { useHousehold } from "@/components/app/Household";
 import { FidgetSurface } from "@/components/fidgets/FidgetSurface";
 import { Button, IconButton } from "@/components/ui/Button";
 import { Tile } from "@/components/ui/Tile";
@@ -16,9 +17,10 @@ import { setPref, useDeviceClass, usePref } from "@/lib/prefs";
 // for a while after it lets go. They come from Drift's Kinetic Desk
 // (src/lib/fidgets) and are drawn in the kid's own color.
 //
-// The tile shows a few toys (three on a wide screen, two on a phone). "New
-// ones" swaps them for others, and the corner button opens all six full
-// screen. Sound is off until someone turns it on; the choice is remembered on
+// On a phone the tile shows two toys; "New ones" swaps them for others, and
+// the corner button opens all six full screen. On a wide screen there is no
+// tile: a round button in the bottom bar (`FidgetsButton`, shown while a kid is
+// looking) opens the same full-screen tray (2026-12-14 handoff). Sound is off until someone turns it on; the choice is remembered on
 // this device (the `fidgetSound` preference), and even then nothing sounds
 // until a toy is touched.
 
@@ -125,7 +127,7 @@ function BigFidgets({
       <header className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top,0px))] wide:px-6 wide:pt-4">
         <h2 className="mr-auto flex min-w-0 items-center gap-2.5 text-fg">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-fill-2">
-            <Cog className="size-[1.15rem]" strokeWidth={2.25} aria-hidden />
+            <Shapes className="size-[1.15rem]" strokeWidth={2.25} aria-hidden />
           </span>
           <span className="truncate font-display text-lead font-medium leading-none">Fidgets</span>
         </h2>
@@ -152,6 +154,49 @@ function BigFidgets({
   );
 }
 
+/**
+ * All six toys full screen, for one kid, in their color, with this device's
+ * sound choice. The bar's button mounts it; key it by the kid so each gets a
+ * fresh tray. Nothing is drawn until the browser knows the color.
+ */
+export function FidgetsFullScreen({
+  member,
+  onClose,
+}: {
+  member: { key: string; name: string; color: string };
+  onClose: () => void;
+}) {
+  const sound = usePref("fidgetSound") === "on";
+  const color = useMemberColor(member.color);
+  if (color === null) return null;
+  return <BigFidgets name={member.name} color={color} sound={sound} onClose={onClose} />;
+}
+
+/**
+ * The round fidgets button in the wide bar: only while the lens is a kid. A
+ * tap opens their full-screen tray.
+ */
+export function FidgetsButton() {
+  const { lens } = useHousehold();
+  const [open, setOpen] = useState<string | null>(null);
+  const close = useCallback(() => setOpen(null), []);
+  if (!lens || lens.role !== "kid") return null;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(lens.key)}
+        aria-label={`${lens.name}'s fidgets`}
+        className="dock flex size-[3.75rem] shrink-0 items-center justify-center rounded-full text-fg transition-transform active:scale-90"
+      >
+        <Shapes className="size-6" strokeWidth={2.2} aria-hidden />
+      </button>
+      {/* Changing the lens closes it: the tray belongs to the kid it was opened for. */}
+      {open === lens.key && <FidgetsFullScreen key={lens.key} member={lens} onClose={close} />}
+    </>
+  );
+}
+
 export function FidgetTile({
   member,
   className = "",
@@ -174,7 +219,7 @@ export function FidgetTile({
     <Tile
       tone="leaf"
       title="Fidgets"
-      icon={Cog}
+      icon={Shapes}
       className={className}
       bodyClassName="flex flex-col"
       action={

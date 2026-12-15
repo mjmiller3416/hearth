@@ -19,7 +19,7 @@ import { Pager } from "@/components/ui/Pager";
 // Kitchen: the meal plan and the shopping list together, because in the kitchen
 // they are one job (what's for dinner, do we have what it needs). Both come
 // from Enchanted Spoon, which still owns the plan and all the list's logic
-// (spec D6): the plan takes "Cooked" and a new order ("Arrange", 2026-12-14,
+// (spec D6): the plan takes "Mark cooked" and a new order ("Arrange", 2026-12-14,
 // Maryann's ask), and the list takes additions. Adding, removing and swapping
 // meals stay in Enchanted Spoon.
 //
@@ -115,11 +115,12 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
             </>
           ) : (
             <div className={GRID_CLASS} style={GRID_STYLE}>
-              {plan.meals.map((meal) => (
+              {plan.meals.map((meal, index) => (
                 <MealTile
                   key={meal.entryId}
                   meal={meal}
                   today={today}
+                  index={index}
                   onOpen={() => setOpen(meal)}
                   onCook={() => plan.cook(meal)}
                 />

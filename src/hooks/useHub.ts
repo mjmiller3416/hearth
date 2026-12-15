@@ -24,7 +24,7 @@ import type {
   ShoppingListPayload,
 } from "@/lib/spoon/types";
 import type { SchedulePayload } from "@/lib/tandem/types";
-import type { OfficePayload } from "@/lib/office/types";
+import type { NotificationsPayload, OfficePayload } from "@/lib/office/types";
 import type { PhotosPayload } from "@/lib/photos/types";
 import type { WeatherPayload } from "@/lib/weather/types";
 import type {
@@ -516,6 +516,20 @@ export function useOffice(enabled: boolean): UpstreamState<OfficePayload> {
   const mounted = useMounted();
   const fetcher = useCallback(() => getJson<OfficePayload>("/api/office"), []);
   return useUpstream<OfficePayload>(fetcher, { enabled: mounted && enabled, intervalMs: 30_000, cacheKey: "/api/office" });
+}
+
+/**
+ * Mission Control's notifications, for the tile on Mitchell's page. Polled a
+ * little faster than the glance: Mission Control pushes on every change.
+ */
+export function useOfficeNotifications(enabled: boolean): UpstreamState<NotificationsPayload> {
+  const mounted = useMounted();
+  const fetcher = useCallback(() => getJson<NotificationsPayload>("/api/office/notifications"), []);
+  return useUpstream<NotificationsPayload>(fetcher, {
+    enabled: mounted && enabled,
+    intervalMs: 20_000,
+    cacheKey: "/api/office/notifications",
+  });
 }
 
 // ── Weather (Open-Meteo, for the town chosen in Settings) ───────────────────

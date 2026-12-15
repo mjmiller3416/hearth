@@ -6,8 +6,8 @@ import { usePhotos } from "@/hooks/useHub";
 import { useTouchWall } from "@/hooks/useTouchWall";
 import { PHOTO_MAX_EDGE } from "@/lib/photos/types";
 
-// Settings → Photos: how many family photos Home is cycling through, and a way
-// to add more from this phone or laptop. Each picture is shrunk in the browser
+// Settings → Setup → Photos: how many family photos Home is cycling through,
+// and (not on the wall) a way to add more from this phone or laptop. Each picture is shrunk in the browser
 // before it is sent, so a batch from a phone goes up quickly and the original
 // never leaves the device. Taking a photo down happens on Home: tap it.
 
@@ -80,8 +80,10 @@ export function PhotoSettings() {
         {photos.isLoading
           ? "Checking…"
           : count === 0
-            ? "No photos yet. Add some and Home shows them behind the clock, one at a time."
-            : `Home is showing ${count} ${count === 1 ? "photo" : "photos"}, one at a time.`}
+            ? isWall
+              ? "No photos yet. Add them from a phone or laptop."
+              : "No photos yet. Add some and Home shows them behind the clock."
+            : `Home is showing ${count} ${count === 1 ? "photo" : "photos"}.`}
       </p>
       {photos.data && !photos.data.durable && (
         <p className="rounded-2xl bg-bad-soft px-4 py-3 text-small text-bad">
@@ -123,12 +125,6 @@ export function PhotoSettings() {
           )}
         </div>
       )}
-
-      <p className="text-small text-fg-faint">
-        {isWall ? "Add photos from a phone or laptop: Settings, then Photos. " : ""}
-        To take one down, tap it on Home and choose &ldquo;Don&rsquo;t show&rdquo;. Photos stay on
-        Hearth and only paired screens can see them.
-      </p>
     </div>
   );
 }

@@ -77,21 +77,71 @@ export function weekRangeLabel(monday: string): string {
 
 // ── Visible hours ───────────────────────────────────────────────────────────
 // Tandem allows 8 AM – 10 PM, but a school week rarely spans all of it. The grid
-// fits the hours actually used (padded to whole hours, never under six) so the
-// blocks stay large enough to read from across the room.
+// fits the week's earliest start and latest end, padded out to whole hours, so
+// the blocks stay large enough to read from across the room. It used to start
+// at 8 AM whatever the week held (an empty first hour on a 9 o'clock week,
+// UI handoff 2026-12-14). A short week still spans a few hours, so one class
+// isn't a screen-tall block.
 const DEFAULT_FIRST_HOUR = 8;
 const DEFAULT_LAST_HOUR = 15;
-const MIN_SPAN_HOURS = 6;
-const LATEST_HOUR = 22;
+const MIN_SPAN_HOURS = 4;
+const EARLIEST_HOUR = 0;
+const LATEST_HOUR = 24;
 
 /** [firstHour, lastHour] for the grid, both whole hours. */
 export function visibleHours(activities: ScheduleActivity[]): [number, number] {
   if (activities.length === 0) return [DEFAULT_FIRST_HOUR, DEFAULT_LAST_HOUR];
   let first = Math.floor(Math.min(...activities.map((a) => toMinutes(a.start))) / 60);
   let last = Math.ceil(Math.max(...activities.map((a) => toMinutes(a.end))) / 60);
-  first = Math.min(first, DEFAULT_FIRST_HOUR);
-  if (last - first < MIN_SPAN_HOURS) last = Math.min(first + MIN_SPAN_HOURS, LATEST_HOUR);
+  if (last - first < MIN_SPAN_HOURS) {
+    last = Math.min(first + MIN_SPAN_HOURS, LATEST_HOUR);
+    first = Math.max(EARLIEST_HOUR, Math.min(first, last - MIN_SPAN_HOURS));
+  }
   return [first, last];
+}
+
+// ── Titles ──────────────────────────────────────────────────────────────────
+// Tandem names arrive as typed, often copied from Connexus: "Math LiveLesson -
+// Ms. Rivera", "CANCELED: Language Arts LiveLesson". On a narrow block the
+// word "LiveLesson" pushed the subject and teacher off the end, and a canceled
+// class looked like any other. The view shows the useful words first and draws
+// "live" and "canceled" itself (a camera mark; struck through and dimmed).
+
+export interface SchoolTitle {
+  /** The name with the "LiveLesson" and "canceled" words taken out. */
+  title: string;
+  /** Named as canceled ("CANCELED: …", "(cancelled)", "… - canceled"). */
+  canceled: boolean;
+  /** A live lesson: Tandem's flag, or "LiveLesson"/"live lesson"/"live class" in the name. */
+  live: boolean;
+}
+
+const CANCELED_WORD = /\(?\s*\bcancell?ed\b\s*\)?/i;
+const LIVE_WORDS = /\blive\s*(?:lessons?|class(?:es)?)\b/i;
+// Separators left dangling once a word is gone: "Math - " or ": Science".
+const EDGE_SEPARATORS = /^[\s:;,|·•\-–—]+|[\s:;,|·•\-–—]+$/g;
+
+/** "CANCELED: Math LiveLesson - Ms. Rivera" → "Math - Ms. Rivera", canceled, live. */
+export function schoolTitle(activity: Pick<ScheduleActivity, "name" | "liveLesson">): SchoolTitle {
+  let text = activity.name;
+  const canceled = CANCELED_WORD.test(text);
+  if (canceled) text = text.replace(new RegExp(CANCELED_WORD.source, "gi"), " ");
+  const liveWord = LIVE_WORDS.test(text);
+  if (liveWord) text = text.replace(new RegExp(LIVE_WORDS.source, "gi"), " ");
+  text = text
+    .replace(/\s+/g, " ")
+    // A separator left doubled where a word was: "Math - - Rivera", "Math : - Rivera".
+    .replace(/\s*([:\-–—|·•])\s*(?:[:\-–—|·•]\s*)+/g, " $1 ")
+    .replace(/\s+([:,])/g, "$1")
+    .replace(/\(\s*\)/g, "")
+    .replace(EDGE_SEPARATORS, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return {
+    title: text || activity.name.trim(),
+    canceled,
+    live: activity.liveLesson === true || liveWord,
+  };
 }
 
 // ── Overlap layout (mirrors Tandem's layoutLane) ────────────────────────────

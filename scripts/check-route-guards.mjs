@@ -14,7 +14,9 @@
 //     Home Base feed (its bearer token, `requireHomeBaseToken`);
 //   - PUBLIC: routes that are the authentication itself or carry no household
 //     data (pairing, health, OAuth discovery/registration/consent/token/revoke).
-// Anything not listed must use requireDevice. A listed file that no longer
+// An entry may name a guard per method ({ POST: guard, GET: guard }) when one
+// path is fed by the home server and read by the screens; every handler in such
+// a file must be named there. Anything not listed must use requireDevice. A listed file that no longer
 // exists also fails, so the lists can't silently grow stale.
 //
 // Runs as part of `npm run check:auth` (and so before every build).
@@ -54,6 +56,12 @@ const OAUTH_GUARDED = {
   "src/app/api/ember/bridge/relay/[id]/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   // Mission Control's Office summary, pushed from the home server: its own bearer token.
   "src/app/api/office/glance/route.ts": { name: "requireOfficeToken", module: "@/lib/office/auth" },
+  // Mission Control's notifications: it POSTs with the Office token; a screen GETs
+  // them with the device cookie. One path, a guard per method.
+  "src/app/api/office/notifications/route.ts": {
+    POST: { name: "requireOfficeToken", module: "@/lib/office/auth" },
+    GET: DEFAULT_GUARD,
+  },
 };
 
 const PUBLIC = {
@@ -150,7 +158,9 @@ let guarded = 0;
 for (const file of routes) {
   const rel = posix(file);
   if (PUBLIC[rel]) continue;
-  const guard = OAUTH_GUARDED[rel] ?? DEFAULT_GUARD;
+  const entry = OAUTH_GUARDED[rel] ?? DEFAULT_GUARD;
+  // A per-method entry has no `name` of its own.
+  const guardFor = (method) => (entry.name ? entry : entry[method] ?? null);
   const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const found = handlers(sf);
   if (found.length === 0) {
@@ -159,11 +169,16 @@ for (const file of routes) {
     failures.push(`${rel}: no handler found. Write each as \`export async function GET(...)\` so its guard can be checked.`);
     continue;
   }
-  if (!importsGuard(sf, guard)) {
-    failures.push(`${rel}: missing \`import { ${guard.name} } from "${guard.module}"\``);
-    continue;
-  }
   for (const [name, body] of found) {
+    const guard = guardFor(name);
+    if (!guard) {
+      failures.push(`${rel} ${name}: this file names a guard per method and ${name} has none.`);
+      continue;
+    }
+    if (!importsGuard(sf, guard)) {
+      failures.push(`${rel}: missing \`import { ${guard.name} } from "${guard.module}"\``);
+      continue;
+    }
     if (!opensWithGuard(body, guard)) {
       failures.push(
         `${rel} ${name}: must open with \`const denied = await ${guard.name}(...); if (denied) return denied;\``,

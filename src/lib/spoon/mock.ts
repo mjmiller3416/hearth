@@ -98,7 +98,8 @@ const MEALS: MockMeal[] = [
           { name: "Yellow onion", quantity: 1, unit: null, category: "Produce" },
           { name: "Garlic", quantity: 3, unit: "cloves", category: "Produce" },
           { name: "Crushed tomatoes", quantity: 28, unit: "oz", category: "Canned" },
-          { name: "Olive oil", quantity: 2, unit: "tbsp", category: "Pantry" },
+          // Written the way real Enchanted Spoon rows come: a slug and "tbs".
+          { name: "Olive oil", quantity: 2, unit: "tbs", category: "oils-and-vinegars" },
           { name: "Parmesan", quantity: null, unit: null, category: "Dairy" },
         ],
         steps: [
@@ -109,6 +110,7 @@ const MEALS: MockMeal[] = [
           "Cook the spaghetti to al dente and toss with the sauce.",
           "Finish with grated Parmesan.",
         ],
+        notes: "Save a cup of the pasta water: a splash loosens the sauce.",
       }),
       recipe("r-2", "Garlic Bread", "side", {
         servings: 4,

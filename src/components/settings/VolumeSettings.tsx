@@ -7,7 +7,7 @@ import { useVolume } from "@/hooks/useHub";
 import { clockLabel } from "@/lib/govee/types";
 import type { VolumeSchedule } from "@/lib/volume/types";
 
-// Settings → Volume (2026-12-13): the room's one level, which the puck's dial
+// Settings → Sound & music → Volume (2026-12-13): the room's one level, which the puck's dial
 // is the main control for ("Penelope, louder" and this slider move it too), a
 // day and a night level for it, and how loud a ringing timer is at least. The
 // rules are in src/lib/volume/ (types.ts says why there are no other fixed
@@ -37,7 +37,7 @@ export function VolumeSettings() {
         />
         <p className="text-small text-fg-faint">
           {connected
-            ? "Everything plays at this level. The puck's dial turns it, and so do asking Penelope and this slider."
+            ? "Everything in the room plays at this level. The puck's dial turns it too."
             : "The home server isn't connected to the wall's volume right now, so it can't be changed from here."}
         </p>
       </section>
@@ -63,18 +63,15 @@ export function VolumeSettings() {
               onAt={(nightAt) => saveSchedule({ nightAt })}
               onLevel={(night) => saveSchedule({ night })}
             />
-            <p className="text-small text-fg-faint">The volume moves to each level when it starts; the dial still turns it in between.</p>
+            <p className="text-small text-fg-faint">Sets the room&rsquo;s level at each time. The dial still turns it in between.</p>
           </>
         ) : (
           <p className="text-small text-fg-faint">Off: the volume stays where the dial leaves it.</p>
         )}
       </section>
 
-      <section className="page-keep space-y-1 border-t border-line pt-4">
+      <section className="page-keep border-t border-line pt-4">
         <AlarmRow value={settings.alarm} master={levels.master} onChange={(alarm) => void save({ alarm })} />
-        <p className="text-small text-fg-faint">
-          While a timer rings the room is turned up to this, then back to where it was.
-        </p>
       </section>
 
       {error ? (
@@ -122,20 +119,26 @@ function ScheduleRow({
   );
 }
 
-/** "Timers never quieter than": a switch, and its level once on. */
+/**
+ * "Timers never quieter than": the name and its switch on one row (the switch
+ * used to wrap under the name), then its level once on.
+ */
 function AlarmRow({ value, master, onChange }: { value: number | null; master: number | null; onChange: (value: number | null) => void }) {
   const on = value !== null;
   return (
-    <div className="flex min-h-[3rem] flex-wrap items-center gap-x-3">
-      <span className="flex-1 whitespace-nowrap text-body text-fg wide:w-56 wide:flex-none">Timers never quieter than</span>
-      {on ? (
-        <span className="order-last flex basis-full wide:order-none wide:flex-1 wide:basis-auto">
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-3">
+        <span className="min-w-0 text-body font-semibold text-fg">Timers never quieter than</span>
+        <Toggle on={on} onChange={(next) => onChange(next ? Math.max(60, master ?? 0) : null)} label="Turn timers up while they ring" />
+      </div>
+      {on && (
+        <div className="flex">
           <Level label="Timers never quieter than" value={value} onCommit={onChange} />
-        </span>
-      ) : (
-        <span className="hidden flex-1 text-small text-fg-faint wide:inline">Off: timers ring at the room&rsquo;s volume</span>
+        </div>
       )}
-      <Toggle on={on} onChange={(next) => onChange(next ? Math.max(60, master ?? 0) : null)} label="Turn timers up while they ring" />
+      <p className="text-small text-fg-faint">
+        {on ? "A ringing timer turns the room up to this, then back." : "Off: timers ring at the room’s volume."}
+      </p>
     </div>
   );
 }

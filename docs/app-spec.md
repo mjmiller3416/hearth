@@ -192,6 +192,15 @@ Mitchell's business runs through Mission Control's Office (AI staff on the home 
 
 The tile shows only on Mitchell's lens. The lens is attribution, not authentication (§6.3), which is the other reason the summary carries nothing sensitive.
 
+*Amended 2026-12-14 (Mitchell): his page shows Mission Control's notifications, and the Office tile comes off it.* Notifications are the one exception to "no free text", and only these rules keep it safe on a family screen on a public host:
+
+- **Only notifications.** Mission Control's own notification system, of the kinds an explicit list in its config allows (Mitchell fills it; a kind not on it is never sent). Never an inbox item, a session, a draft or a message.
+- **The same push.** Mission Control posts its whole current list to `POST /api/office/notifications` with the glance's token, on every change and about once a minute; the list replaces the last, and a notification leaves the wall when Mission Control stops sending it.
+- **Known fields and limits.** `{id, title, body?, level, at}`, level `info` / `attention` / `urgent`; 20 at most, titles 80 characters, bodies 160, one line each. Hearth keeps only these fields, in memory, never on disk, and never logs the text.
+- **Mitchell's page only** (`lens.office`), read-only (the wall can't reach Mission Control, so nothing dismisses), kept out of the record of use, and never a connector tool, one of Penelope's tools or part of the Home Base feed.
+
+The glance itself keeps its rule: it has no free text. With its tile gone nothing shows it; whether to retire the route and Mission Control's push is Mitchell's decision.
+
 **D15 — Ember is Hearth's voice: it can do what the wall can do, and little else.** *(Added 2026-12-08.)*
 Mitchell asked for Hearth to replace the family's Alexa. The assistant is called **Ember** ("Hey Ember"), a microphone button in the bar on every screen. What shapes it:
 
@@ -322,6 +331,36 @@ running streak and earned badges qualify; anything with a denominator, a
 target, a "remaining" or an unearned badge does not. A streak that has ended is
 not mentioned at all. Tada!'s `GET /api/hearth/me` is built to the same rule and
 its tests pin the exact fields.
+
+**Personal pages** *(2026-12-14, from Mitchell's review of the wall)*. A lens
+used to filter the family page and little else: the face switch flipped it and
+nothing visible happened. Now, on a wide screen:
+
+- **Every personal page**: the scene on Home takes the person's color, and the
+  left column (photo, clock, dinner on the family view) becomes **Right now**
+  in their color: a large greeting with their name, the clock, date and
+  weather, ONE next thing chosen for them and the hour (with its action), and
+  dinner as one slim row (the kids see its name only).
+- **The kids**: Right now is their class now or next ("School's done" and
+  tomorrow's first class after the last) and their next event in the week.
+  The main area is their own chore board from the Chores page, and today at
+  school. The calendar tile is gone from their wide page (Calendar is in the
+  dock); the fidgets are a round button in the bar while a kid is looking
+  (still a tile on a phone, which has no bar).
+- **Mitchell**: Right now is his newest notification that wants him
+  (`attention` or `urgent`), else his next event. Then his calendar and his
+  notifications (D14's amendment), the weather with the next two days, and the
+  music (what is playing, previous / play-pause / next; with nothing playing,
+  ask Penelope). The Office tile, the kids' chores, Cleaning and Shopping are
+  not on his page.
+- **Maryann**: Right now is her one Tada! task with its Done and her wins
+  around it (D4 as below). Then her calendar, the kids' chores as one row each
+  (who, a ring, "6 of 11"; the family view's Chores tile is the same rows), and
+  the shopping list. She has not said what she wants here yet; this is a
+  minimum until she is asked.
+
+This replaces "Mitchell: the Office" and the fidgets tile above on a wide
+screen; D4 and §4.3 still hold (no stars, no streaks for the kids).
 
 **The photo on Home opens** *(2026-12-08)*. Tapping the photo behind the clock
 shows it whole, with the month it was taken; swipe or use the arrows to browse

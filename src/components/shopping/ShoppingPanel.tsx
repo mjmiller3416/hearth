@@ -235,6 +235,13 @@ export function ShoppingItems({
           </ul>
         </section>
       ))}
+      {/* Hearth can't check items off yet (Enchanted Spoon has no route for
+          it), and a list with no checkboxes left people looking for them
+          (UI handoff, 2026-12-14): say where it's done. */}
+      <p className="page-keep flex items-center gap-1.5 text-small text-fg-faint">
+        <Info className="size-4 shrink-0" strokeWidth={2.25} aria-hidden />
+        Got it? Check it off in Enchanted Spoon.
+      </p>
     </div>
   );
 }

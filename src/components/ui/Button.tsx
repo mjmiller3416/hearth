@@ -143,7 +143,14 @@ export function ChoicePills<T extends string>({
   );
 }
 
-/** An on/off switch. */
+/**
+ * An on/off switch, the same everywhere: a fixed blue track and a white knob
+ * when on, a quiet track when off. It deliberately does NOT use `accent`,
+ * which is white on a tile and blue on paper, so the Lights page's switches
+ * (white with a dark knob) and Settings' (blue) looked like two controls
+ * (handoff 2026-12-14). The blue is paper's accent, written as a literal so
+ * it is the same on a tile, on paper and in the evening theme.
+ */
 export function Toggle({
   on,
   onChange,
@@ -164,12 +171,12 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!on)}
       className={`flex h-8 w-14 shrink-0 items-center rounded-full p-1 transition-colors disabled:opacity-40 ${
-        on ? "bg-accent" : "bg-line-strong"
+        on ? "bg-[#3f5bff] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.28)]" : "bg-line-strong"
       }`}
     >
       <span
-        className={`size-6 rounded-full shadow-sm transition-transform ${
-          on ? "translate-x-6 bg-on-accent" : "translate-x-0 bg-white"
+        className={`size-6 rounded-full bg-white shadow-[0_0.1rem_0.3rem_rgba(6,10,40,0.35)] transition-transform ${
+          on ? "translate-x-6" : "translate-x-0"
         }`}
       />
     </button>

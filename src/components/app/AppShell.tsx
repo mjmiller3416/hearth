@@ -23,6 +23,7 @@ import { TimerChips, TimersProvider, useTimersRunning } from "@/components/ember
 import { MusicChip, MusicProvider, useMusicShowing } from "@/components/music/Music";
 import { HeaderCountdown } from "@/components/layout/HeaderCountdown";
 import { LightsSwitch } from "@/components/lights/LightsSwitch";
+import { FidgetsButton } from "@/components/fidgets/FidgetTile";
 import { Avatar, FamilyAvatar } from "@/components/ui/Avatar";
 import { Sheet, SheetBody, SheetHeader } from "@/components/ui/Sheet";
 import { Backdrop, useScene } from "./Backdrop";
@@ -35,8 +36,10 @@ import { UsageTracker } from "./UsageTracker";
 //
 //   wide   the bottom bar holds the people (who's looking), the five
 //          destinations plus Lights as a dock, and any running timer, the countdown,
-//          Ember's microphone, Settings and, in the corner, the whole house's
-//          lights switch. The dock adds Lights after the five.
+//          Ember's microphone, a kid's fidgets (while a kid is looking), Settings
+//          and, in the corner, the whole house's lights as a round button. The
+//          dock adds Lights after the five. The people strip keeps one width
+//          whoever is chosen, so the dock never moves.
 //   phone  a slim top line (date, a running timer, the microphone, who's
 //          looking, Settings), the page scrolling beneath, and the same five
 //          destinations as a floating tab bar.
@@ -59,15 +62,22 @@ function useIsActive(): (href: string) => boolean {
 
 // ── People (the lens) ───────────────────────────────────────────────────────
 
-/** One person in the wide bar: an avatar, growing a name when selected. */
+/**
+ * One person in the wide bar: an avatar, growing a name when selected. The
+ * name's box is as wide as the longest of `labels` (every name stacked in one
+ * grid cell, all but this one invisible), so the strip is the same width
+ * whoever is chosen and the dock beside it doesn't move.
+ */
 function PersonChip({
   active,
   label,
+  labels,
   avatar,
   onClick,
 }: {
   active: boolean;
   label: string;
+  labels: string[];
   avatar: ReactNode;
   onClick: () => void;
 }) {
@@ -82,7 +92,15 @@ function PersonChip({
       }`}
     >
       {avatar}
-      {active && <span className="text-small font-semibold leading-none">{label}</span>}
+      {active && (
+        <span className="grid text-left text-small font-semibold leading-none">
+          {labels.map((l) => (
+            <span key={l} className={`[grid-area:1/1] ${l === label ? "" : "invisible"}`} aria-hidden={l !== label}>
+              {l}
+            </span>
+          ))}
+        </span>
+      )}
     </button>
   );
 }
@@ -91,11 +109,13 @@ function PersonChip({
 function PeopleStrip() {
   const { members, lens, setLens } = useHousehold();
   if (members.length === 0) return null;
+  const labels = ["Everyone", ...members.map((m) => m.name)];
   return (
     <div className="dock flex items-center gap-1 rounded-full p-1.5" role="group" aria-label="Who's looking">
       <PersonChip
         active={lens === null}
         label="Everyone"
+        labels={labels}
         avatar={<FamilyAvatar size="md" />}
         onClick={() => setLens(null)}
       />
@@ -104,6 +124,7 @@ function PeopleStrip() {
           key={m.key}
           active={lens?.key === m.key}
           label={m.name}
+          labels={labels}
           avatar={<Avatar name={m.name} color={m.color} size="md" />}
           onClick={() => setLens(lens?.key === m.key ? null : m.key)}
         />
@@ -261,6 +282,7 @@ function WideBar() {
           </div>
         </div>
         <EmberButton />
+        <FidgetsButton />
         <Link
           prefetch
           href="/settings"
@@ -352,7 +374,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <TimersProvider>
       <MusicProvider>
-        <div className={`scene ${scene} relative flex h-dvh w-full flex-col overflow-hidden text-fg`}>
+        <div
+          className={`scene ${scene.className} relative flex h-dvh w-full flex-col overflow-hidden text-fg`}
+          style={scene.style}
+        >
           <Backdrop />
           <PhoneBar />
           <main className="relative min-h-0 flex-1 overflow-y-auto wide:overflow-hidden">{children}</main>

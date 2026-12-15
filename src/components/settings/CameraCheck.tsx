@@ -7,12 +7,13 @@ import { useUpstream } from "@/hooks/useUpstream";
 import { useIdleHold } from "@/hooks/useIdleReset";
 import { CHECK_MS, type FaceCheckStatus, type FaceVerdict } from "@/lib/ember/types";
 
-// Settings → Camera check: can the wall's camera make out a face well enough to
+// Setup → Camera check: can the wall's camera make out a face well enough to
 // tell who is standing there? Someone starts it, stands in front of the wall,
-// and this says what the camera makes of them. The home server measures each
-// still in memory and throws it away: the check keeps no picture and learns no
-// face, and only numbers reach Hearth (src/lib/ember/faces.ts). Learning faces
-// is Settings → Faces (FaceSettings).
+// and this says what the camera makes of them, then a plain verdict. The home
+// server measures each still in memory and throws it away: the check keeps no
+// picture and learns no face, and only numbers reach Hearth
+// (src/lib/ember/faces.ts; the numbers per check are in the bridge's journal,
+// `faces.check_ended`). Learning faces is Settings → People (FaceSettings).
 
 async function getCheck(): Promise<FaceCheckStatus> {
   const res = await fetch("/api/ember/faces", { cache: "no-store" });
@@ -31,7 +32,12 @@ const SAYS: Record<FaceVerdict, { line: string; good: boolean }> = {
   unseen: { line: "The camera isn’t answering yet…", good: false },
 };
 
-const percent = (share: number) => `${Math.round(share * 100)}%`;
+/** What a check found, in a sentence: the best it managed over all its looks. */
+function verdict(tally: { looks: number; withFace: number; good: number }): { line: string; good: boolean } {
+  if (tally.good > 0) return { line: "The camera can see a face clearly enough.", good: true };
+  if (tally.withFace > 0) return { line: "The camera saw a face, but not clearly. Try more light, or come closer.", good: false };
+  return { line: "The camera didn’t see a face.", good: false };
+}
 
 export function CameraCheck() {
   const [busy, setBusy] = useState(false);
@@ -94,63 +100,51 @@ export function CameraCheck() {
   const reading = data.reading;
   const says = reading ? SAYS[reading.verdict] : SAYS.none;
   const tally = data.tally;
+  const last = tally && tally.looks > 0 ? verdict(tally) : null;
   const Icon = says.good ? CircleCheck : running ? ScanFace : CircleAlert;
 
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-small text-fg-soft">
-        Can the wall&rsquo;s camera see a face well enough to tell who&rsquo;s standing there? Start the check, stand in
-        front of the wall and face it. The check keeps nothing and learns nobody&rsquo;s face (that&rsquo;s Faces): it only
-        measures how big and clear a face is. It stops by itself after three minutes.
-      </p>
-
-      {running && (
-        <div className={`flex items-center gap-4 rounded-2xl px-5 py-4 ${says.good ? "bg-good-soft" : "bg-fill"}`}>
-          <Icon className={`size-10 shrink-0 ${says.good ? "text-good" : "text-fg-soft"}`} strokeWidth={2.2} aria-hidden />
-          <div className="flex flex-col gap-1">
+    <div className="space-y-3">
+      {running ? (
+        <>
+          <p className="text-small text-fg-soft">
+            Stand in front of the wall and face it. Nothing is kept. It stops by itself after three minutes.
+          </p>
+          <div className={`flex items-center gap-4 rounded-2xl px-5 py-4 ${says.good ? "bg-good-soft" : "bg-fill"}`}>
+            <Icon className={`size-10 shrink-0 ${says.good ? "text-good" : "text-fg-soft"}`} strokeWidth={2.2} aria-hidden />
             <p className="font-display text-big leading-tight text-fg">{says.line}</p>
-            {reading && reading.faces.length > 0 && (
-              <p className="text-small text-fg-soft">
-                {reading.faces
-                  .map((f) => `face ${percent(f.size)} of the picture, ${Math.round(f.score * 100)}% sure`)
-                  .join(" · ")}
-              </p>
-            )}
           </div>
-        </div>
-      )}
-
-      {tally && tally.looks > 0 && (
-        <p className="text-small text-fg-soft">
-          {running ? "So far" : "Last check"}: a face in {tally.withFace} of {tally.looks} looks, clear enough in{" "}
-          {tally.good}
-          {tally.best !== null ? `. Closest: ${percent(tally.best)} of the picture.` : "."}
-        </p>
+        </>
+      ) : (
+        last && (
+          <p className={`flex items-center gap-2 text-body ${last.good ? "text-fg" : "text-fg-soft"}`}>
+            {last.good ? (
+              <CircleCheck className="size-5 shrink-0 text-good" strokeWidth={2.4} aria-hidden />
+            ) : (
+              <CircleAlert className="size-5 shrink-0 text-fg-soft" strokeWidth={2.4} aria-hidden />
+            )}
+            {last.line}
+          </p>
+        )
       )}
 
       {notice && <p className="text-small text-fg">{notice}</p>}
       {!data.watching && !running ? (
         <p className="text-small text-fg-soft">
-          The home server isn&rsquo;t watching the camera yet. After Hearth restarts this takes under a minute, and the
-          button turns on by itself.
+          The home server isn&rsquo;t watching the camera yet. After Hearth restarts this takes under a minute.
         </p>
       ) : (
         error && <p className="text-small text-bad">{error}</p>
       )}
 
       {running ? (
-        <Button className="self-start" disabled={busy} onClick={() => void control("stop")}>
+        <Button disabled={busy} onClick={() => void control("stop")}>
           Stop the check
         </Button>
       ) : (
-        <Button
-          variant="primary"
-          className="self-start"
-          disabled={busy || !data.watching}
-          onClick={() => void control("start")}
-        >
+        <Button variant="secondary" disabled={busy || !data.watching} onClick={() => void control("start")}>
           <ScanFace className="size-5" strokeWidth={2.25} aria-hidden />
-          Start the camera check
+          Check the camera
         </Button>
       )}
     </div>

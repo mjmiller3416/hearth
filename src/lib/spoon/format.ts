@@ -57,10 +57,59 @@ export function tonightsMeal(meals: PlannedMeal[], today: Date): PlannedMeal | n
 /** Where uncategorized rows go, and the group that always sorts last. */
 const OTHER = "other";
 
-/** "oils-and-vinegars" → "Oils and vinegars"; Enchanted Spoon stores slugs. */
+/**
+ * "oils-and-vinegars" → "Oils and vinegars"; Enchanted Spoon stores slugs (the
+ * recipe card's ingredient groups too, where "OILS-AND-VINEGARS" showed raw).
+ * A label that is already words ("Produce") comes back as it was.
+ */
 export function categoryLabel(slug: string): string {
-  const words = slug.replace(/[-_]+/g, " ").trim();
+  const words = slug.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   return words ? words[0].toUpperCase() + words.slice(1) : "Other";
+}
+
+// The kitchen's usual spellings of a unit, from what recipes and Enchanted
+// Spoon write ("tbs", "Tbsp.", "T"). Formatted here rather than in Enchanted
+// Spoon so stored recipes need no change. Only abbreviations whose meaning is
+// sure; anything else is shown as written.
+const UNIT_SPELLINGS: Record<string, string> = {
+  t: "tsp",
+  tsp: "tsp",
+  tsps: "tsp",
+  teaspoon: "tsp",
+  teaspoons: "tsp",
+  T: "tbsp",
+  tb: "tbsp",
+  tbs: "tbsp",
+  tbl: "tbsp",
+  tbls: "tbsp",
+  tbsp: "tbsp",
+  tbsps: "tbsp",
+  tablespoon: "tbsp",
+  tablespoons: "tbsp",
+  oz: "oz",
+  ozs: "oz",
+  lb: "lb",
+  lbs: "lb",
+  c: "cup",
+  gal: "gal",
+  qt: "qt",
+  pt: "pt",
+  ml: "ml",
+  l: "L",
+  g: "g",
+  kg: "kg",
+};
+
+/**
+ * One unit in the usual kitchen spelling: "tbs" → "tbsp", "Tsp." → "tsp".
+ * A capital "T" alone is a tablespoon and a small "t" a teaspoon, as cookbooks
+ * write them; everything else is matched without case and a trailing period.
+ */
+export function unitLabel(unit: string): string {
+  const raw = unit.trim();
+  if (raw === "T") return "tbsp";
+  const key = raw.replace(/\.$/, "");
+  return UNIT_SPELLINGS[key] ?? UNIT_SPELLINGS[key.toLowerCase()] ?? raw;
 }
 
 function formatNumber(n: number): string {
@@ -70,7 +119,7 @@ function formatNumber(n: number): string {
 /** "1 lb", "6", or nothing for a bare quantity-1 item (the manual default). */
 export function quantityText(item: ShoppingItem): string | null {
   const { quantity, unit } = item;
-  if (unit) return quantity ? `${formatNumber(quantity)} ${unit}` : unit;
+  if (unit) return quantity ? `${formatNumber(quantity)} ${unitLabel(unit)}` : unitLabel(unit);
   if (quantity && quantity !== 1) return formatNumber(quantity);
   return null;
 }
