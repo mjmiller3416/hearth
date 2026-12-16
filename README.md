@@ -575,9 +575,14 @@ bridge's `govee.py` has the same table, so change both.
   `govee_api_key`).
 - Hearth talks to Govee's developer API itself (`src/lib/govee/`); it doesn't go
   through the home server, so the page works with the bridge down. It keeps the
-  device list 10 minutes and each light's state 20 seconds, and the page polls
-  every 30 seconds only while it is on screen: Govee's limits are per account
-  and Ember spends from the same account.
+  device list 10 minutes (1 minute while a Lights page is open) and each
+  light's state 20 seconds, and the page polls every 30 seconds only while it
+  is on screen: Govee's limits are per account and Ember spends from the same
+  account.
+- **A new light:** add it in the Govee Home app and give it its room's name
+  ("Kitchen 2"; a smart plug needs "light" or "lamp" in its name). It shows on
+  an open Lights page in about a minute, and everywhere within ten, with
+  nothing to do in Hearth. Removing or renaming one works the same way.
 - The ChatGPT connector has no light tools (Ember has its own, in the bridge).
 
 ## Music (Spotify)

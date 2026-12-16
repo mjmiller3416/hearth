@@ -1,4 +1,5 @@
 import { fail, ok, type ActionResult } from "@/lib/action";
+import { noteChanged } from "@/lib/ember/changes";
 import {
   CAP,
   control,
@@ -40,8 +41,24 @@ import {
 // feels broken"). So reads go to every light at once (Govee's state limit is
 // per light, not per account), the device list on hand is used while a new one
 // is fetched behind it, and the screens' reads share one read in flight.
+//
+// A light added in the Govee app shows by itself (Mitchell, 2026-12-15: "anytime
+// we add a new light to the house, I'd like it to auto update on the wall").
+// Nothing in Hearth names the lights: the page is drawn from Govee's list. The
+// list is fetched again once a minute while a Lights page is open and every ten
+// minutes otherwise, and when it comes back different (a light added, removed,
+// renamed or moved) every screen is told with its next timers poll and reads
+// the lights again. Before this the list was only checked every ten minutes and
+// nothing told the screens, so a new light took up to ten and a half minutes.
 
+/** The device list is fetched again, behind whoever asked, once it is this old. */
 const DEVICES_TTL_MS = 10 * 60_000;
+/**
+ * The same while a Lights page is open (its reads, every 30 s): a new light is
+ * on the page about a minute after it is added in the Govee app. One call a
+ * minute, against Govee's 30 a minute for the list.
+ */
+const DEVICES_PAGE_TTL_MS = 60_000;
 const STATE_TTL_MS = 20_000;
 /**
  * The bar's whole-house switch is on every page of every screen, so its reads
@@ -122,24 +139,69 @@ async function devices(refresh = false): Promise<GoveeDevice[]> {
   if (lightsMockOn()) return mockDevices();
   const c = cache();
   if (refresh || !c.devices) return fetchDevices(c);
-  if (Date.now() - c.devices.at >= DEVICES_TTL_MS) {
-    fetchDevices(c).catch((e) => console.error("[lights] background device list failed:", e instanceof Error ? e.message : e));
-  }
+  checkDevices(c, DEVICES_TTL_MS);
   return c.devices.list;
 }
 
-/** Fetch the device list, joining a fetch already on its way. */
+/** Fetch a new device list behind the caller when the one on hand is `maxAgeMs` old. */
+function checkDevices(c: Cache, maxAgeMs: number): void {
+  if (lightsMockOn() || !c.devices || Date.now() - c.devices.at < maxAgeMs) return;
+  fetchDevices(c).catch((e) => console.error("[lights] background device list failed:", e instanceof Error ? e.message : e));
+}
+
+/**
+ * Fetch the device list, joining a fetch already on its way. A list that
+ * differs from the one before it is told to the screens (`listChanged`).
+ */
 function fetchDevices(c: Cache): Promise<GoveeDevice[]> {
   c.devicesLoading ??= (async () => {
     try {
+      const before = c.devices?.list ?? null;
       const list = await listDevices();
       c.devices = { at: Date.now(), list };
+      if (before) listChanged(c, before, list);
       return list;
     } finally {
       c.devicesLoading = undefined;
     }
   })();
   return c.devicesLoading;
+}
+
+/** Everything about a light that the page draws from the list: who it is, its name and what it can do. */
+function listedAs(d: GoveeDevice): string {
+  return JSON.stringify([d.device, d.sku, d.name, Object.keys(d.capabilities).sort(), rangeOf(d, "colorTemperatureK")]);
+}
+
+/**
+ * Govee's list came back: when it isn't the one Hearth had (a light added in
+ * the Govee app, removed, renamed, or in another place in the list, which is
+ * the order of the rooms), forget what was known about lights that are gone
+ * and stamp `lights`, so every screen reads the lights again with its next
+ * timers poll instead of showing the old house until something else changes.
+ */
+function listChanged(c: Cache, before: GoveeDevice[], after: GoveeDevice[]): void {
+  if (before.length === after.length && before.every((d, i) => listedAs(d) === listedAs(after[i]))) return;
+  const was = new Map(before.map((d) => [d.device, d]));
+  const now = new Set(after.map((d) => d.device));
+  const added = after.filter((d) => !was.has(d.device)).map((d) => d.name);
+  const removed = before.filter((d) => !now.has(d.device));
+  const renamed = after.flatMap((d) => {
+    const old = was.get(d.device);
+    return old && old.name !== d.name ? [`${old.name} is now ${d.name}`] : [];
+  });
+  for (const d of removed) {
+    c.states.delete(d.device);
+    c.failed?.delete(d.device);
+    c.changes?.delete(d.device);
+  }
+  const parts = [
+    added.length ? `added ${added.join(", ")}` : "",
+    removed.length ? `removed ${removed.map((d) => d.name).join(", ")}` : "",
+    renamed.length ? `renamed ${renamed.join(", ")}` : "",
+  ].filter(Boolean);
+  console.log(`[lights] Govee's list changed: ${parts.join("; ") || "the order, or what a light can do"} (${after.length} lights)`);
+  noteChanged(["lights"]);
 }
 
 async function stateOf(d: GoveeDevice): Promise<GoveeState> {
@@ -290,6 +352,8 @@ export async function lightsChangedElsewhere(): Promise<void> {
 export async function getLights(opts: { cached?: boolean } = {}): Promise<ActionResult> {
   if (!configured()) return ok(NOT_SET);
   try {
+    // A Lights page is open: look for new lights more often (behind this read).
+    if (!opts.cached) checkDevices(cache(), DEVICES_PAGE_TTL_MS);
     const lights = opts.cached ? await knownSnapshot() : await sharedSnapshot();
     return ok({ configured: true, lights, mode: cache().mode ?? null } satisfies LightsPayload);
   } catch (e) {

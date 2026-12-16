@@ -42,9 +42,10 @@ Run from PowerShell, or from WSL as
 - `npm run test:ember`: Ember's hub end to end (:3919, this script plays the
   bridge; ~1.5 minutes), and music against `scripts/fake-spotify.mjs` (:3991,
   started by the script). Same rule: not alongside the other two suites.
-- `npm run test:lights`: the lights' read speed against a slow fake Govee
-  served by the script (:3920, fake on :3993; ~45 s, 21 of them waiting out
-  the state cache). Same rule: not alongside the other suites.
+- `npm run test:lights`: the lights' read speed, and a light added, removed
+  or renamed in the Govee app, against a slow fake Govee served by the script
+  (:3920, fake on :3993; ~1.5 minutes, most of it waiting out the state cache
+  and the list's minute). Same rule: not alongside the other suites.
 - In a worktree, `npm install --no-audit --no-fund` there: Turbopack refuses
   a `node_modules` that links to the main checkout's (symlink or junction,
   "points out of the filesystem root").
@@ -907,6 +908,17 @@ to filter the family page and the face switch changed nothing visible.
   `/api/lights` (GET list, POST one change for `[ids] | "all"`), in
   `UNCOVERED_ROUTES`: the connector gets no house controls. Hook `useLights` in
   `useHub.ts` polls every 30 s only while the page is visible.
+- **A new light shows by itself** (Mitchell, 2026-12-15). Nothing names the
+  lights: the page, the rooms and "all" come from Govee's list, so a light
+  needs only its name set in the Govee app ("Kitchen 2" joins Kitchen; a plug
+  needs "light" or "lamp" in its name). The list is fetched again behind a
+  read once it is a minute old while a Lights page is reading
+  (`DEVICES_PAGE_TTL_MS`), ten minutes otherwise, and a list that differs
+  (added, removed, renamed, reordered: `listChanged`) stamps `lights` in the
+  timers poll's `changed`, so every screen reads again within 20 s. So: about
+  a minute on an open Lights page, ten on the switch. Before this nothing told
+  the screens and it took up to ten and a half minutes. Penelope's bridge
+  keeps its own list for ten minutes (`DEVICES_TTL_SECONDS` in `govee.py`).
 - **Modes, schedules, the corner switch** (family's asks, 2026-12-13). Work
   (100%, 5000 K), Relax (35%, 2700 K, plugs on), Bedtime (30%, 2700 K, plugs
   left as they are; Mitchell via Penelope 2026-12-14) and Dance party (each bulb's
@@ -967,8 +979,9 @@ to filter the family page and the face switch changed nothing visible.
   "the living room lights" switches both. "Tree" is dropped like "lights", so
   "the Christmas tree" finds them.
 - Govee facts (checked against the household account 2026-12-08, the plug
-  2026-12-13): 12 devices, 11 lights and one H5083 plug, "Christmas Lights",
-  whose state is `online` and `powerSwitch` only
+  2026-12-13; 14 devices on 2026-12-15: 12 lights and two H5083 plugs,
+  "Christmas Lights" and "Boys Light"). A plug's state is `online` and
+  `powerSwitch` only
   (H16B0, H600B, H6008); Kelvin ranges differ by model (1000-10000, 2700-6500,
   2000-9000), so whites are clamped per light; a light in white mode reports
   `colorRgb` 0. Limits: device list 30/min per account, state 30/min per light,
