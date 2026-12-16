@@ -49,6 +49,22 @@ function find(q, kind, offset) {
       if (start === 0) page.unshift(track("bohemian-live", "Bohemian Rhapsody", who, "Live"), track("cover1", `A ${who} Tribute`, "Cover Band", "Covers"));
       return page.slice(0, 10);
     }
+    // A song marked explicit whose album shares its name: the first clean result is another song.
+    if (text.includes("american idiot")) {
+      return [
+        track("ai1", "American Idiot", "Green Day", "American Idiot", true),
+        track("ai2", "Holiday", "Green Day", "American Idiot"),
+        track("ai3", "Boulevard of Broken Dreams", "Green Day", "American Idiot"),
+      ];
+    }
+    // A clean version that only an exact-title search finds.
+    if (text.includes("late clean")) {
+      return text.startsWith("track:")
+        ? [track("lc2", "Late Clean - Radio Edit", "Loud Band", "Singles")]
+        : [track("lc1", "Late Clean", "Loud Band", "Loud", true), track("lc3", "Other Tune", "Loud Band", "Loud")];
+    }
+    // A title heard a little wrong: no result has that name, Spotify's first answer is the song.
+    if (text.includes("misheard")) return [track("mh1", "Right Song", "Some Band", "Hits"), track("mh2", "Wrong Song", "Some Band", "Hits")];
     if (text.includes("only explicit")) return [track("x1", "Only Explicit", "Loud Band", "Loud", true)];
     if (text.includes("explicit")) {
       return [track("x2", "Explicit Song", "Loud Band", "Loud", true), track("c2", "Explicit Song (Clean)", "Loud Band", "Loud")];

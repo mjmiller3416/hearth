@@ -1069,6 +1069,13 @@ to filter the family page and the face switch changed nothing visible.
   Playing `uris: [one]` alone made "skip" restart the song and the music stop
   at its end (Mitchell, 2026-12-09). Spotify's recommendations API is closed
   to new apps, so this is the "radio".
+- Which result is the requested song (`pickSong`, 2026-12-15): the one whose
+  name (`songKey`: no "(Remastered)", "- Radio Edit", punctuation) is the one
+  asked for, else Spotify's first. If it is explicit (and explicit is off) only
+  a clean version of THAT song may stand in, looked for again with
+  `track:"…" artist:"…"`; otherwise it is refused. Taking the first clean
+  result played "Holiday" for "American Idiot" (a search matches album names
+  too). Albums, artists and playlists aren't filtered for explicit at all.
 - Ducking (`duckScreenSpeaker`): the screen speaker drops to 10% (20% until
   2026-12-11; the puck has to hear over it) in 150 ms while Penelope is busy
   and fades back 2.5 s after she goes idle, so one exchange is one dip. It was an instant jump at every phase change, which read as the

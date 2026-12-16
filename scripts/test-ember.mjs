@@ -1037,6 +1037,17 @@ async function music() {
     check("a song marked explicit is passed over for a clean one", clean.body?.ok === true && clean.body.result.playing.name === "Explicit Song (Clean)", JSON.stringify(clean.body));
     const none = await tool("play_music", { query: "only explicit", kind: "track" }, null);
     check("and refused when there is no clean one", none.body?.ok === false && none.body.status === 403 && /explicit/.test(none.body.error));
+    const playsBefore = spotify.seen("PUT", "/v1/me/player/play").length;
+    const idiot = await tool("play_music", { query: "American Idiot", kind: "track", artist: "Green Day" }, null);
+    check("an explicit song is never swapped for another clean song from the search (American Idiot played Holiday)",
+      idiot.body?.ok === false && idiot.body.status === 403 && /American Idiot/.test(idiot.body.error) && /explicit/.test(idiot.body.error) &&
+        spotify.seen("PUT", "/v1/me/player/play").length === playsBefore, JSON.stringify(idiot.body));
+    const late = await tool("play_music", { query: "late clean", kind: "track" }, null);
+    check("a clean version only an exact-title search finds is played", late.body?.ok === true &&
+      spotify.seen("PUT", "/v1/me/player/play").at(-1).body.uris?.[0] === "spotify:track:lc2" &&
+      spotify.seen("GET", "/v1/search").some((s) => s.query.q === 'track:"Late Clean" artist:"Loud Band"'), JSON.stringify(late.body));
+    const misheard = await tool("play_music", { query: "misheard song", kind: "track" }, null);
+    check("a title no result is named still plays Spotify's first answer", misheard.body?.ok === true && misheard.body.result.playing.name === "Right Song", JSON.stringify(misheard.body));
     const missing = await tool("play_music", { query: "nothing here", kind: "album" }, null);
     check("something Spotify doesn't have is said so", missing.body?.ok === false && missing.body.status === 404 && /couldn't find an album/.test(missing.body.error), JSON.stringify(missing.body));
     check("a kind that isn't one is refused", (await tool("play_music", { query: "x", kind: "podcast" }, null)).body?.status === 400);

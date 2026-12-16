@@ -429,11 +429,61 @@ async function songsAfter(pick: RawItem): Promise<string[]> {
 }
 
 /**
+ * A song's name reduced to what says which song it is: lower case, without
+ * "(Remastered 2004)", "[Live]", " - Radio Edit" or punctuation. Two versions
+ * of one song share it; a different song on the same album doesn't.
+ */
+function songKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\s+-\s+.*$/, "")
+    .replace(/[([][^)\]]*[)\]]/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+type SongPick = { ok: true; pick: RawItem } | { ok: false; result: ActionResult };
+
+/**
+ * Which search result to play for a requested song. The song is the result
+ * whose name is the one asked for, or Spotify's own first answer when none is
+ * (a title heard a little wrong). A version marked explicit is swapped for a
+ * clean version of THE SAME song, looked for once more by exact title if the
+ * first search had none; failing that it is refused, never replaced by
+ * another song: "American Idiot" played "Holiday" (2026-12-15), the first
+ * clean result of a search that matched the album's name.
+ */
+async function pickSong(found: RawItem[], query: string): Promise<SongPick> {
+  const asked = songKey(query);
+  const named = found.find((t) => songKey(t.name) === asked) ?? found[0];
+  const key = songKey(named.name);
+  if (named.explicit !== true || explicitAllowed()) return { ok: true, pick: named };
+  const clean = (items: RawItem[]) => items.find((t) => t.explicit !== true && songKey(t.name) === key);
+  let pick = clean(found);
+  if (!pick) {
+    const title = named.name.replace(/"/g, "");
+    const artist = named.artists?.[0]?.name?.replace(/"/g, "");
+    pick = clean(await search(artist ? `track:"${title}" artist:"${artist}"` : `track:"${title}"`, "track", 10));
+  }
+  if (pick) return { ok: true, pick };
+  const by = named.artists?.[0]?.name;
+  return {
+    ok: false,
+    result: fail(
+      `"${named.name}"${by ? ` by ${by}` : ""} is marked explicit on Spotify and Hearth is set to skip explicit songs, ` +
+        "so nothing was played (no other song was put on in its place).",
+      403,
+    ),
+  };
+}
+
+/**
  * POST /api/music/play : find something by name and play it. A song is
  * followed by more from the same artist (`songsAfter`), so skip moves on and
  * the music doesn't stop when the song ends.
  * `{ query, kind: track|album|artist|playlist, artist?, speaker?, queue? }`.
- * A song Spotify marks explicit is skipped unless HEARTH_MUSIC_EXPLICIT=1.
+ * A song Spotify marks explicit is played in a clean version or not at all
+ * (`pickSong`), unless HEARTH_MUSIC_EXPLICIT=1.
  */
 export async function playMusic(input: unknown): Promise<ActionResult> {
   const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
@@ -449,13 +499,13 @@ export async function playMusic(input: unknown): Promise<ActionResult> {
   if (denied) return denied;
   try {
     const found = await search(artist && kind !== "artist" && kind !== "playlist" ? `${query} ${artist}` : query, kind, 10);
-    const allowed = kind === "track" && !explicitAllowed() ? found.filter((t) => t.explicit !== true) : found;
-    if (allowed.length === 0) {
-      return found.length > 0
-        ? fail(`The only versions of "${query}" I found are marked explicit, and Hearth is set to skip those.`, 403)
-        : fail(`I couldn't find ${KIND_WORDS[kind]} called "${query}" on Spotify.`, 404);
+    if (found.length === 0) return fail(`I couldn't find ${KIND_WORDS[kind]} called "${query}" on Spotify.`, 404);
+    let pick = found[0];
+    if (kind === "track") {
+      const song = await pickSong(found, query);
+      if (!song.ok) return song.result;
+      pick = song.pick;
     }
-    const pick = allowed[0];
     const playing = { kind, name: pick.name, by: byLine(pick, kind) };
 
     if (queue) {
