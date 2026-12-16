@@ -1295,11 +1295,16 @@ them is a decision Mitchell has not made (spec D13).
 - The WONDERBOOM switches itself off 15 minutes after the sound stops (its own
   rule, no setting; seen twice in the tablet's Bluetooth log, 2026-12-11/12)
   and only its button brings it back. So a wall-class screen never stops making
-  sound: `src/lib/speakerKeeper.ts` (a 25 Hz tone at -30 dBFS plus hiss at
-  -66 dBFS, its own AudioContext, checked every minute), mounted by
+  sound: `src/lib/speakerKeeper.ts` (a 25 Hz tone at -30 dBFS, its own
+  AudioContext, checked every minute), mounted by
   `SpeakerKeeper` in `ScreenKeepers.tsx`, on unless `hearth.speakerAwake` is
   `off` (Settings → Setup → Screens). It runs through the screen's off hours too.
-  The speaker must stay plugged in. To see the link:
+  The speaker must stay plugged in. Tone only since 2026-12-15: the -66 dBFS
+  hiss that ran beside it was heard as constant faint static (Mitchell via
+  Penelope, volume 7/15). If the speaker starts dropping 15 minutes into a
+  quiet stretch, that is the tone alone not counting as sound to it; find a
+  sound outside the ear's sensitive range rather than bring white noise back.
+  To see the link:
   `adb shell dumpsys bluetooth_manager | grep -E "rec\[.*(CONNECTION|AUDIO)_STATE"`.
 - Sound goes to a paired WONDERBOOM 4 (Bluetooth, music profile only). An open
   microphone WITH echo cancellation puts Android in call mode and pulls every

@@ -8,10 +8,19 @@
 // The speaker has no setting for it and no app.
 //
 // So while this is on, the page never stops making sound: a tone far below
-// anything the speaker can reproduce, plus a hiss far below what a room lets
-// anyone hear. That keeps the Bluetooth stream open and the speaker awake. It
-// also means Penelope's first word is no longer clipped while the speaker
-// wakes its amplifier up.
+// anything the speaker can reproduce. That keeps the Bluetooth stream open and
+// the speaker awake (its 15 minutes count from the stream stopping, the
+// AUDIO_STATE STOPPED line in the tablet's Bluetooth log). It also means
+// Penelope's first word is no longer clipped while the speaker wakes its
+// amplifier up.
+//
+// The tone only. Until 2026-12-15 a quiet hiss (-66 dBFS white noise) ran
+// beside it in case the speaker judged quiet by what it can play; Mitchell
+// heard it as "a very small, quiet static at all times" (request
+// r20261215-201739-57cb, volume 7 of 15). White noise puts its energy where
+// ears are most sensitive; a 25 Hz tone puts none there. Don't add an
+// audible-band sound back without checking the speaker actually drops with
+// the tone alone (see CLAUDE.md, the wall's speaker).
 //
 // Costs: the speaker's battery, which is why it should stay plugged in. With
 // no Bluetooth speaker the same sound goes to the tablet's own speaker, which
@@ -21,8 +30,6 @@
 const TONE_HZ = 25;
 /** -30 dBFS. */
 const TONE_GAIN = 0.0316;
-/** -66 dBFS at its peaks: under the noise floor of a quiet room at full volume. */
-const HISS_GAIN = 0.0005;
 /** How often the sound is checked (a sound device change can suspend it). */
 const CHECK_EVERY_MS = 60_000;
 
@@ -33,7 +40,7 @@ let ctx: AudioContext | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let touchBound = false;
 
-/** Build the always-on sound: one context, one tone, one loop of hiss. */
+/** Build the always-on sound: one context, one tone. */
 function build(): AudioContext {
   const made = new AudioContext();
   const tone = made.createOscillator();
@@ -43,18 +50,6 @@ function build(): AudioContext {
   toneGain.gain.value = TONE_GAIN;
   tone.connect(toneGain).connect(made.destination);
   tone.start();
-
-  const length = made.sampleRate * 2;
-  const buffer = made.createBuffer(1, length, made.sampleRate);
-  const samples = buffer.getChannelData(0);
-  for (let i = 0; i < length; i++) samples[i] = Math.random() * 2 - 1;
-  const hiss = made.createBufferSource();
-  hiss.buffer = buffer;
-  hiss.loop = true;
-  const hissGain = made.createGain();
-  hissGain.gain.value = HISS_GAIN;
-  hiss.connect(hissGain).connect(made.destination);
-  hiss.start();
   return made;
 }
 
