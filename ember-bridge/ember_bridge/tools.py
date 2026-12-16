@@ -203,6 +203,21 @@ class TurnContext:
     tools: list[dict[str, Any]] = field(default_factory=list)
 
 
+def voice_speaker(turn: dict[str, Any] | None) -> str | None:
+    """The member key of who is speaking, when their voice named them (alone or with the
+    wall's camera agreeing), else None.
+
+    Only this goes to Hearth with a tool call, and Hearth plays explicit songs only for a
+    parent named this way (Mitchell, 2026-12-15). A screen's lens, a puck's owner or the
+    camera alone (someone standing at the wall while another person talks) never count.
+    """
+    speaker = turn.get("speaker") if isinstance(turn, dict) else None
+    if not isinstance(speaker, dict) or speaker.get("by_voice") is not True:
+        return None
+    key = speaker.get("key")
+    return key if isinstance(key, str) and key else None
+
+
 def hub_tool_to_mcp(tool: dict[str, Any]) -> dict[str, Any]:
     """A tool as the hub lists it, in MCP's shape."""
     schema = tool.get("input_schema")
@@ -342,10 +357,11 @@ class ToolRegistry:
         if tool is None:
             return ToolResult(f"There is no tool called {name}.", True)
         try:
+            speaker = voice_speaker(turn.turn)
             if turn.turn_id is None:
-                answer = await self.hub.call_tool(None, name, arguments, device=turn.device)
+                answer = await self.hub.call_tool(None, name, arguments, device=turn.device, speaker=speaker)
             else:
-                answer = await self.hub.call_tool(turn.turn_id, name, arguments)
+                answer = await self.hub.call_tool(turn.turn_id, name, arguments, speaker=speaker)
         except HubUnavailable as exc:
             if exc.reached and tool.get("read_only") is not True:
                 # The request went out and no answer came back (a slow Spotify, a dropped

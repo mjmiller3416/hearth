@@ -400,7 +400,7 @@ const SONGS_AFTER = 20;
  * to new apps, so this is the household's "radio". Best effort: a failed
  * search only means the song plays alone.
  */
-async function songsAfter(pick: RawItem): Promise<string[]> {
+async function songsAfter(pick: RawItem, explicitOk: boolean): Promise<string[]> {
   const artist = pick.artists?.[0]?.name?.replace(/"/g, "");
   if (!artist) return [];
   try {
@@ -410,7 +410,7 @@ async function songsAfter(pick: RawItem): Promise<string[]> {
     for (const t of pages.flat()) {
       const name = t.name.toLowerCase();
       if (t.uri === pick.uri || seen.has(name)) continue;
-      if (t.explicit === true && !explicitAllowed()) continue;
+      if (t.explicit === true && !explicitOk) continue;
       // Only songs where that artist really is on it (search also matches by mention).
       // Quotes are taken off both sides: `artist` lost its own for the query, and
       // "Weird Al" Yankovic then matched none of his own songs, so one played alone.
@@ -453,11 +453,11 @@ type SongPick = { ok: true; pick: RawItem } | { ok: false; result: ActionResult 
  * another song: "American Idiot" played "Holiday" (2026-12-15), the first
  * clean result of a search that matched the album's name.
  */
-async function pickSong(found: RawItem[], query: string): Promise<SongPick> {
+async function pickSong(found: RawItem[], query: string, explicitOk: boolean): Promise<SongPick> {
   const asked = songKey(query);
   const named = found.find((t) => songKey(t.name) === asked) ?? found[0];
   const key = songKey(named.name);
-  if (named.explicit !== true || explicitAllowed()) return { ok: true, pick: named };
+  if (named.explicit !== true || explicitOk) return { ok: true, pick: named };
   const clean = (items: RawItem[]) => items.find((t) => t.explicit !== true && songKey(t.name) === key);
   let pick = clean(found);
   if (!pick) {
@@ -470,8 +470,9 @@ async function pickSong(found: RawItem[], query: string): Promise<SongPick> {
   return {
     ok: false,
     result: fail(
-      `"${named.name}"${by ? ` by ${by}` : ""} is marked explicit on Spotify and Hearth is set to skip explicit songs, ` +
-        "so nothing was played (no other song was put on in its place).",
+      `"${named.name}"${by ? ` by ${by}` : ""} is marked explicit on Spotify and there is no clean version, so nothing was ` +
+        "played (no other song was put on in its place). Explicit songs play only for a parent Penelope recognises by " +
+        "voice, and she didn't recognise a parent asking this time.",
       403,
     ),
   };
@@ -483,9 +484,10 @@ async function pickSong(found: RawItem[], query: string): Promise<SongPick> {
  * the music doesn't stop when the song ends.
  * `{ query, kind: track|album|artist|playlist, artist?, speaker?, queue? }`.
  * A song Spotify marks explicit is played in a clean version or not at all
- * (`pickSong`), unless HEARTH_MUSIC_EXPLICIT=1.
+ * (`pickSong`), unless `speaker` (who Penelope recognised by voice) is a
+ * parent, or HEARTH_MUSIC_EXPLICIT=1 (`explicitAllowed`).
  */
-export async function playMusic(input: unknown): Promise<ActionResult> {
+export async function playMusic(input: unknown, speaker: string | null = null): Promise<ActionResult> {
   const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const query = tidy(args.query, 200);
   const kind = MUSIC_KINDS.find((k) => k === args.kind);
@@ -499,10 +501,11 @@ export async function playMusic(input: unknown): Promise<ActionResult> {
   if (denied) return denied;
   try {
     const found = await search(artist && kind !== "artist" && kind !== "playlist" ? `${query} ${artist}` : query, kind, 10);
+    const explicitOk = explicitAllowed(speaker);
     if (found.length === 0) return fail(`I couldn't find ${KIND_WORDS[kind]} called "${query}" on Spotify.`, 404);
     let pick = found[0];
     if (kind === "track") {
-      const song = await pickSong(found, query);
+      const song = await pickSong(found, query, explicitOk);
       if (!song.ok) return song.result;
       pick = song.pick;
     }
@@ -517,7 +520,7 @@ export async function playMusic(input: unknown): Promise<ActionResult> {
     if (!where.ok) return where.result;
     await startPlayback(
       where.speaker.id,
-      kind === "track" ? { uris: [pick.uri, ...(await songsAfter(pick))] } : { contextUri: pick.uri },
+      kind === "track" ? { uris: [pick.uri, ...(await songsAfter(pick, explicitOk))] } : { contextUri: pick.uri },
     );
     invalidateNow();
     return ok({ playing, speaker: where.speaker.name });

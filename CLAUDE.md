@@ -1076,6 +1076,14 @@ to filter the family page and the face switch changed nothing visible.
   `track:"…" artist:"…"`; otherwise it is refused. Taking the first clean
   result played "Holiday" for "American Idiot" (a search matches album names
   too). Albums, artists and playlists aren't filtered for explicit at all.
+- **Explicit songs by who asked** (Mitchell, 2026-12-15: "myself and wife, it
+  would play the explicit version"): the bridge sends `speaker` (a member
+  key) with a tool call only when the VOICE named them (`voice_speaker` in
+  `tools.py`: `by_voice`, alone or with the camera agreeing); never a lens, a
+  puck's owner or the camera alone. Hearth's `explicitAllowed(speaker)` then
+  allows explicit for an adult in ITS household list; a kid, nobody or a
+  tapped screen gets clean or nothing. Claude can't set it (not an argument).
+  Attribution, not a lock: a parent's recording played back would pass.
 - Ducking (`duckScreenSpeaker`): the screen speaker drops to 10% (20% until
   2026-12-11; the puck has to hear over it) in 150 ms while Penelope is busy
   and fades back 2.5 s after she goes idle, so one exchange is one dip. It was an instant jump at every phase change, which read as the

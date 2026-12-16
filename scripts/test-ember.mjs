@@ -89,8 +89,8 @@ async function post(id, events) {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 /** The bridge runs a tool. */
-async function tool(name, argumentsObj, turnId) {
-  const res = await asBridge("/api/ember/bridge/tools", json({ name, arguments: argumentsObj, turn_id: turnId }));
+async function tool(name, argumentsObj, turnId, speaker) {
+  const res = await asBridge("/api/ember/bridge/tools", json({ name, arguments: argumentsObj, turn_id: turnId, ...(speaker ? { speaker } : {}) }));
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 /** A screen reads a turn's stream to its end. */
@@ -1042,6 +1042,13 @@ async function music() {
     check("an explicit song is never swapped for another clean song from the search (American Idiot played Holiday)",
       idiot.body?.ok === false && idiot.body.status === 403 && /American Idiot/.test(idiot.body.error) && /explicit/.test(idiot.body.error) &&
         spotify.seen("PUT", "/v1/me/player/play").length === playsBefore, JSON.stringify(idiot.body));
+    const forParent = await tool("play_music", { query: "American Idiot", kind: "track", artist: "Green Day" }, null, "mitchell");
+    check("a parent recognised by voice gets the explicit song", forParent.body?.ok === true && forParent.body.result.playing.name === "American Idiot" &&
+      spotify.seen("PUT", "/v1/me/player/play").at(-1).body.uris?.[0] === "spotify:track:ai1", JSON.stringify(forParent.body));
+    const forKid = await tool("play_music", { query: "American Idiot", kind: "track", artist: "Green Day" }, null, "lincoln");
+    check("a kid recognised by voice doesn't", forKid.body?.ok === false && forKid.body.status === 403 && /explicit/.test(forKid.body.error), JSON.stringify(forKid.body));
+    const forStranger = await tool("play_music", { query: "American Idiot", kind: "track", artist: "Green Day" }, null, "someone-else");
+    check("nor does a name that isn't a parent in the household", forStranger.body?.ok === false && forStranger.body.status === 403, JSON.stringify(forStranger.body));
     const late = await tool("play_music", { query: "late clean", kind: "track" }, null);
     check("a clean version only an exact-title search finds is played", late.body?.ok === true &&
       spotify.seen("PUT", "/v1/me/player/play").at(-1).body.uris?.[0] === "spotify:track:lc2" &&

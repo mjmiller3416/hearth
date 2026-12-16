@@ -154,7 +154,9 @@ each change and every two minutes, so a restarted hub learns it again.
 
 Body: `{ "turn_id": "t_…", "name": "add_shopping_item", "arguments": { … } }`.
 `turn_id` is `null` for a puck's turn, and the body may then carry `"device"`
-(where the puck is, in words); the hub ignores it today.
+(where the puck is, in words); the hub ignores it today. `"speaker"` (optional)
+is the member key of the person the bridge recognised by VOICE; `play_music`
+plays explicit songs only when that member is an adult.
 `200 { "ok": true, "status": 200, "result": … }` or
 `200 { "ok": false, "status": 409, "error": "…" }` (a refusal is an answer for
 Claude to read, not a transport failure). Unknown tool: `404`.

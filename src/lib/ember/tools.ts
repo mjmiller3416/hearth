@@ -64,12 +64,12 @@ export type ToolOutcome =
  * writes succeeded, the turn's screen is told which areas to refresh; with no
  * turn (`turnId` null: a Voice PE puck's), every screen is, a little later.
  */
-export async function runTool(name: string, args: unknown, turnId: string | null): Promise<ToolOutcome> {
+export async function runTool(name: string, args: unknown, turnId: string | null, speaker: string | null = null): Promise<ToolOutcome> {
   const tool = emberTools().find((t) => t.name === name);
   if (!tool) return { found: false };
   let result;
   try {
-    result = await tool.run(args && typeof args === "object" ? (args as Record<string, unknown>) : {});
+    result = await tool.run(args && typeof args === "object" ? (args as Record<string, unknown>) : {}, { speaker });
   } catch (err) {
     console.error(`[ember] tool ${name} threw:`, err);
     return { found: true, ok: false, status: 500, error: "That didn't work. Something went wrong on Hearth's side." };

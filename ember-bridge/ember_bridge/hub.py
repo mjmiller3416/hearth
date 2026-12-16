@@ -152,7 +152,12 @@ class HubClient:
         return block if isinstance(block, dict) else None
 
     async def call_tool(
-        self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None
+        self,
+        turn_id: str | None,
+        name: str,
+        arguments: dict[str, Any],
+        device: str | None = None,
+        speaker: str | None = None,
     ) -> dict[str, Any]:
         """Run one Hearth tool for a turn. Returns the hub's `{ok, status, result | error}`.
 
@@ -162,10 +167,15 @@ class HubClient:
         `turn_id` is None for a turn the hub never saw: one that started at a Voice PE puck
         (docs/ember-satellite.md). The body then carries `"turn_id": null` and, when known,
         `device` (the puck's label). A turn from the hub sends exactly what it always has.
+
+        `speaker` is the member key of whoever the VOICE named (`voice_speaker` in tools.py);
+        Hearth plays explicit songs only for a parent named this way.
         """
         body: dict[str, Any] = {"turn_id": turn_id, "name": name, "arguments": arguments}
         if turn_id is None and device:
             body["device"] = device
+        if speaker:
+            body["speaker"] = speaker
         response = await self._request("POST", "/api/ember/bridge/tools", json=body, timeout=45.0)
         if response.status_code == 404:
             return {"ok": False, "status": 404, "error": _error_text(response) or f"There is no tool called {name}."}

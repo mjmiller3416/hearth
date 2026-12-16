@@ -176,7 +176,9 @@ class LostHub:
             {"name": "list_timers", "title": "List timers", "description": "What is running.", "input_schema": {"type": "object", "properties": {}}, "read_only": True},
         ]  # fmt: skip
 
-    async def call_tool(self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None) -> dict[str, Any]:
+    async def call_tool(
+        self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None, speaker: str | None = None
+    ) -> dict[str, Any]:
         raise self.error
 
 

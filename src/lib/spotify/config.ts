@@ -9,13 +9,16 @@
 //       back to is <that>/api/music/callback, and it must be listed, exactly,
 //       among the app's Redirect URIs.
 //   HEARTH_MUSIC_EXPLICIT=1
-//       Let a song Spotify marks explicit be picked by name. Off by default:
-//       this is a family screen. (Albums, artists and playlists are played as
+//       Let a song Spotify marks explicit be picked by name for everyone.
+//       Off by default: this is a family screen, and then only a parent
+//       Penelope recognised by voice gets one. (Albums, artists and playlists are played as
 //       Spotify has them; the account's own "Allow explicit content" switch is
 //       the complete control.)
 //   SPOTIFY_API_URL / SPOTIFY_ACCOUNTS_URL
 //       Development and tests only (ignored in production): point Hearth at
 //       scripts/fake-spotify.mjs.
+
+import { getHousehold } from "@/lib/household";
 
 const PROD = process.env.NODE_ENV === "production";
 
@@ -45,9 +48,18 @@ export function accountsBase(): string {
   return override("SPOTIFY_ACCOUNTS_URL", "https://accounts.spotify.com");
 }
 
-/** True when a song marked explicit may be picked by name. */
-export function explicitAllowed(): boolean {
-  return process.env.HEARTH_MUSIC_EXPLICIT?.trim() === "1";
+/**
+ * True when a song marked explicit may be played: for everyone with
+ * HEARTH_MUSIC_EXPLICIT=1, otherwise only for `speaker` (a household member
+ * key) when that member is an adult. `speaker` is only ever who the bridge
+ * recognised by VOICE (Mitchell, 2026-12-15: parents get the explicit
+ * version; a kid, or anyone Penelope isn't sure of, the clean one). A screen
+ * tapped by hand has no speaker, so it gets clean songs.
+ */
+export function explicitAllowed(speaker: string | null = null): boolean {
+  if (process.env.HEARTH_MUSIC_EXPLICIT?.trim() === "1") return true;
+  if (!speaker) return false;
+  return getHousehold().members.some((m) => m.key === speaker && m.role === "adult");
 }
 
 /**

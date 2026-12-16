@@ -97,13 +97,17 @@ class MusicHub:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.speakers: list[str | None] = []
         self.speaker = "Hearth Wall"
 
     async def list_tools(self) -> list[dict[str, Any]]:
         return [{"name": "play_music", "description": "x"}, {"name": "control_music", "description": "x"}]
 
-    async def call_tool(self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None) -> dict[str, Any]:
+    async def call_tool(
+        self, turn_id: str | None, name: str, arguments: dict[str, Any], device: str | None = None, speaker: str | None = None
+    ) -> dict[str, Any]:
         self.calls.append((name, arguments))
+        self.speakers.append(speaker)
         return {"ok": True, "status": 200, "result": {"done": arguments.get("action", "play"), "speaker": self.speaker}}
 
 
@@ -199,3 +203,31 @@ def test_a_ring_that_ends_while_the_tablet_is_away_is_ended_again(tmp_path: Path
         return out
 
     assert asyncio.run(scenario()) == [20, 60, None, 60, 20, 60, 20, 0, 20]
+
+
+def test_only_a_voice_named_speaker_reaches_hearth(tmp_path: Path) -> None:
+    """Hearth plays explicit songs only for a parent the VOICE named: the bridge sends who
+    spoke with a tool call only then. A lens, a puck's owner or the camera alone send nobody."""
+    from ember_bridge.govee import GoveeClient
+    from ember_bridge.tools import ToolRegistry, TurnContext
+
+    log = EmberLogger("ember-test", "error")
+    hub = MusicHub()
+    song = {"query": "American Idiot", "kind": "track", "artist": "Green Day"}
+    turns = [
+        {"speaker": {"key": "maryann", "name": "Maryann", "role": "adult", "by_voice": True}},
+        {"speaker": {"key": "mitchell", "name": "Mitchell", "role": "adult", "by_voice": True, "by_face": True}},
+        {"speaker": {"key": "mitchell", "name": "Mitchell", "role": "adult", "by_voice": False, "by_face": True}},
+        {"speaker": {"key": "mitchell", "name": "Mitchell", "role": "adult"}},
+        {},
+    ]
+
+    async def scenario() -> None:
+        registry = ToolRegistry(hub, GoveeClient("", log), log, None, wall_for(FakeTablet(46), tmp_path))  # type: ignore[arg-type]
+        await registry.refresh()
+        for i, turn in enumerate(turns):
+            await registry.run(TurnContext(turn_id=f"t_{i}", turn=turn), "play_music", song)
+        await registry.run(TurnContext(turn_id=None, device="living room", turn=turns[0]), "play_music", song)
+
+    asyncio.run(scenario())
+    assert hub.speakers == ["maryann", "mitchell", None, None, None, "maryann"]

@@ -63,7 +63,13 @@ export interface ToolDef {
   };
   /** The wall routes ("METHOD /api/path") this tool covers. */
   routes: string[];
-  run(args: Record<string, unknown>): Promise<ActionResult>;
+  run(args: Record<string, unknown>, context?: ToolContext): Promise<ActionResult>;
+}
+
+/** What a tool may know about who asked, beyond its arguments (Claude can't set it). */
+export interface ToolContext {
+  /** The household member key Penelope's bridge recognised by voice, or null. Attribution, not sign-in. */
+  speaker: string | null;
 }
 
 /** Wall routes with deliberately no tool, and why. */
@@ -989,7 +995,8 @@ export const EMBER_ONLY_TOOLS: ToolDef[] = [
       "\"dinner music\", \"something for cleaning\"). Give `artist` when they said who a song or album is " +
       "by. Leave `speaker` out unless they named one: Hearth then uses the household's usual speaker. Set " +
       "`queue` to true to add a song after the one playing instead of replacing it. It returns what it " +
-      "started and on which speaker: say that in a few words. Songs marked explicit are skipped. When it " +
+      "started and on which speaker: say that in a few words. A song marked explicit plays only for a parent " +
+      "recognised by voice; anyone else gets a clean version or nothing, and it says why. When it " +
       "answers \"Which speaker?\", ask the person, then call it again with `speaker`.",
     inputSchema: {
       type: "object",
@@ -1005,7 +1012,7 @@ export const EMBER_ONLY_TOOLS: ToolDef[] = [
     },
     annotations: { ...write(false, false), openWorldHint: true },
     routes: ["POST /api/music/play"],
-    run: (args) => playMusic(args),
+    run: (args, context) => playMusic(args, context?.speaker ?? null),
   },
   {
     name: "control_music",
