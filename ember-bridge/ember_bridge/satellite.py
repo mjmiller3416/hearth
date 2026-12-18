@@ -128,6 +128,8 @@ STREAM_ACTIONS = frozenset({"ember_listen", "ember_phase"})
 #: A microphone silent this long has stopped streaming; it is asked for again this often.
 STREAM_GAP_SECONDS = 1.5
 STREAM_RETRY_SECONDS = 2.0
+#: A wait for the microphone this long is logged (`satellite.mic_stalled`).
+MIC_STALL_LOG_SECONDS = 1.0
 #: How often a streaming puck's listening is summed up in the log.
 STREAM_REPORT_SECONDS = 600.0
 #: How much of the microphone from before the name was heard goes into the recording: the
@@ -149,8 +151,10 @@ PLAIN_END_SILENCE_SECONDS = 1.0
 STREAM_MAX_SECONDS = 15.0
 #: The longest it records an answer to something she asked ("What's broken? Tell me what
 #: happened."): describing a problem takes longer than a command, and two such answers were
-#: cut off at 15 s on 2026-12-13. The speech model takes 30 s at most.
-ANSWER_MAX_SECONDS = 30.0
+#: cut off at 15 s on 2026-12-13. 30 s from 2026-12-14 to 12-18, when Mitchell found it too
+#: long: a false wake she answered with a question ("Is it the TV or a light?") then kept the
+#: microphone open on the room for 25 s. A real answer still ends at its pause, well before.
+ANSWER_MAX_SECONDS = 20.0
 #: When the end-of-turn model calls a pause the end but the words so far plainly stop
 #: mid-sentence ("On the settings page, when you swipe left or right,"), the run waits for
 #: this much quiet instead of ending (Mitchell, 2026-12-14: "you just instantly cut me off").
@@ -1036,10 +1040,18 @@ class PuckRun:
                 try:
                     self.name_confirmed, _ = await asyncio.wait_for(asyncio.shield(self.name_said), NAME_SOUND_WAIT_SECONDS)
                 except asyncio.TimeoutError:
-                    pass  # the check is slow: the detector's word stands
-                if self.name_confirmed is False:
-                    sound = False
-                    self.log.info("satellite.name_not_in_words", run=self.id, score=round(self.name_score, 2))
+                    pass  # the check is slow: no sound (below)
+            checked = self.name_said is not None or self.name_confirmed is not None
+            if sound and checked and self.name_confirmed is not True:
+                # Her name isn't in the words, or they couldn't be made out in time: the ring
+                # lights but the room hears nothing until she answers (Mitchell, 2026-12-18:
+                # the sound "is a bit distracting when we're not actually trying to talk to
+                # it"). Until then a slow check let the sound through.
+                sound = False
+                self.log.info(
+                    "satellite.name_not_in_words", run=self.id, score=round(self.name_score, 2),
+                    checked=self.name_confirmed is not None,
+                )  # fmt: skip
             screens = await self._wake_through_restart(device, sound, one_volume)
         except (HubUnavailable, HubRefused) as exc:
             self.log.warning("satellite.relay_unavailable", device=device, why=str(exc)[:120])
@@ -1891,7 +1903,13 @@ class Satellite:
         puck's own wake word model hears) is used only to listen for the name, and only when
         `ear_both_channels` is on."""
         if self.stream_mode:
-            self._last_audio = time.monotonic()
+            now = time.monotonic()
+            if self.streaming and self._last_audio and now - self._last_audio >= MIC_STALL_LOG_SECONDS:
+                # The puck sent nothing for a while and what it heard then is lost: its Wi-Fi
+                # (2026-12-18: 10 s at a time, with the name unheard). The stream itself never
+                # stopped, so nothing else says so.
+                self.log.info("satellite.mic_stalled", seconds=round(now - self._last_audio, 1))
+            self._last_audio = now
             self.streaming = True
             if self.watch is not None:
                 self.watch.feed(data, data2)
@@ -2053,7 +2071,7 @@ class Satellite:
         `heard_at`: how much microphone had arrived when the name was heard (`NameWatch.seconds`).
         """
         said, words = await self._name_in(recording)
-        if said is False:
+        if said is False and words.strip():
             self.log.info("satellite.name_unconfirmed", score=round(score, 2), chars=len(words))
             self.log.debug("satellite.name_unconfirmed_words", text=words)
             usage = self.parts.usage
@@ -2065,6 +2083,10 @@ class Satellite:
                     recording,
                 ))  # fmt: skip
             return
+        # Her name in the words, or nothing could be made out (said False with no words: the
+        # name over loud music, 2026-12-17 19:48, "add marshmallows to my shopping list" was
+        # refused that way). The run begins; without her name in the words it begins quietly
+        # (no sound), and Claude is told it may not have been for her.
         self._take_name(score, confirmed=said, heard_at=heard_at)
 
     def _take_name(

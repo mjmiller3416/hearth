@@ -115,6 +115,43 @@ def test_with_two_looks_in_a_row_a_single_look_is_not_the_name() -> None:
     assert asyncio.run(single()) == [3.5]
 
 
+def test_sound_that_arrives_all_at_once_is_still_looked_at_every_quarter_second() -> None:
+    # The puck's Wi-Fi holds the microphone back and hands over a second or more at once.
+    # Until 2026-12-18 each look that came while the last was running was skipped, so such
+    # a burst got one look, and a name in it could never be heard twice in a row.
+    class TwoInARow(FakeEar):
+        agree = 2
+
+    async def scenario() -> tuple[list[float], int, dict[str, float]]:
+        ear, heard = TwoInARow(), []
+        watch = NameWatch(ear, heard.append, LOG)
+        sound = talking(0.6) + name() + quiet(0.6)  # under two seconds: all of it waits its turn
+        for start in range(0, len(sound), MIC_CHUNK_BYTES):  # no pause between pieces
+            watch.feed(sound[start : start + MIC_CHUNK_BYTES])
+        await asyncio.sleep(0.3)
+        return heard, watch.looks, watch.stats()
+
+    heard, looks, stats = asyncio.run(scenario())
+    # Every quarter second is looked at (the last falls in the rest after the name).
+    assert stats["hops"] >= 6 and looks >= stats["hops"] - 1 and stats["dropped"] == 0
+    assert heard == [9.0], "the name, from looks that waited their turn"
+
+
+def test_a_detector_that_falls_far_behind_drops_the_newest_looks() -> None:
+    class Stuck(FakeEar):
+        def submit(self, windows: list[bytes]) -> Future:
+            self.looks += 1
+            return Future()  # never answers
+
+    async def scenario() -> dict[str, float]:
+        watch = NameWatch(Stuck(), lambda score: None, LOG)
+        await feed(watch, talking(4.0))
+        return watch.stats()
+
+    stats = asyncio.run(scenario())
+    assert stats["looks"] == 8 and stats["dropped"] == stats["hops"] - 8
+
+
 def test_resting_and_switching_off_hear_nothing() -> None:
     async def scenario() -> tuple[list[float], list[float]]:
         ear, rested, off = FakeEar(), [], []
@@ -190,7 +227,10 @@ def test_the_watcher_sums_up_what_it_saw_in_numbers() -> None:
     first, second = asyncio.run(scenario())
     assert first["looks"] >= 3 and first["best"] == -9.0
     assert first["quietest"] < 20 and 5500 < first["loudest"] < 7500
-    assert second == {"looks": 0, "best": 0.0, "quietest": 0.0, "loudest": 0.0}, "each call starts a new count"
+    assert first["hops"] >= 9 and first["dropped"] == 0 and first["gap_ms"] < 500 and first["stalls"] == 0
+    assert second == {"looks": 0, "best": 0.0, "quietest": 0.0, "loudest": 0.0, "hops": 0, "dropped": 0, "gap_ms": 0, "lag_ms": 0, "stalls": 0, "stalled_s": 0.0}, (
+        "each call starts a new count"
+    )
 
 
 def test_a_look_that_fails_does_not_end_the_listening() -> None:

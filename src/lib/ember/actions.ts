@@ -6,6 +6,7 @@ import { getHousehold } from "@/lib/household";
 import { emberConfigured } from "./auth";
 import { noteChanged } from "./changes";
 import {
+  announceTurn,
   bridgeOnline,
   cancelTurn,
   createTurn,
@@ -281,6 +282,8 @@ export function turnForBridge(turn: Turn) {
       ...(turn.voice ? { voice: turn.voice } : {}),
       // Only a puck's turn heard by the home server: `named` or `open`.
       ...(turn.heard ? { heard: turn.heard } : {}),
+      // Only a message from Mission Control: said as it is, Claude not asked.
+      ...(turn.announce ? { announce: turn.announce } : {}),
     },
   };
   releaseAudio(turn);
@@ -403,6 +406,29 @@ export async function relayFromPuck(req: Request): Promise<ActionResult> {
       ? { type: "wake", ...(body?.sound === true ? { sound: true } : {}), ...(body?.one_volume === true ? { oneVolume: true } : {}) }
       : { type: event };
   return ok({ screens: tellRelay(device, message) });
+}
+
+/** The longest message Mission Control may have the wall say. */
+export const ANNOUNCE_MAX_CHARS = 300;
+
+/**
+ * POST /api/office/say : Mission Control has Penelope say a message on the
+ * wall (spec D14 amendment, 2026-12-18). `{ text }`, one line, 1 to
+ * `ANNOUNCE_MAX_CHARS` characters; it is said word for word and never reaches
+ * Claude, so it can't be taken as a request. The text is never logged.
+ */
+export async function sayOnWall(body: unknown): Promise<ActionResult> {
+  if (!emberConfigured()) return fail("Penelope isn't set up.", 404);
+  const raw = body && typeof body === "object" ? (body as Record<string, unknown>).text : undefined;
+  if (typeof raw !== "string") return fail("Send `text`, the message to say.", 400);
+  // One line: control characters and runs of space become one space.
+  const text = raw.replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim();
+  if (!text) return fail("The message is empty.", 400);
+  if (text.length > ANNOUNCE_MAX_CHARS) return fail(`Keep it to ${ANNOUNCE_MAX_CHARS} characters.`, 400);
+  const created = announceTurn({ text, device: "wall" });
+  if (!created.ok) return fail(created.error, created.status);
+  console.info(`[ember] message from Mission Control for the wall: ${text.length} chars, ${relayScreens("wall")} screen(s)`);
+  return ok({ ok: true, screens: relayScreens("wall") });
 }
 
 /**

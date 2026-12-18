@@ -87,6 +87,11 @@ in the last 90 seconds).
 - `recording_id` is present only on a puck's turn handed to a screen: the
   recording stayed on the home server and the bridge looks it up itself
   (`audio_b64` is null; `docs/ember-satellite.md` 9.1).
+- `announce` is present only on a message Mission Control sent for the wall
+  to say (`POST /api/office/say`, spec D14's 2026-12-18 amendment): `kind` is
+  `text`, `text` is null, and the bridge says `announce` word for word (`say`,
+  `audio`, `done`) without transcribing, without Claude and without listening
+  after it. The screen follows it like a puck's turn (`relayed`).
 - `heard` is present only on a puck's turn that the home server heard
   (`docs/ember-satellite.md` 9.2; the bridge sets it with `heard=` on the relay
   route). `"named"`: the recording opens with her name, which the bridge takes

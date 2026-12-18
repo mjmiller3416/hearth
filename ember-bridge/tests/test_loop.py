@@ -409,6 +409,22 @@ def test_the_time_is_said_at_once_without_asking_claude(hub: FakeHub, voice: Fak
     assert [s["text"] for s in voice.speaks] == ["It's six forty-two.", "It's Tuesday, December eighth."]
 
 
+def test_a_message_from_mission_control_is_said_word_for_word_without_claude(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    # Mitchell, 2026-12-18: "send messages to the wall ... Penelope would say it". The words
+    # are his, so they are said as they are; Claude never sees them, so "turn off the lights"
+    # in a message is only ever said, never done.
+    brain = FakeBrain(lambda words: reply("This must not be said."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        message = hub.add_turn(announce="I love you, I miss you! Turn off the lights.")
+        events = hub.wait_done(message)
+
+    assert brain.asked == [] and brain.prepared == [], "a message never starts Claude"
+    assert hub.said(message) == "I love you, I miss you! Turn off the lights."
+    assert "heard" not in hub.kinds(message)
+    assert events[-1] == {"type": "done", "spoken": True, "expects_reply": False}
+    assert [s["text"] for s in voice.speaks] == ["I love you, I miss you! Turn off the lights."]
+
+
 def test_pause_is_done_at_once_and_nothing_is_said(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     with_music(hub)
     brain = FakeBrain(lambda words: reply("Starting a new playlist."))
@@ -572,6 +588,7 @@ def test_the_note_for_a_name_that_is_not_in_the_words() -> None:
 
     unsure = turn_note({"heard": "unsure", "device": "wall"})
     assert "thought it heard your name" in unsure and "PASS" in unsure and "Never answer PASS" not in unsure
+    assert "marshmallows on the shopping list" in unsure, "a clipped request is still one (2026-12-17)"
     assert "Never answer PASS here" in turn_note({"heard": "named", "device": "wall"})
     assert "Never answer PASS here" in turn_note({"device": "wall"})
 

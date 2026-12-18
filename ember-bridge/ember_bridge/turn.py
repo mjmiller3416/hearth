@@ -417,6 +417,10 @@ class TurnRunner:
         if isinstance(turn.get("voice"), dict):
             await self._learn_voice(turn["voice"])
             return
+        announce = turn.get("announce")
+        if isinstance(announce, str) and announce.strip():
+            await self._announce(announce.strip())
+            return
 
         # The voice loads (if it had unloaded) and a Claude process starts while the words are
         # still being worked out.
@@ -688,6 +692,18 @@ class TurnRunner:
         self.record["outcome"] = outcome
         self.log.info("turn.quiet", outcome=outcome, tools=self.context.calls)
         self.sender.emit({"type": "done", "spoken": False, "expects_reply": False})
+
+    async def _announce(self, text: str) -> None:
+        """A message Mitchell typed in Mission Control for the wall (Hearth's `announceTurn`):
+        said word for word in her voice. Claude is never asked, so the words can't be taken
+        as a request, and nothing is listened for after it."""
+        warm = asyncio.create_task(self.parts.voice.warm(), name="ember-warm")
+        self.speaker = Speaker(self.parts.voice, self.sender.emit, self.log, ready=warm, on_first_audio=lambda: self._mark("first_audio"))
+        self.speaker.start()
+        self.record["announce"] = True
+        self.log.info("turn.announce", chars=len(text))
+        await self._say_and_end(text)
+        self.record["outcome"] = "announced"
 
     async def _say_and_end(self, text: str) -> None:
         """Say one ready-made sentence and end the turn."""

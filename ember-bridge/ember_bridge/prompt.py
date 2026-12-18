@@ -143,7 +143,9 @@ def turn_note(turn: dict[str, Any]) -> str:
             "write it. Either it wrote your name wrongly (the first word or two may be it: another name, or words "
             "that sound a little like Penelope), or the sound came from the TV or from people talking to each "
             "other. Leave the first word or two aside and look at the rest. When the rest is a complete question "
-            "or request of the kind people ask a voice assistant, it was for you: answer it. When it is a piece of "
+            "or request of the kind people ask a voice assistant, it was for you: answer it. That includes a request "
+            "whose first words were lost with your name, such as \"marshmallows on the shopping list\" or \"the "
+            "kitchen lights off\". When it is a piece of "
             "conversation, a line from a show, or half a sentence, or you are not sure, answer with only the word "
             f"{PASS_WORD} and nothing else."
         )

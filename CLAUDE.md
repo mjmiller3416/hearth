@@ -298,6 +298,12 @@ to filter the family page and the face switch changed nothing visible.
   never in the Home Base feed; `NotificationsTile` carries `data-no-usage`.
 - With the Office tile gone nothing shows the glance; retiring it is Mitchell's
   call (handoff Part 6).
+- **Messages to say** (2026-12-18, D14 amendment): `POST /api/office/say`
+  `{text}` with the same Office token (Mission Control's "say it on the wall"
+  card). `sayOnWall` (`ember/actions.ts`) → `announceTurn` (`ember/hub.ts`): a
+  relayed turn carrying `announce`, which the wall follows and the bridge says
+  word for word (`Turn._announce`), never through Claude. One line, 300 chars,
+  six a minute, 409 with no wall open; the text is never logged by Hearth.
 - Key: `scripts/backend.sh hearth-glance-token` in mission-control prints the
   digest (the key stays in its data folder). `HEARTH_OFFICE_URL` (https) adds an
   "Open" link on personal devices only. `HEARTH_OFFICE_MOCK=1` serves a sample
@@ -543,8 +549,9 @@ to filter the family page and the face switch changed nothing visible.
   reply counts as asking when it ends in "?" or its last sentence asks them to
   talk ("Tell me what happened.", `asks_question`); her "What's broken? Tell
   me what happened." used to get the 8 s overheard listening and the answer
-  was dropped as a run-on. An answer to her question may run 30 s
-  (`ANSWER_MAX_SECONDS`; 15 s cut two off). When smart-turn calls a pause the
+  was dropped as a run-on. An answer to her question may run 20 s
+  (`ANSWER_MAX_SECONDS`; 15 s cut two off, 30 s kept the room recorded for
+  25 s after a false wake she answered with a question, 2026-12-18). When smart-turn calls a pause the
   end, the words so far are transcribed first (GPU only, `_words_so_far`) and
   a sentence that plainly stops mid-way (`sounds_unfinished`: a trailing
   comma, dots, "and", "the"...) holds the end to 2.5 s of quiet; a finished
@@ -683,9 +690,12 @@ to filter the family page and the face switch changed nothing visible.
     "unsure"`, where she may `PASS` and then nothing is shown or said. A
     third, for the detections the first lets through (a TV scored 4.23 with
     "What else? She loves you"): the run begins at once, the same words check
-    runs alongside, and the wall's "heard you" sound is left out when her name
-    isn't in the words (`NAME_SOUND_WAIT_SECONDS`), so the ring lights but the
-    room's speaker stays quiet. Don't
+    runs alongside, and the wall's "heard you" sound is left out unless her name
+    is in the words within `NAME_SOUND_WAIT_SECONDS` (a slow check used to let
+    it through; Mitchell 2026-12-18: the sound on false wakes is distracting),
+    so the ring lights but the room's speaker stays quiet. A weak name's check
+    that comes back with NO words (loud music) begins the run quietly instead
+    of refusing it (it refused "add marshmallows to my shopping list"). Don't
     widen the words check: with music or talk 5 to 10 dB under the voice the
     family's real "Penelope" is written as her name only about half the time
     (66 in 68 in a quiet room).
@@ -707,6 +717,19 @@ to filter the family page and the face switch changed nothing visible.
     Run it again as the record grows; hold a day back to measure, and check
     `fa_ear.py` / `eval_ear.py` too. The made-by-program tests never showed
     the real room's false wakes: trust the record's replay over them.
+  - **Missed names: lost looks and stalls** (2026-12-18, Mitchell: "several
+    instances where it was not triggering despite talking directly to it").
+    Not the detector: from 2026-12-17 the puck's audio arrived unevenly and
+    `NameWatch` SKIPPED every look that came while the last was running, so a
+    burst got one look where a name needs two in a row (windows with the room
+    never quiet had 1,200 to 2,100 looks of ~2,400). Looks now queue in order
+    (`MAX_QUEUED_LOOKS`, 2 s). The puck also stalls outright (10 s with its
+    sound never sent, seen 2026-12-18 13:05): that is its Wi-Fi, and code can't
+    hear what never arrived. `satellite.listening` now carries `hops`,
+    `dropped`, `gap_ms`, `lag_ms`, `stalls`, `stalled_s`, and each stall over
+    a second logs `satellite.mic_stalled`. Read those before retraining for
+    misses. The firmware has no Wi-Fi signal sensor (`wifi_signal` would need
+    a reflash).
   - **The voice can be changed by asking** (`voice_choices`, names on the
     voice worker separated by commas): "Penelope, change your voice" steps to
     the next and says which one it is; the choice is kept in the bridge's

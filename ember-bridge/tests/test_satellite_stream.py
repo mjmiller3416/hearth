@@ -1035,6 +1035,55 @@ def test_the_heard_you_sound_is_only_for_a_name_that_is_in_the_words(hub: FakeHu
     assert [line["name_in_words"] for line in kept] == [False, True]
 
 
+def test_a_weak_name_whose_words_could_not_be_made_out_still_begins_quietly(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """2026-12-17 19:48: "Penelope, add marshmallows to my shopping list" over the music. The
+    detector half heard her name, the last two seconds came back as no words at all, and the
+    run was refused as "not her name". Nothing made out is not a no: the run begins, without
+    the sound (her name isn't in any words yet)."""
+    hub.relay_screens = 1
+
+    async def scenario() -> tuple[Any, list[bool]]:
+        puck = FakePuck()
+        hub.relay_sounds.clear()
+        stt = QuickStt("", "add marshmallows to my shopping list")
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), stt, ear=WeakEar()) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await until(lambda: len(hub.relay_sounds) == 1, what="the wall was never woken")
+            await puck.say(quiet(8.5))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run, list(hub.relay_sounds)
+
+    run, sounds = asyncio.run(scenario())
+    assert run is not None and sounds == [False]
+
+
+def test_a_words_check_too_slow_for_the_sound_leaves_it_out(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """Mitchell, 2026-12-18: the sound "is a bit distracting when we're not actually trying to
+    talk to it". A sure name whose words aren't back in time used to get the sound anyway."""
+    hub.relay_screens = 1
+
+    class SlowFirst(QuickStt):
+        async def transcribe(self, data: bytes) -> str:
+            if not self.heard:
+                await asyncio.sleep(1.0)
+            return await super().transcribe(data)
+
+    async def scenario() -> tuple[Any, list[bool]]:
+        puck = FakePuck()
+        hub.relay_sounds.clear()
+        async with serving(streaming(config, follow_up_seconds=0), puck, FakeBrain(lambda words: reply("x")), SlowFirst("Penelope.")) as rig:
+            run = await say_the_name(puck, rig.satellite)
+            await until(lambda: len(hub.relay_sounds) == 1, what="the wall was never woken")
+            await puck.say(quiet(8.5))
+            await puck.wait_phase(PHASE_IDLE)
+            await settled(rig.satellite)
+            return run, list(hub.relay_sounds)
+
+    run, sounds = asyncio.run(scenario())
+    assert sounds == [False], "the ring lights; the room hears nothing until she answers"
+
+
 # ---------------------------------------------------------------------------- the review of 2026-12-13
 # Faults found by reading the code, none of them seen on the real puck. Each of these tests
 # failed before its fix, except "a Hearth that stays away", which guards the fix before it.

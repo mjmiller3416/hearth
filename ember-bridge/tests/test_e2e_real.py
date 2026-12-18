@@ -247,6 +247,11 @@ FROM_THE_TV = [
     "I never said I was going to marry him",
     "and that brings us to the end of the first half",
     "you have got to be kidding me right now",
+    # False wakes from the record of use, 2026-12-16/17, that she rightly passed on.
+    "Push them.",
+    "Now I only have the extra stuff to do.",
+    "I really need to be able to touch.",
+    "After that episode aired, Michelle Parker vanished",
 ]
 
 
@@ -264,6 +269,9 @@ def test_a_name_the_tv_set_off_gets_no_answer_and_a_garbled_name_does(real: Real
     assert events[-1]["type"] == "done" and "Rome" in real.hub.said(turn_id), real.hub.said(turn_id)
     turn_id, events = real.turn("unsure: another", text="Penny Loop how many ounces are in a pound", conversation="c_e2e_unsure_ask2", heard="named")
     assert events[-1]["type"] == "done" and re.search(r"sixteen|16", real.hub.said(turn_id), re.I), real.hub.said(turn_id)
+    # Her name and the verb lost together (2026-12-17 19:48, over music): still a request.
+    turn_id, events = real.turn("unsure: clipped", text="Marshmallows on the shopping list.", conversation="c_e2e_unsure_clip", heard="named")
+    assert events != [{"type": "done", "spoken": False, "expects_reply": False}], "she passed on a request whose first words were lost"
 
 
 def test_a_problem_told_to_her_lands_in_the_request_box(real: Real) -> None:

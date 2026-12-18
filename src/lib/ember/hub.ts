@@ -86,6 +86,12 @@ export interface Turn {
    * her. Null for everything else.
    */
   heard: "named" | "open" | null;
+  /**
+   * A message Mitchell typed in Mission Control for the wall to say
+   * (`announceTurn`): the bridge speaks exactly this, in her voice, and asks
+   * Claude nothing. Null for every other turn.
+   */
+  announce: string | null;
   /** When the first piece of speech was sent to the screen, or null. */
   speechAt?: number | null;
   /** How long the speech sent so far takes to play, in ms. */
@@ -123,13 +129,16 @@ interface HubState {
   voices: VoicesSummary | null;
   /** Screens that speak for a puck, by kind of screen ("wall"): each one's open stream. */
   relays: Map<string, Set<(message: RelayMessage) => void>>;
+  /** When the last messages from Mission Control were taken (`announceTurn`), for its own limit. */
+  announced: number[];
 }
 
 const g = globalThis as typeof globalThis & { __hearthEmber?: HubState };
-g.__hearthEmber ??= { turns: new Map(), queue: [], waiters: new Set(), bridgeSeenAt: 0, recent: [], voices: null, relays: new Map() };
+g.__hearthEmber ??= { turns: new Map(), queue: [], waiters: new Set(), bridgeSeenAt: 0, recent: [], voices: null, relays: new Map(), announced: [] };
 const hub = g.__hearthEmber;
 hub.voices ??= null;
 hub.relays ??= new Map();
+hub.announced ??= [];
 
 /** The bridge says who has taught it their voice (it posts on start, on change, and every few minutes). */
 export function setVoices(summary: VoicesSummary): void {
@@ -216,6 +225,7 @@ export function createTurn(input: {
   conversation: string | null;
   voice?: TurnVoice | null;
   recordingId?: string | null;
+  announce?: string | null;
 }): CreateResult {
   sweep();
   const now = Date.now();
@@ -249,6 +259,7 @@ export function createTurn(input: {
     played: null,
     relayed: false,
     heard: null,
+    announce: input.announce ?? null,
   };
   hub.turns.set(turn.id, turn);
 
@@ -359,6 +370,44 @@ export function relayTurn(input: {
   if (!created.ok) return created;
   created.turn.relayed = true;
   created.turn.heard = input.heard ?? null;
+  tellRelay(input.device, { type: "turn", id: created.turn.id, conversation: created.turn.conversation });
+  return created;
+}
+
+/** Messages from Mission Control the wall will say in a minute, at most. */
+export const ANNOUNCE_PER_MINUTE = 6;
+
+/**
+ * A message typed in Mission Control, for the screens of kind `device` to say
+ * in Penelope's voice (2026-12-18, Mitchell: "send messages to the wall ...
+ * Penelope would say it over the wonderboom"). It travels like a puck's turn:
+ * the screen is told to follow it and plays what the bridge sends, and the
+ * bridge speaks `text` as it is, without Claude. 409 when no such screen is
+ * open, so the sender can say the message went nowhere.
+ */
+export function announceTurn(input: { text: string; device: string }): CreateResult {
+  if (relayScreens(input.device) === 0) return { ok: false, status: 409, error: "The wall isn't open right now." };
+  const now = Date.now();
+  hub.announced = hub.announced.filter((t) => now - t < 60_000);
+  if (hub.announced.length >= ANNOUNCE_PER_MINUTE) {
+    return { ok: false, status: 429, error: "That's a lot of messages. Give it a minute." };
+  }
+  const created = createTurn({
+    kind: "text",
+    audio: null,
+    text: null,
+    wake: false,
+    device: input.device,
+    speaker: null,
+    conversation: null,
+    announce: input.text,
+  });
+  if (!created.ok) {
+    if (created.status === 503) return { ok: false, status: 503, error: "Penelope isn't running on the home server right now." };
+    return created;
+  }
+  hub.announced.push(now);
+  created.turn.relayed = true;
   tellRelay(input.device, { type: "turn", id: created.turn.id, conversation: created.turn.conversation });
   return created;
 }

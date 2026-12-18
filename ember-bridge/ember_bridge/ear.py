@@ -66,8 +66,22 @@ DEFAULT_THRESHOLD = 3.0
 #: Looks in a row that must agree, unless the model file or the settings say otherwise.
 DEFAULT_LOOKS = 2
 #: Two looks are "in a row" when the second started within this much of the first: the next
-#: quarter second, or the one after when a look was skipped.
+#: quarter second, or the one after when a look was dropped.
 STREAK_GAP_BYTES = int(BYTES_PER_SECOND * HOP_SECONDS * 2.5)
+#: Looks waiting their turn, at most, before the newest are dropped (two seconds of them).
+#: The microphone doesn't always arrive evenly: the puck's Wi-Fi holds it back and then
+#: hands over a second or more at once, and a busy moment on this machine does the same.
+#: Until 2026-12-18 a look that came while the last was still running was skipped, so a
+#: burst got ONE look where it needed four, and a name in it could not get the two looks
+#: in a row it needs. From 2026-12-17 a third of an hour's looks were lost that way in a
+#: room that was never quiet (`satellite.listening`), and Mitchell found her "not
+#: triggering despite talking directly to it". A look takes about 12 ms, so a burst is
+#: caught up within a tenth of a second.
+MAX_QUEUED_LOOKS = 8
+#: A wait between two pieces of the microphone this long is a stall: the puck sent nothing,
+#: and what it heard meanwhile is lost (on 2026-12-18 one stall lasted 10 s, with its
+#: sound never sent). Counted in `stats()`.
+STALL_SECONDS = 1.0
 
 #: The detector's weights, trained on headless-server (ember-bridge/wake-word/README.md).
 DEFAULT_EAR_MODEL = str(Path(__file__).resolve().parent.parent / "wake-word" / "penelope-ear.npz")
@@ -226,9 +240,10 @@ class NameWatch:
     """One puck's microphone, watched for the name.
 
     `feed` is called with every piece of the microphone, in order, on the event loop, and
-    never waits: the looking happens on the detector's own thread, and a look that would
-    start while the last one is still running is skipped rather than queued (the next comes
-    a quarter of a second later). `on_name(score)` is called on the event loop.
+    never waits: the looking happens on the detector's own thread, one look at a time and
+    in order, with up to `MAX_QUEUED_LOOKS` waiting (each holds its own copy of its window,
+    so a look that waits still sees the sound of its own moment). `on_name(score)` is
+    called on the event loop.
     """
 
     def __init__(
@@ -256,7 +271,10 @@ class NameWatch:
         self._looked_at = 0
         self._gate_until = 0
         self._deaf_until = 0
-        self._busy = False
+        #: Looks handed to the detector and not yet answered.
+        self._pending = 0
+        #: When `feed` was last called (time.monotonic), for the longest gap in the log.
+        self._fed_at = 0.0
         #: Looks in a row at or above the threshold, and where in the stream the last of them was.
         self._streak = 0
         self._streak_at = 0
@@ -266,8 +284,15 @@ class NameWatch:
         self.looks = 0
         self.heard = 0
         self.best = -99.0
-        #: Since the last `stats()`: looks, the best score, the quietest and loudest quarter second.
-        self._since = {"looks": 0, "best": -99.0, "quietest": float("inf"), "loudest": 0.0}
+        #: Since the last `stats()` (see there).
+        self._since = self._fresh_stats()
+
+    @staticmethod
+    def _fresh_stats() -> dict[str, float]:
+        return {
+            "looks": 0, "best": -99.0, "quietest": float("inf"), "loudest": 0.0, "hops": 0, "dropped": 0, "gap": 0.0, "lag": 0.0,
+            "stalls": 0, "stalled": 0.0,
+        }  # fmt: skip
 
     @property
     def seconds(self) -> float:
@@ -275,6 +300,14 @@ class NameWatch:
         return self._received / BYTES_PER_SECOND
 
     def feed(self, pcm: bytes, pcm2: bytes | None = None) -> None:
+        now = time.monotonic()
+        if self._fed_at:
+            gap = now - self._fed_at
+            self._since["gap"] = max(self._since["gap"], gap)
+            if gap >= STALL_SECONDS:
+                self._since["stalls"] += 1
+                self._since["stalled"] += gap
+        self._fed_at = now
         self._ring.extend(pcm)
         if len(self._ring) > RING_BYTES * 2:
             del self._ring[: len(self._ring) - RING_BYTES]
@@ -290,40 +323,57 @@ class NameWatch:
     def stats(self) -> dict[str, float]:
         """What the watcher saw since the last call, for the log: how many looks it took, the
         best score among them, and the room's quietest and loudest quarter second (RMS of
-        16-bit samples). Numbers only: no sound and no words."""
+        16-bit samples); how many quarter seconds arrived (`hops`; looks fewer than hops in a
+        room that is never quiet means looks were lost), how many looks were `dropped`
+        because too many were waiting, the longest wait between two pieces of the microphone
+        (`gap_ms`: the Wi-Fi holding sound back), how many waits were a second or more and
+        how long they came to (`stalls`, `stalled_s`), and the longest a look waited to be
+        answered (`lag_ms`). Numbers only: no sound and no words."""
         since = self._since
-        self._since = {"looks": 0, "best": -99.0, "quietest": float("inf"), "loudest": 0.0}
+        self._since = self._fresh_stats()
         return {
             "looks": since["looks"],
             "best": round(since["best"], 2) if since["looks"] else 0.0,
             "quietest": round(since["quietest"], 1) if since["quietest"] != float("inf") else 0.0,
             "loudest": round(since["loudest"], 1),
+            "hops": since["hops"],
+            "dropped": since["dropped"],
+            "gap_ms": round(since["gap"] * 1000),
+            "lag_ms": round(since["lag"] * 1000),
+            "stalls": since["stalls"],
+            "stalled_s": round(since["stalled"], 1),
         }
 
     def _hop(self) -> None:
         level = _rms(self._np, memoryview(self._ring)[-HOP_BYTES:])
+        self._since["hops"] += 1
         self._since["quietest"] = min(self._since["quietest"], level)
         self._since["loudest"] = max(self._since["loudest"], level)
         if level >= GATE_RMS:
             self._gate_until = self._received + int(GATE_HOLD_SECONDS * BYTES_PER_SECOND)
-        if not self.enabled or self._busy or self._received > self._gate_until or self._received < self._deaf_until:
+        if not self.enabled or self._received > self._gate_until or self._received < self._deaf_until:
+            return
+        if self._pending >= MAX_QUEUED_LOOKS:
+            self._since["dropped"] += 1
             return
         windows = [bytes(self._ring[-WINDOW_BYTES:])]
         if getattr(self.ear, "both_channels", False) and len(self._ring2) >= WINDOW_BYTES // 2:
             windows.append(bytes(self._ring2[-WINDOW_BYTES:]))
-        self._busy = True
         self.looks += 1
         self._since["looks"] += 1
         at = self._received
+        asked = time.monotonic()
         try:
             future = self.ear.submit(windows)
         except RuntimeError:  # the detector was closed (the bridge is stopping)
-            self._busy = False
             return
-        future.add_done_callback(lambda done: self._loop.call_soon_threadsafe(self._looked, done, at))
+        self._pending += 1
+        future.add_done_callback(lambda done: self._loop.call_soon_threadsafe(self._looked, done, at, asked))
 
-    def _looked(self, done: "Future[list[float]]", at: int = 0) -> None:
-        self._busy = False
+    def _looked(self, done: "Future[list[float]]", at: int = 0, asked: float = 0.0) -> None:
+        self._pending = max(0, self._pending - 1)
+        if asked:
+            self._since["lag"] = max(self._since["lag"], time.monotonic() - asked)
         if done.cancelled():
             return
         try:
@@ -337,8 +387,8 @@ class NameWatch:
         if score < self.ear.threshold or not self.enabled or self._received < self._deaf_until:
             self._streak = 0
             return
-        # In a row: this look came straight after the last one that agreed (one skipped look,
-        # when the detector was still busy, doesn't break it).
+        # In a row: this look came straight after the last one that agreed (one dropped look
+        # doesn't break it).
         self._streak = self._streak + 1 if 0 < at - self._streak_at <= STREAK_GAP_BYTES else 1
         self._streak_at = at
         if self._streak < max(1, getattr(self.ear, "agree", 1)):

@@ -56,6 +56,8 @@ const OAUTH_GUARDED = {
   "src/app/api/ember/bridge/relay/[id]/route.ts": { name: "requireEmberBridge", module: "@/lib/ember/auth" },
   // Mission Control's Office summary, pushed from the home server: its own bearer token.
   "src/app/api/office/glance/route.ts": { name: "requireOfficeToken", module: "@/lib/office/auth" },
+  // Mission Control has Penelope say a message on the wall: the same Office token.
+  "src/app/api/office/say/route.ts": { name: "requireOfficeToken", module: "@/lib/office/auth" },
   // Mission Control's notifications: it POSTs with the Office token; a screen GETs
   // them with the device cookie. One path, a guard per method.
   "src/app/api/office/notifications/route.ts": {

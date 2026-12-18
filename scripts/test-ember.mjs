@@ -32,10 +32,13 @@ const BASE = baseArg ?? `http://localhost:${PORT}`;
 const SPOTIFY_PORT = 3991;
 const DEVICE = "test-device-token";
 const BRIDGE = "test-ember-bridge-token";
+/** Mission Control's Office key: it pushes the glance and, since 2026-12-18, messages to say. */
+const OFFICE = "test-office-token";
 const DATA_DIR = baseArg ? null : mkdtempSync(join(tmpdir(), "hearth-ember-test-"));
 const TEST_ENV = {
   ...(DATA_DIR ? { HEARTH_DATA_DIR: DATA_DIR } : {}),
   HEARTH_EMBER_BRIDGE_SHA256: createHash("sha256").update(BRIDGE, "utf8").digest("hex"),
+  HEARTH_OFFICE_TOKEN_SHA256: createHash("sha256").update(OFFICE, "utf8").digest("hex"),
   HEARTH_DEVICE_TOKEN: DEVICE,
   HEARTH_MCP_ENABLED: "0",
   HEARTH_CALENDAR_MOCK: "1",
@@ -77,6 +80,13 @@ const asBridge = (path, opts = {}, token = BRIDGE) =>
     headers: { authorization: `Bearer ${token}`, ...(opts.headers ?? {}) },
   });
 const json = (body) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+/** Mission Control has the wall say something (`POST /api/office/say`). */
+const say = (text, token = OFFICE) =>
+  fetch(`${BASE}/api/office/say`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ text }),
+  });
 
 /** The bridge asks for work. */
 async function next(wait = 10) {
@@ -327,6 +337,10 @@ async function run() {
     check("a puck's audio is refused: it stays on the home server (415)", sentAudio.status === 415);
     check("a recording id that isn't one → 400", (await relay({ recording: "../../etc" })).status === 400);
 
+    // A message from Mission Control (2026-12-18): nowhere to say it without a wall.
+    const nowhere = await say("Hello from the office");
+    check("a message with no wall open → 409", nowhere.status === 409, String(nowhere.status));
+
     const wall = openWall();
     await sleep(300);
     const woke = await relay({ event: "wake" });
@@ -412,6 +426,45 @@ async function run() {
     check("two walls following a puck's turn each get the whole answer", whole(firstWall) === 2 && whole(secondWall) === 2, `${whole(firstWall)} and ${whole(secondWall)}`);
     const justEnded = await (await asBridge(`/api/ember/bridge/relay/${fifth.id}?wait=1`)).json();
     check("an answer the wall is still saying isn't called ended", justEnded.played === false && justEnded.ended === false, JSON.stringify(justEnded));
+
+    console.log("A message from Mission Control, said on the wall");
+    {
+      check("a message needs the Office key", (await say("hi", null)).status === 401);
+      check("a wrong Office key → 401", (await say("hi", "not-the-key")).status === 401);
+      const asWall = await asDevice("/api/office/say", json({ text: "hi" }));
+      check("the device cookie doesn't open it", asWall.status === 401, String(asWall.status));
+      check("an empty message → 400", (await say("   ")).status === 400);
+      check("a message over 300 characters → 400", (await say("x".repeat(301))).status === 400);
+      const before = wall.got.length;
+      const waiting = next(10);
+      await sleep(200);
+      const sent = await say("I love you,\n   I miss you!");
+      const sentBody = await sent.json();
+      check("a message for an open wall → 200, one screen", sent.status === 200 && sentBody.screens === 1, JSON.stringify(sentBody));
+      const announced = await waiting;
+      check(
+        "the bridge gets it to say word for word, on one line",
+        announced?.announce === "I love you, I miss you!" && announced.kind === "text" && !announced.text,
+        JSON.stringify(announced),
+      );
+      check(
+        "the wall is told to follow it",
+        await until(() => wall.got.slice(before).some((m) => m.type === "turn" && m.id === announced?.id)),
+      );
+      if (announced) await post(announced.id, [{ type: "say", text: "I love you, I miss you!" }, { type: "done", spoken: true, expects_reply: false }]);
+      // Six a minute: the rest are taken (and finished, so no later step is handed one).
+      let limited = 0;
+      for (let i = 0; i < 6; i++) {
+        const res = await say(`message ${i}`);
+        if (res.status === 429) {
+          limited += 1;
+          continue;
+        }
+        const t = await next(2);
+        if (t) await post(t.id, [{ type: "done", spoken: true, expects_reply: false }]);
+      }
+      check("more than six messages a minute → 429", limited === 1, `${limited} refused`);
+    }
 
     wall.close();
     await wall.done;

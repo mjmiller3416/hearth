@@ -164,6 +164,7 @@ class FakeHub:
         voice: dict[str, Any] | None = None,
         heard: str | None = None,
         recording_id: str | None = None,
+        announce: str | None = None,
     ) -> str:
         """Queue a turn as a screen would (`heard`: as a puck the home server hears would). Returns its id."""
         with self._condition:
@@ -186,6 +187,8 @@ class FakeHub:
                 body["heard"] = heard
             if recording_id is not None:
                 body["recording_id"] = recording_id
+            if announce is not None:
+                body["announce"] = announce
             self.turns[turn_id] = FakeTurn(body=body)
             self._queue.append(turn_id)
             self._condition.notify_all()

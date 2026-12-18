@@ -119,6 +119,7 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
     "Mitchell's business staff at a glance, for his own page; it isn't household data and ChatGPT has no part in it.",
   "POST /api/office/glance": "Mission Control's own feed route (its token, not the wall's).",
   "POST /api/office/notifications": "Mission Control's own feed route (its token, not the wall's).",
+  "POST /api/office/say": "Mission Control has the wall say Mitchell's message (its token, not the wall's); never ChatGPT's or Penelope's.",
   "GET /api/office/notifications":
     "Mitchell's business notifications, for his own page only; never household data, never ChatGPT's or Penelope's.",
   "POST /api/packages": "The home server's own feed route (its token, not the wall's).",

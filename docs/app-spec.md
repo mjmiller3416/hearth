@@ -199,6 +199,11 @@ The tile shows only on Mitchell's lens. The lens is attribution, not authenticat
 - **Known fields and limits.** `{id, title, body?, level, at}`, level `info` / `attention` / `urgent`; 20 at most, titles 80 characters, bodies 160, one line each. Hearth keeps only these fields, in memory, never on disk, and never logs the text.
 - **Mitchell's page only** (`lens.office`), read-only (the wall can't reach Mission Control, so nothing dismisses), kept out of the record of use, and never a connector tool, one of Penelope's tools or part of the Home Base feed.
 
+*Amended 2026-12-18 (Mitchell): "send messages to the wall … Penelope would say it over the wonderboom", to goof around with the family.* The second text Mission Control may send, and the only one the room hears:
+
+- **Typed by Mitchell, said by Penelope.** Mission Control posts `{text}` to `POST /api/office/say` with the glance's token. Hearth hands it to the wall as a turn to follow, and the bridge says it word for word in her voice. Claude never sees it, so a message can't be taken as a request ("turn off the lights" in a message is only said).
+- **Limits.** One line, 1 to 300 characters, six a minute. Only while a wall is open (409 otherwise, so Mission Control can say it went nowhere). Hearth never logs or stores the text; the bridge's record of use keeps it with the turn, on the home server, like any reply.
+
 The glance itself keeps its rule: it has no free text. With its tile gone nothing shows it; whether to retire the route and Mission Control's push is Mitchell's decision.
 
 **D15 — Ember is Hearth's voice: it can do what the wall can do, and little else.** *(Added 2026-12-08.)*
