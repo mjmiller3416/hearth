@@ -1,5 +1,8 @@
 import { getMembers } from "@/lib/calendar/config";
 import { EVERYONE_COLOR } from "@/lib/calendar/palette";
+import { resolveTimeZone } from "@/lib/calendar/recurrence";
+import { zonedNow } from "@/lib/calendar/dates";
+import { christmasState, seasonOf, type ChristmasChoice, type SeasonState } from "@/lib/season/christmas";
 import type { WeatherPlace } from "@/lib/weather/types";
 import { readDataFile, writeDataFile } from "./dataDir";
 import {
@@ -9,8 +12,8 @@ import {
   textFromHex,
 } from "./swatches";
 
-// The persisted display settings: the family colors (spec D12) and the town the
-// weather is for. SERVER-ONLY: reads and writes a JSON
+// The persisted display settings: the family colors (spec D12), the town the
+// weather is for and the Christmas theme's on/off choice. SERVER-ONLY: reads and writes a JSON
 // file in Hearth's data dir (see ./dataDir for where that is and when it
 // survives a redeploy). Never import from a client component.
 //
@@ -24,6 +27,16 @@ export interface Settings {
   colorsBySlug: Record<string, string>;
   /** The town the forecast is for, or null when none has been chosen. */
   weather: WeatherPlace | null;
+  /** Christmas theme turned on or off by hand, for one season (lib/season/christmas); null = by the dates. */
+  christmas: ChristmasChoice | null;
+}
+
+/** A stored Christmas choice, if it has the right shape. */
+function parseChristmas(value: unknown): ChristmasChoice | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { on, season } = value as Record<string, unknown>;
+  if (typeof on !== "boolean" || typeof season !== "number" || !Number.isInteger(season)) return null;
+  return { on, season };
 }
 
 /** A stored place, if it has the right shape. */
@@ -43,6 +56,7 @@ export async function readSettings(forWrite = false): Promise<Settings> {
     colorsBySlug:
       parsed?.colorsBySlug && typeof parsed.colorsBySlug === "object" ? parsed.colorsBySlug : {},
     weather: parsePlace(parsed?.weather),
+    christmas: parseChristmas(parsed?.christmas),
   };
 }
 
@@ -106,6 +120,29 @@ export async function setWeatherPlace(place: WeatherPlace | null): Promise<Setti
   const run = writeChain.then(apply, apply);
   writeChain = run.catch(() => {});
   return run;
+}
+
+/**
+ * Turn the Christmas theme on or off for the current season (household date).
+ * Next season starts again from the dates.
+ */
+export async function setChristmas(on: boolean): Promise<Settings> {
+  const apply = async (): Promise<Settings> => {
+    const season = seasonOf(zonedNow(resolveTimeZone()));
+    const next: Settings = { ...(await readSettings(true)), christmas: { on, season } };
+    await writeSettings(next);
+    return next;
+  };
+  // Same queue as the colors: one read-modify-write at a time.
+  const run = writeChain.then(apply, apply);
+  writeChain = run.catch(() => {});
+  return run;
+}
+
+/** Is the Christmas theme showing today, and why. */
+export async function getSeasonState(): Promise<SeasonState> {
+  const { christmas } = await readSettings();
+  return christmasState(zonedNow(resolveTimeZone()), christmas);
 }
 
 export function isCustomizableSlug(slug: string): boolean {

@@ -3,13 +3,14 @@ import { redirect } from "next/navigation";
 import { isAuthorizedDevice } from "@/lib/auth";
 import { AppShell } from "@/components/app/AppShell";
 import { HouseholdProvider } from "@/components/app/Household";
+import { SeasonProvider } from "@/components/app/Season";
 import { FaceSwitch, IdleHome, ScreenSleep, SpeakerKeeper, ThemeKeeper, WallReloadGuard } from "@/components/app/ScreenKeepers";
 import { TimeZoneProvider } from "@/components/common/TimeZone";
 import { ColorProvider } from "@/components/common/ColorProvider";
 import { CountdownProvider } from "@/components/common/Countdown";
 import { resolveTimeZone } from "@/lib/calendar/recurrence";
 import { getHousehold } from "@/lib/household";
-import { getColorConfig } from "@/lib/settings/store";
+import { getColorConfig, getSeasonState } from "@/lib/settings/store";
 
 // This is the PRIMARY authorization gate for every page route (Phase 0.1).
 //
@@ -28,6 +29,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const timeZone = resolveTimeZone();
   const { overrides, textBySlug } = await getColorConfig();
   const { members } = getHousehold();
+  // The Christmas theme (household-wide; Settings → Setup → Christmas).
+  const season = await getSeasonState();
 
   // Inject any customized member colors as :root overrides (spec D12). Emitted
   // server-side so the first paint is already recolored on every device.
@@ -47,7 +50,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               <FaceSwitch />
               <SpeakerKeeper />
               <WallReloadGuard />
-              <AppShell>{children}</AppShell>
+              <SeasonProvider initial={season}>
+                <AppShell>{children}</AppShell>
+              </SeasonProvider>
               <ScreenSleep />
             </CountdownProvider>
           </HouseholdProvider>

@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { appConfig, IDLE_HOME_MS, NIGHT_END, NIGHT_START } from "@/lib/config";
+import { appConfig, FACE_SWITCH_ENABLED, IDLE_HOME_MS, NIGHT_END, NIGHT_START } from "@/lib/config";
 import { zonedFields } from "@/lib/calendar/dates";
 import { getPref, isChosenWall, setPref, useChosenWall, useDeviceClass, usePref, type DeviceClass } from "@/lib/prefs";
 import {
@@ -140,11 +140,17 @@ function sheetOpen(): boolean {
  * so a browser merely guessed to be a wall must not be switched by it, or keep
  * the camera on by asking, 2026-12-13);
  * Settings → Screens → Faces can turn it off per screen (`hearth.faceSwitch` = "off").
+ *
+ * `FACE_SWITCH_ENABLED` (lib/config) false: the camera is still asked to watch
+ * (Penelope's "who is speaking" uses what it sees), but what it says is never
+ * acted on, so the page and the lens stay where people put them.
  */
 export function FaceSwitch() {
   const theWall = useChosenWall();
   const switchPref = usePref("faceSwitch");
   const enabled = theWall && switchPref !== "off";
+  // Acting on what the camera says (switching page and lens); asking it to watch stays on.
+  const switching = enabled && FACE_SWITCH_ENABLED;
   const router = useRouter();
   const pathname = usePathname();
   const pathRef = useRef(pathname);
@@ -155,7 +161,7 @@ export function FaceSwitch() {
   const [chosen, setChosen] = useState<string | null>(null);
   const chosenRef = useRef<string | null>(null);
   const lens = usePref("lens");
-  const holding = enabled && chosen !== null && lens === chosen;
+  const holding = switching && chosen !== null && lens === chosen;
   // While the person the camera named is still in front, the wall doesn't go back to Today by itself.
   useIdleHold(holding, FACE_HOLD_MS);
   const holdingRef = useRef(false);
@@ -193,7 +199,7 @@ export function FaceSwitch() {
 
   // What the camera says.
   useEffect(() => {
-    if (!enabled) return;
+    if (!switching) return;
     let touchedAt = 0;
     // The camera's latest word, until it has been acted on (or is too old).
     // `waited`: it couldn't be acted on at once, so someone was using the wall.
@@ -273,7 +279,7 @@ export function FaceSwitch() {
       events.forEach((ev) => window.removeEventListener(ev, touched));
       window.removeEventListener(FACE_PRESENCE_EVENT, seen);
     };
-  }, [enabled, router]);
+  }, [switching, router]);
 
   return null;
 }

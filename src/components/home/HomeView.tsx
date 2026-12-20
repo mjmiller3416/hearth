@@ -34,6 +34,7 @@ import { KidChoreBoard } from "@/components/tasks/KidChoreBoard";
 import { TadaNext } from "@/components/tasks/TadaTile";
 import { Button } from "@/components/ui/Button";
 import { WeatherLine, WeatherTile } from "@/components/weather/Weather";
+import { ChristmasCountdown } from "@/components/app/Season";
 import { AsOf, SourceGate, Tile } from "@/components/ui/Tile";
 import { useCalendarEvents } from "@/hooks/useCalendarEvents";
 import {
@@ -503,6 +504,7 @@ export function HomeView() {
           : " "}
       </p>
       {!weatherTile && <WeatherLine weather={weather.data} className="mt-2 wide:mt-3" />}
+      <ChristmasCountdown />
     </>
   );
 

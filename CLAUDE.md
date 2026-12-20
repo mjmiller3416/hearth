@@ -277,6 +277,27 @@ to filter the family page and the face switch changed nothing visible.
   `KidsToday` (one row per kid, ring, "6 of 11"; also the family view's
   Chores tile) and the shopping list. A minimum until she says what she wants.
 
+## The Christmas theme (2026-12-19)
+
+- Mitchell: "super fun and festive ... so that I can disable it after
+  Christmas". Household-wide, not per device: `christmas: {on, season}` in
+  `settings.json` (`setChristmas`/`getSeasonState` in `settings/store.ts`),
+  rules in `src/lib/season/christmas.ts`: on by the dates Dec 1 to Jan 6
+  unless Settings → Setup → Christmas chose for THIS season (the year its
+  December is in), so an "off" after Christmas doesn't carry to next year.
+  `GET/PUT /api/settings/season` (UNCOVERED_ROUTES); a PUT stamps `season` in
+  the timers poll's `changed`.
+- The protected layout reads it and `SeasonProvider` (`components/app/Season.tsx`)
+  wraps AppShell in `<div class="contents" data-season="christmas">`; every
+  look is CSS keyed on that attribute (the Christmas block at the end of
+  `globals.css`: scenes, `.tile-sun`/`.tile-leaf`, a snow cap `::after` on
+  colored tiles, the bar). Not on `<html>`, so portaled sheets stay plain.
+  `ChristmasDecor` (fixed, `z-45`: over the page, under sheets and Penelope)
+  is the snow, the garland and the sleigh, all transform/opacity only. The
+  sleigh is drawn SVG on purpose: the reindeer emoji faces different ways per
+  platform and flew backwards in Windows Chrome. `ChristmasCountdown` sits
+  under the clock on Home and in a person's Right now.
+
 ## The Office glance and notifications (spec D14)
 
 - Mission Control PUSHES both: `POST /api/office/glance` about once a minute
@@ -755,7 +776,12 @@ to filter the family page and the face switch changed nothing visible.
   if the firmware has it, else what it had, else the firmware's first), and a
   hush is skipped when nothing could be put back: a puck must never be left
   with no wake word.
-- **The wall switches to whoever is in front of it** (2026-12-13, Mitchell: "camera would
+- **The wall switches to whoever is in front of it: OFF since 2026-12-19**
+  (Mitchell: "disable the auto swap to personal page, keep the code for now").
+  `FACE_SWITCH_ENABLED` in `src/lib/config.ts`: while false, `FaceSwitch` still
+  asks the camera to watch (Penelope's `decide_speaker` uses the watch looks)
+  but never acts on `presence`, and the Settings row is hidden. Set it true to
+  bring all of the below back. (2026-12-13, Mitchell: "camera would
   detect motion, determine who's there, swap to their page"; he and Maryann are fine with
   the kids' faces being learned). The bridge runs the tablet's camera in three modes Hearth
   picks (`src/lib/ember/faces.ts`; teach > check > watch > idle), following a long-poll

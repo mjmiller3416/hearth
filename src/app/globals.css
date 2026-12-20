@@ -872,3 +872,328 @@
 .pager-on :is(h2, h3, h4, h5) {
   break-after: avoid;
 }
+
+/* ============================================================================
+   The Christmas theme (2026-12-19). On while the app is wrapped in
+   [data-season="christmas"] (SeasonProvider, components/app/Season.tsx); turned
+   off in Settings → Setup → Christmas, or by itself after January 6. Same rules
+   as the rest: literal colors over a solid background-color, and only
+   transform/opacity animate (no filters, no blur), for the wall's GPU.
+   ============================================================================ */
+
+/* Home: Christmas red into pine green; dawn and dusk warmer and deeper. */
+[data-season="christmas"] .scene-day {
+  background-color: #c8203f;
+  background-image: linear-gradient(160deg, #f0525a 0%, #c8203f 40%, #7c1838 72%, #155c45 100%);
+}
+[data-season="christmas"] .scene-dawn {
+  background-color: #d8384f;
+  background-image: linear-gradient(165deg, #ffab5c 0%, #ee4a57 34%, #a81f48 66%, #1d5c4a 100%);
+}
+[data-season="christmas"] .scene-dusk {
+  background-color: #8e1f52;
+  background-image: linear-gradient(165deg, #e0453f 0%, #a4214c 34%, #4a1f6e 68%, #0e3b3a 100%);
+}
+/* The areas keep their hue, so a page still tells where you are from across
+   the room: an icy blue calendar, gold-and-cranberry school, berry chores,
+   pine kitchen, a winter-night Settings, warm lights. */
+[data-season="christmas"] .scene-ocean {
+  background-color: #1f62c9;
+  background-image: linear-gradient(160deg, #5cc2f2 0%, #2a7fe0 38%, #1f4fb8 72%, #23328f 100%);
+}
+[data-season="christmas"] .scene-sun {
+  background-color: #d83a35;
+  background-image: linear-gradient(160deg, #ffc23d 0%, #f07a2c 30%, #d02a3c 66%, #7c1838 100%);
+}
+[data-season="christmas"] .scene-grape {
+  background-color: #b2338f;
+  background-image: linear-gradient(160deg, #ff6aa2 0%, #d6336c 34%, #9a2fb8 72%, #5b2fbf 100%);
+}
+[data-season="christmas"] .scene-leaf {
+  background-color: #13724f;
+  background-image: linear-gradient(160deg, #35b26a 0%, #13724f 48%, #0d4a3c 80%, #6e1a30 100%);
+}
+[data-season="christmas"] .scene-slate {
+  background-color: #1e3456;
+  background-image: linear-gradient(160deg, #335a80 0%, #1e3456 52%, #14223f 100%);
+}
+/* The evening: a winter night with a hint of pine at the foot. */
+:root[data-theme="dark"] [data-season="christmas"] .scene {
+  background-color: #0b1530;
+  background-image: linear-gradient(170deg, #17204f 0%, #0b1530 50%, #0b2a2a 100%);
+}
+:root[data-theme="dark"] [data-season="christmas"] .scene-person {
+  background-color: var(--scene-person, #2f7ff0);
+  background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 42%, rgba(10, 12, 40, 0.38) 100%);
+}
+
+/* The drifting lights turn gold, pine and red. */
+[data-season="christmas"] .glow-a {
+  background: radial-gradient(closest-side, rgba(255, 214, 120, 0.34), rgba(255, 214, 120, 0));
+}
+[data-season="christmas"] .glow-b {
+  background: radial-gradient(closest-side, rgba(70, 220, 140, 0.26), rgba(70, 220, 140, 0));
+}
+[data-season="christmas"] .glow-c {
+  background: radial-gradient(closest-side, rgba(255, 90, 110, 0.24), rgba(255, 90, 110, 0));
+}
+/* Stars twinkle in the day too, faintly, like snow catching the light. */
+[data-season="christmas"] .star {
+  animation: hearth-twinkle 5s ease-in-out infinite;
+}
+
+/* Tiles: sun becomes cranberry and gold, leaf becomes pine. */
+[data-season="christmas"] .tile-sun {
+  background-color: #d02a3c;
+  background-image: linear-gradient(150deg, #f6a623 0%, #e2453a 46%, #b3173d 100%);
+}
+[data-season="christmas"] .tile-leaf {
+  background-color: #13724f;
+  background-image: linear-gradient(150deg, #2fa862 0%, #15784f 50%, #0f5a48 100%);
+}
+:root[data-theme="dark"] [data-season="christmas"] .tile-sun {
+  background-color: #7e1a2c;
+  background-image: linear-gradient(150deg, #8f4d16 0%, #8a2230 50%, #64132f 100%);
+}
+:root[data-theme="dark"] [data-season="christmas"] .tile-leaf {
+  background-color: #0e4a38;
+  background-image: linear-gradient(150deg, #165c3a 0%, #0f4c3a 50%, #0b3a3a 100%);
+}
+
+/* Snow on top of every colored tile (not on paper, where white is the page).
+   Under the tile's content (a tile is its own stacking context), clipped by
+   its rounded corners. Thin enough to stay above a tile's padding. */
+[data-season="christmas"] .tile:not(.paper):not(.tile-paper)::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 0.75rem;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.95;
+  background:
+    radial-gradient(circle at 50% 0, #ffffff 0.42rem, rgba(255, 255, 255, 0) 0.46rem) 0 0.12rem / 1.15rem 0.6rem repeat-x,
+    radial-gradient(circle at 50% 0, #ffffff 0.3rem, rgba(255, 255, 255, 0) 0.33rem) 0.55rem 0.1rem / 1.6rem 0.75rem repeat-x,
+    linear-gradient(#ffffff, #ffffff) 0 0 / 100% 0.26rem no-repeat;
+}
+
+/* The bar: cranberry glass with a candy-cane edge. */
+[data-season="christmas"] .dock {
+  background-color: rgba(110, 16, 36, 0.55);
+  box-shadow:
+    inset 0 0.2rem 0 rgba(255, 255, 255, 0.18),
+    0 1rem 2.5rem -1rem rgba(40, 6, 14, 0.6);
+}
+:root[data-device="wall"] [data-season="christmas"] .dock {
+  background-color: rgba(110, 16, 36, 0.7);
+}
+
+/* The countdown under the clock. */
+.xmas-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+  padding: 0.35rem 1rem 0.35rem 0.75rem;
+  border-radius: 9999px;
+  background-color: rgba(255, 255, 255, 0.92);
+  color: #b3173d;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--text-body);
+  line-height: 1.3;
+  box-shadow:
+    0 0 0 0.18rem rgba(255, 255, 255, 0.35),
+    0 0.6rem 1.4rem -0.6rem rgba(40, 6, 14, 0.55);
+  animation: xmas-jingle 6s ease-in-out infinite;
+  transform-origin: 1.25rem 50%;
+}
+@media (min-width: 900px) {
+  .xmas-countdown {
+    font-size: var(--text-lead);
+  }
+}
+@keyframes xmas-jingle {
+  0%,
+  86%,
+  100% {
+    transform: rotate(0deg);
+  }
+  89% {
+    transform: rotate(-3deg);
+  }
+  92% {
+    transform: rotate(3deg);
+  }
+  95% {
+    transform: rotate(-2deg);
+  }
+  98% {
+    transform: rotate(1deg);
+  }
+}
+
+/* Over the page, under sheets (z-50), Penelope (z-60) and the screen's black (z-100). */
+.xmas-decor {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+
+/* Snow: each flake falls (outer) and sways (inner). */
+.xmas-flake {
+  position: absolute;
+  top: 0;
+  will-change: transform;
+  animation-name: xmas-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.xmas-flake-sway {
+  display: block;
+  width: 100%;
+  height: 100%;
+  animation-name: xmas-sway;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+.xmas-dot {
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.75) 45%, rgba(255, 255, 255, 0) 72%);
+}
+.xmas-crystal {
+  opacity: 0.85;
+}
+@keyframes xmas-fall {
+  from {
+    transform: translate3d(0, -8vh, 0) rotate(0deg);
+  }
+  to {
+    transform: translate3d(0, 108vh, 0) rotate(200deg);
+  }
+}
+@keyframes xmas-sway {
+  from {
+    transform: translate3d(calc(var(--sway, 1rem) * -1), 0, 0);
+  }
+  to {
+    transform: translate3d(var(--sway, 1rem), 0, 0);
+  }
+}
+
+/* The string of lights. */
+.xmas-garland {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2.2rem;
+}
+/* A phone's top line (date, people, Settings) sits right under it: smaller there. */
+@media (max-width: 899px) {
+  .xmas-garland {
+    height: 1rem;
+  }
+  .xmas-bulb {
+    width: 0.4rem;
+    height: 0.6rem;
+    margin-left: -0.2rem;
+    margin-top: -0.2rem;
+    box-shadow: 0 0 0.35rem 0.08rem var(--bulb);
+  }
+  .xmas-bulb::before {
+    top: -0.16rem;
+    width: 0.24rem;
+    height: 0.18rem;
+    margin-left: -0.12rem;
+  }
+  .xmas-sleigh-team {
+    width: 16rem;
+    height: 3rem;
+  }
+}
+.xmas-bulb {
+  position: absolute;
+  top: 50%;
+  width: 0.72rem;
+  height: 1.05rem;
+  margin-left: -0.36rem;
+  margin-top: -0.25rem;
+  border-radius: 45% 45% 50% 50% / 35% 35% 65% 65%;
+  background-color: var(--bulb);
+  box-shadow:
+    0 0 0.6rem 0.15rem var(--bulb),
+    inset -0.12rem -0.15rem 0 rgba(0, 0, 0, 0.18),
+    inset 0.12rem 0.12rem 0 rgba(255, 255, 255, 0.45);
+  animation: xmas-twinkle 2.6s ease-in-out infinite;
+}
+.xmas-bulb::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -0.28rem;
+  width: 0.42rem;
+  height: 0.32rem;
+  margin-left: -0.21rem;
+  border-radius: 0.08rem;
+  background-color: #2d3a2f;
+}
+@keyframes xmas-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Santa's sleigh: crosses the upper sky from left to right once every 90 s
+   (about 13 s of it on screen), climbing a little and bobbing as it goes. */
+.xmas-sleigh {
+  position: absolute;
+  top: 12vh;
+  left: 0;
+  white-space: nowrap;
+  will-change: transform;
+  animation: xmas-sleigh 90s linear infinite;
+  animation-delay: -78s;
+}
+.xmas-sleigh-bob {
+  animation: xmas-bob 2.4s ease-in-out infinite;
+}
+.xmas-sleigh-team {
+  display: block;
+  width: 28rem;
+  height: 5.2rem;
+  overflow: visible;
+}
+@keyframes xmas-sleigh {
+  0% {
+    transform: translate3d(-30rem, 4vh, 0);
+  }
+  15% {
+    transform: translate3d(102vw, -4vh, 0);
+  }
+  100% {
+    transform: translate3d(102vw, -4vh, 0);
+  }
+}
+@keyframes xmas-bob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-2deg);
+  }
+  50% {
+    transform: translate3d(0, -0.6rem, 0) rotate(2deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xmas-flake,
+  .xmas-sleigh {
+    display: none;
+  }
+}

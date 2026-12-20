@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { Minus, Plus } from "lucide-react";
 import { useEmber } from "@/components/ember/Ember";
 import { Button, IconButton, Segmented, Toggle } from "@/components/ui/Button";
-import { NIGHT_END, NIGHT_START } from "@/lib/config";
+import { FACE_SWITCH_ENABLED, NIGHT_END, NIGHT_START } from "@/lib/config";
 import { setPref, useChosenWall, useDeviceClass, usePref } from "@/lib/prefs";
 import {
   clockLabel,
@@ -124,7 +124,8 @@ export function ThisScreenSettings() {
         )}
       </div>
 
-      {device === "wall" && bridge && (
+      {/* Hidden while the face switch is off for everyone (FACE_SWITCH_ENABLED). */}
+      {FACE_SWITCH_ENABLED && device === "wall" && bridge && (
         <div className="border-t border-line pt-4">
           <FaceSwitchRow />
         </div>

@@ -5,6 +5,7 @@ import { BookOpen, CookingPot } from "lucide-react";
 import { useTextOn } from "@/components/common/ColorProvider";
 import { Button } from "@/components/ui/Button";
 import { WeatherLine } from "@/components/weather/Weather";
+import { ChristmasCountdown } from "@/components/app/Season";
 import { colorVar } from "@/lib/calendar/palette";
 import { dateFormat } from "@/lib/intl";
 import type { HouseholdMember } from "@/lib/household";
@@ -72,6 +73,7 @@ export function RightNow({
           <span className="text-lead">{date}</span>
         </p>
         <WeatherLine weather={weather} className="mt-1 !text-lead" />
+        <ChristmasCountdown />
       </div>
 
       <div className="paper min-h-0 shrink overflow-hidden rounded-[1.5rem] p-4 shadow-[0_0.75rem_2rem_-1rem_rgba(6,10,40,0.45)] wide:p-5">

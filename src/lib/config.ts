@@ -49,3 +49,12 @@ export const IDLE_HOME_MS = 3 * 60_000;
 // these household-clock times ("HH:MM", 24h).
 export const NIGHT_START = "21:00";
 export const NIGHT_END = "06:30";
+
+// ── The wall switching to whoever is in front ───────────────────────────────
+// FaceSwitch (ScreenKeepers.tsx) turns the wall to the page of the person its
+// camera sees. Off since 2026-12-19 (Mitchell: "disable the auto swap to
+// personal page, keep the code for now"). While off, the wall still asks the
+// camera to watch, so Penelope can still tell who is talking by face, but the
+// page and the lens never change by themselves and the Settings switch is
+// hidden. Set true to bring it back.
+export const FACE_SWITCH_ENABLED = false;

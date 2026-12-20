@@ -10,6 +10,7 @@ import {
   Settings2,
   Smartphone,
   Speaker,
+  TreePine,
   Users,
   Volume2,
   type LucideIcon,
@@ -20,6 +21,7 @@ import { PhotoSettings } from "@/components/photos/PhotoSettings";
 import { WeatherSettings } from "@/components/weather/WeatherSettings";
 import { Pager } from "@/components/ui/Pager";
 import { CameraCheck } from "./CameraCheck";
+import { ChristmasSettings } from "./ChristmasSettings";
 import type { ColorEntry } from "./ColorSettings";
 import { ConnectedApps } from "./ConnectedApps";
 import { UsualSpeaker } from "./MusicSettings";
@@ -117,6 +119,9 @@ const SECTIONS: Section[] = [
         </Tile>
         <Tile tone="paper" title="Photos" icon={Images}>
           <PhotoSettings />
+        </Tile>
+        <Tile tone="paper" title="Christmas" icon={TreePine}>
+          <ChristmasSettings />
         </Tile>
         <Tile tone="paper" title="Screens" icon={Smartphone}>
           <ScreenSetup />

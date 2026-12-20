@@ -76,6 +76,8 @@ export interface ToolContext {
 export const UNCOVERED_ROUTES: Record<string, string> = {
   "GET /api/settings": "Family colors are a display preference (theme) for the wall.",
   "PUT /api/settings": "Family colors are a display preference (theme) for the wall.",
+  "GET /api/settings/season": "The Christmas theme is a display preference for the screens.",
+  "PUT /api/settings/season": "The Christmas theme is a display preference for the screens.",
   "GET /api/home-base/summary":
     "Home Base's own read-only feed (its token, not the wall's); ChatGPT reads each source through its own tools.",
   "GET /api/weather/places": "The town search behind Settings → Weather: a display setting for the wall.",

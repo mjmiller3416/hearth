@@ -108,8 +108,9 @@ thing works is here.
 - **This screen** (kept in this browser only): Appearance; the off hours (see
   Screen off hours above; while dark the screen also stops holding the display
   awake, so the display's own sleep can take over); on the wall, switching to
-  whoever the camera sees (touching the screen always wins); and "Play music on
-  this screen" (see Music).
+  whoever the camera sees (touching the screen always wins; hidden and off for
+  everyone since 2026-12-19, `FACE_SWITCH_ENABLED` in `src/lib/config.ts`); and
+  "Play music on this screen" (see Music).
 - **Sound & music:** the room's one volume (the puck's dial, "Penelope,
   louder" and the slider all move it), a day and a night level that are set
   once at each start time, the least a ringing timer is turned up to, and the
@@ -117,8 +118,14 @@ thing works is here.
   computer shows up while Spotify is open on it.
 - **Setup:** Connected apps (each app Hearth talks to, checked live: Google
   Calendar, Tada!, Tandem, Enchanted Spoon, Penelope, Spotify with its sign-in
-  and Disconnect, Govee), the weather town, photos, what kind of screen this is,
-  keeping the wall's Bluetooth speaker awake, and the camera check.
+  and Disconnect, Govee), the weather town, photos, the Christmas decorations,
+  what kind of screen this is, keeping the wall's Bluetooth speaker awake, and
+  the camera check.
+  - *Christmas decorations* (every screen): falling snow, a string of lights,
+    Santa's sleigh crossing every minute and a half, snow on the tiles, festive
+    colors and "N sleeps till Christmas" under the clock. It comes on by itself
+    on December 1 and goes off after January 6; the switch turns it on or off
+    for this season only. Other screens follow within about 20 seconds.
   - *Not set up* means that app's address or key isn't on the Hearth server;
     *Not answering* means it is but didn't reply just now (Hearth keeps showing
     what it last heard and tries again every minute).
