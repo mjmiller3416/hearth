@@ -23,7 +23,7 @@ DEFAULT_HUB_URL = "https://hearth-production-e964.up.railway.app"
 #: WSL in NAT mode; the tailnet address is).
 DEFAULT_VOICE_URL = "https://headless-server.taile6320f.ts.net:8451"
 #: The file the voice worker's bearer token is read from at runtime (key `token`).
-DEFAULT_VOICE_TOKEN_FILE = "/mnt/d/Dev/character-ai/rp-app/.local/voice-worker.json"
+DEFAULT_VOICE_TOKEN_FILE = "/mnt/d/Dev/gpu-workers/.local/voice-worker.json"
 #: The ESPHome native API's port on a Voice PE puck.
 DEFAULT_SATELLITE_PORT = 6053
 #: Where the bridge serves a puck its speech (the puck fetches it over plain HTTP).

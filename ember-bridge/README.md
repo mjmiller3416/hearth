@@ -22,9 +22,9 @@ Next.js app or its Docker image.
 
 - WSL on headless-server, with the Claude Code CLI signed in at `~/.local/bin/claude`. There
   is no Anthropic API key, and the bridge never passes one on.
-- The voice worker (`character-ai/rp-app/worker/qwen_server.py`). From WSL it is reached at
+- The voice worker (`gpu-workers/worker/qwen_server.py`). From WSL it is reached at
   `https://headless-server.taile6320f.ts.net:8451`. Its token is read from
-  `/mnt/d/Dev/character-ai/rp-app/.local/voice-worker.json` each time it is needed and is
+  `/mnt/d/Dev/gpu-workers/.local/voice-worker.json` each time it is needed and is
   never copied or logged. If the worker is down, answers still arrive as text.
 - `uv` at `~/.local/bin/uv` to make the Python environment. WSL's own `python3` has no
   `venv` module installed, so plain `python3 -m venv` fails here.
@@ -105,7 +105,7 @@ keys. Every key is optional except `bridge_token`. Restart the service after a c
 | `govee_api_key` | none | The key for the lights. See Lights. |
 | `effort` | unset | Passed to Claude as `--effort` (`low`, `medium`, `high`, `xhigh`, `max`) when set. Higher is slower. |
 | `voice_url` | `https://headless-server.taile6320f.ts.net:8451` | Where the voice worker is. |
-| `voice_token_file` | `/mnt/d/Dev/character-ai/rp-app/.local/voice-worker.json` | The file holding the worker's token (key `token`). |
+| `voice_token_file` | `/mnt/d/Dev/gpu-workers/.local/voice-worker.json` | The file holding the worker's token (key `token`). |
 | `claude_command` | `~/.local/bin/claude` | The Claude Code CLI. |
 | `stt_threads` | `8` | CPU threads for speech to text. More was slower on this machine. |
 | `warm_on_wake` | `true` | Ask the voice worker to load its model as soon as any recording arrives from a listening screen, even one that turns out not to be for Ember. Keeps the first spoken answer quick, at the cost of keeping about 8 GB of GPU memory in use while people are talking near a listening screen. Set `false` to load it only once Ember has been addressed. |
