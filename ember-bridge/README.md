@@ -215,7 +215,7 @@ Each conversation gets its own `claude` process, started with a closed set of to
 
 - Hearth's own tools, exactly as Hearth lists them, run by Hearth with the turn's id;
 - five tools for the lights;
-- two for the living room TV (`tv_status`, `tv_power`: on or off, nothing else);
+- six for the living room TV (see The living room TV below);
 - Claude Code's built-in web search and web page reader.
 
 Nothing else: no shell, no file tools, no subagents, no skills, no user or project
@@ -249,11 +249,18 @@ new one that is told the last few exchanges.
 `ember_bridge/tv.py` talks to the TV's own SmartCast API on the home network
 (`https://<tv>:7345`, self-signed). Penelope's TV tools: `tv_status` (on, and the app on
 screen), `tv_power`, `tv_button` (play, pause, skip ahead/back, volume up/down, which the
-sound bar follows, mute, home, back, OK, arrows), `tv_open_app` (Netflix, YouTube, Prime
+sound bar follows, mute, home, back, OK, arrows), `tv_input` (see below), `tv_open_app` (Netflix, YouTube, Prime
 Video, Disney+, Paramount+, Peacock, Max; turns the TV on first) and `tv_play` (a Netflix
 title or a YouTube video). Done without Claude: "turn the TV on/off", "pause/resume the
 TV" (or "the movie", "the show"), "turn the TV up/down" (three presses), "mute the TV",
-"open Netflix" / "put on Disney Plus".
+"open Netflix" / "put on Disney Plus", "switch the TV to Xbox" / "change the input to HDMI 2".
+
+**Inputs** (2026-12-21): `tv_input` takes the name given to an input on the TV, its socket, or
+"antenna", "SmartCast" and the like. The list is read from the TV each time, so renaming an
+input in the TV's own settings is all it takes to teach Penelope a new device. That day it was
+HDMI-1 "VIZIO AIO" (the sound bar), HDMI-2 "XBOX", HDMI-3, COMP and the tuner. It is reported
+done only once the TV says the input is showing. It can't turn on what is plugged in. Reading
+the inputs was checked on the TV; the switch itself follows pyvizio and is untried on it.
 
 What works for titles, and what doesn't (each tried on the TV, 2026-12-13):
 

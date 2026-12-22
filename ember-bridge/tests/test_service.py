@@ -79,10 +79,11 @@ def test_hearths_tools_are_offered_as_they_are_and_run_through_the_hub(hub: Fake
         bridge = running.bridge
         assert bridge is not None and running.loop is not None
         offered = {tool["name"]: tool for tool in bridge.registry.descriptors()}
-        # Hearth's two (from the fake hub), then the five light tools and the five TV tools.
+        # Hearth's two (from the fake hub), then the five light tools and the six TV tools.
         assert list(offered) == [
             "get_shopping_list", "add_shopping_item", "lights_list", "lights_power", "lights_brightness", "lights_color",
-            "lights_color_temperature", "tv_status", "tv_power", "tv_button", "tv_open_app", "tv_play",
+            "lights_color_temperature", "tv_status", "tv_power", "tv_button", "tv_input", "tv_open_app",
+            "tv_play",
         ]  # fmt: skip
         assert offered["add_shopping_item"]["inputSchema"] == hub.tools[1]["input_schema"]
         assert offered["add_shopping_item"]["description"] == hub.tools[1]["description"]

@@ -775,6 +775,8 @@ class TurnRunner:
                     result = await registry.run(context, "tv_power", {"on": command.on})
                 elif command.action == "app":
                     result = await registry.run(context, "tv_open_app", {"app": command.target})
+                elif command.action == "input":
+                    result = await registry.run(context, "tv_input", {"input": command.target})
                 else:
                     # One press of the volume is hard to hear; three is a step.
                     times = 3 if command.action.startswith("volume_") else 1

@@ -111,7 +111,7 @@ TV_TOOLS: list[dict[str, Any]] = [
     {
         "name": "tv_status",
         "title": "Checking the TV",
-        "description": "Whether the living room TV is on, and which app is on screen.",
+        "description": "Whether the living room TV is on, which app or input is on screen, and which inputs it has.",
         "inputSchema": _schema({}, []),
         "annotations": {"readOnlyHint": True},
     },
@@ -135,6 +135,18 @@ TV_TOOLS: list[dict[str, Any]] = [
                 "times": {"type": "integer", "minimum": 1, "maximum": 10, "description": "How many presses (default 1)."},
             },
             ["button"],
+        ),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "tv_input",
+        "title": "Changing the TV's input",
+        "description": "Switch the living room TV to another input (turning the TV on first if it is off): what is "
+        "plugged into it, such as the Xbox, or a socket, such as HDMI 2. It changes only what the TV shows: it "
+        "can't turn on the thing plugged in. For Netflix and the other apps use tv_open_app.",
+        "inputSchema": _schema(
+            {"input": {"type": "string", "description": "The input as the person said it: Xbox, HDMI 1, HDMI 3, antenna, SmartCast (the TV's own apps)."}},
+            ["input"],
         ),
         "annotations": {"readOnlyHint": False},
     },
@@ -400,6 +412,8 @@ class ToolRegistry:
                 return ToolResult(_as_text(await self.tv.set_power(arguments["on"])))
             if name == "tv_button":
                 return ToolResult(_as_text(await self.tv.press(arguments.get("button"), arguments.get("times", 1))))
+            if name == "tv_input":
+                return ToolResult(_as_text(await self.tv.set_input(arguments.get("input"))))
             if name == "tv_open_app":
                 return ToolResult(_as_text(await self.tv.open_app(arguments.get("app"))))
             app = str(arguments.get("app") or "").lower()

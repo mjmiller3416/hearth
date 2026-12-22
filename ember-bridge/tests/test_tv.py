@@ -28,6 +28,16 @@ NETWORK_ITEMS = [
 ]
 
 
+#: The household's TV's inputs, as it listed them on 2026-12-21.
+INPUT_ITEMS = [
+    {"CNAME": key, "TYPE": "T_DEVICE_V1", "NAME": socket, "VALUE": {"METADATA": "", "NAME": label}}
+    for key, socket, label in (
+        ("cast", "CAST", "SMARTCAST"), ("hdmi1", "HDMI-1", "VIZIO AIO"), ("hdmi2", "HDMI-2", "XBOX"),
+        ("hdmi3", "HDMI-3", "HDMI-3"), ("comp", "COMP", "COMP"), ("tuner", "TV", "TV"),
+    )
+]  # fmt: skip
+
+
 class FakeTv:
     """A VIZIO SmartCast TV as far as power and pairing go, answering the way the household's
     VQM65C-1004 did on 2026-12-13."""
@@ -46,6 +56,10 @@ class FakeTv:
         #: Switched off moments ago: answers "off" this many more times, then leaves the network.
         self.settling: int | None = None
         self.app = {"NAME_SPACE": 4, "APP_ID": "1", "MESSAGE": '{"app":"home","bundle":"bundles/home"}'}
+        #: The input on screen, by its given name, and whether the TV obeys a change of it.
+        self.input = "SMARTCAST"
+        self.input_sticks = False
+        self.input_changes: list[dict[str, Any]] = []
         self.woken: list[tuple[tuple[str, ...], str, str]] = []
         self.requests: list[httpx.Request] = []
 
@@ -87,10 +101,22 @@ class FakeTv:
             for key in json.loads(request.content)["KEYLIST"]:
                 assert key["ACTION"] == "KEYPRESS"
                 self.presses.append((key["CODESET"], key["CODE"]))
+                if (key["CODESET"], key["CODE"]) == (4, 15):
+                    self.input = "SMARTCAST"
                 if key["CODESET"] == 11:
                     self.keys.append(key["CODE"])
                     self._pending = (key["CODE"] == 1, self.wakes_after)
             return self._ok({})
+        if path == "/menu_native/dynamic/tv_settings/devices/name_input":
+            return self._ok({"ITEMS": INPUT_ITEMS})
+        if path == "/menu_native/dynamic/tv_settings/devices/current_input":
+            if request.method == "PUT":
+                body = json.loads(request.content)
+                self.input_changes.append(body)
+                if not self.input_sticks:
+                    self.input = next(i["VALUE"]["NAME"] for i in INPUT_ITEMS if i["NAME"] == body["VALUE"])
+                return self._ok({})
+            return self._ok({"ITEMS": [{"CNAME": "current_input", "TYPE": "T_STRING_V1", "VALUE": self.input, "HASHVAL": 2023834057}]})
         if path == "/pairing/start":
             body = json.loads(request.content)
             assert body["DEVICE_NAME"] == "Penelope" and body["DEVICE_ID"]
@@ -250,7 +276,8 @@ def test_the_tools_run_it(tmp_path: Path) -> None:
     on = asyncio.run(registry.run(turn, "tv_power", {"on": True}))
     assert not on.is_error and json.loads(on.text)["on"] is True
     status = asyncio.run(registry.run(turn, "tv_status", {}))
-    assert json.loads(status.text) == {"tv": "the living room TV", "on": True, "app": "the TV's home screen"}
+    said = json.loads(status.text)
+    assert said["on"] is True and said["app"] == "the TV's home screen" and said["input"] == "SMARTCAST (CAST)"
     assert asyncio.run(registry.run(turn, "tv_power", {})).is_error
     assert [t["name"] for t in turn.tools] == ["tv_power", "tv_status", "tv_power"]
 
@@ -267,6 +294,46 @@ def test_buttons(tmp_path: Path) -> None:
         asyncio.run(tv.press("eject"))
     asyncio.run(tv.press("mute", 99))
     assert fake.presses[-10:] == [(5, 4)] * 10
+
+
+@pytest.mark.parametrize(
+    ("said", "socket"),
+    [("Xbox", "HDMI-2"), ("the xbox", "HDMI-2"), ("HDMI 2", "HDMI-2"), ("hdmi two", "HDMI-2"), ("hdmi to", "HDMI-2"),
+     ("HDMI-3 input", "HDMI-3"), ("antenna", "TV"), ("vizio aio", "HDMI-1")],
+)  # fmt: skip
+def test_changing_the_input(tmp_path: Path, said: str, socket: str) -> None:
+    fake = FakeTv(on=True)
+    result = asyncio.run(tv_for(fake, tmp_path).set_input(said))
+    assert result["changed"] is True and socket in result["input"]
+    assert fake.input_changes == [{"REQUEST": "MODIFY", "VALUE": socket, "HASHVAL": 2023834057}]
+
+
+def test_the_input_through_the_tool_and_back_to_the_apps(tmp_path: Path) -> None:
+    fake = FakeTv(on=False)
+    fake.asleep = True
+    tv = tv_for(fake, tmp_path, macs=["24:EE:5D:00:00:02"])
+    registry = ToolRegistry(hub=None, govee=None, log=EmberLogger("ember-test", "error"), tv=tv)  # type: ignore[arg-type]
+    turn = TurnContext(turn_id=None)
+    done = asyncio.run(registry.run(turn, "tv_input", {"input": "Xbox"}))
+    assert not done.is_error and fake.woken  # turned on first
+    status = asyncio.run(tv.status())
+    assert status["input"] == "XBOX (HDMI-2)" and "app" not in status and "HDMI-3" in status["inputs"]
+    assert asyncio.run(tv.set_input("hdmi 2"))["changed"] is False
+    # The apps aren't a socket: the home key goes back to them.
+    assert asyncio.run(tv.set_input("SmartCast"))["changed"] is True
+    assert fake.presses == [(4, 15)] and len(fake.input_changes) == 1
+
+
+def test_an_input_that_isnt_there_or_doesnt_change(tmp_path: Path) -> None:
+    fake = FakeTv(on=True)
+    tv = tv_for(fake, tmp_path)
+    for wrong in ("PlayStation", "", None):
+        with pytest.raises(TvError, match=r"XBOX \(HDMI-2\)"):
+            asyncio.run(tv.set_input(wrong))
+    assert fake.input_changes == []
+    fake.input_sticks = True
+    with pytest.raises(TvError, match="didn't switch"):
+        asyncio.run(tv.set_input("Xbox"))
 
 
 def test_opening_an_app_turns_the_tv_on_first(tmp_path: Path) -> None:

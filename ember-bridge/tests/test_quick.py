@@ -57,6 +57,12 @@ from ember_bridge.quick import Quick
         ("turn up the TV", Quick("tv", "volume_up")),
         ("turn the TV volume down", Quick("tv", "volume_down")),
         ("mute the tv", Quick("tv", "mute")),
+        ("Switch the TV to Xbox.", Quick("tv", "input", target="xbox")),
+        ("switch to the xbox", Quick("tv", "input", target="xbox")),
+        ("change the input to HDMI 2", Quick("tv", "input", target="hdmi 2")),
+        ("Change the TV input to HDMI two.", Quick("tv", "input", target="hdmi two")),
+        ("change the TV's input to HDMI-3", Quick("tv", "input", target="hdmi 3")),
+        ("put the tv on hdmi 1", Quick("tv", "input", target="hdmi 1")),
         ("Open Netflix.", Quick("tv", "app", target="netflix")),
         ("put on Disney Plus please", Quick("tv", "app", target="disney plus")),
         ("put YouTube on the TV", Quick("tv", "app", target="youtube")),
@@ -85,6 +91,9 @@ def test_a_plain_command_is_known(words: str, wanted: Quick) -> None:
         "play white christmas on netflix",  # which title is Claude's to find
         "open the garage",
         "put the tv on channel four",
+        "turn on the xbox",  # the console itself
+        "change the input",  # to which?
+        "switch the tv to playstation",
         "turn the lights to red",
         "turn on the kitchen light and set a timer",
         "set a timer for ten minutes",

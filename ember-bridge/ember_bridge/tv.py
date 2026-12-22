@@ -1,5 +1,6 @@
 """The living room TV (a VIZIO SmartCast set), over the home network: on and off, the
-remote's buttons, and the family's apps (opening them; a Netflix title; a YouTube video).
+remote's buttons, its inputs, and the family's apps (opening them; a Netflix title; a YouTube
+video).
 
 Checked against the household's TV on 2026-12-13: model VQM65C-1004, SmartCast API 3.7.3,
 answering at `https://<tv>:7345` with its own self-signed certificate.
@@ -33,6 +34,12 @@ person picks their profile. YouTube takes no such link (it lands on its profile 
 and DIAL's `v=` is ignored); a video plays by casting it to the TV's Chromecast (port 8009)
 instead, signed out. The other apps open but take no title.
 
+Inputs (read on the TV 2026-12-21): `GET .../devices/name_input` lists them, each with a socket
+name (`NAME`, "HDMI-2") and the name given to it on the TV (`VALUE.NAME`, "XBOX"); `GET
+.../devices/current_input` has the one on screen by its given name, and a `HASHVAL`. `PUT
+.../devices/current_input` `{REQUEST: "MODIFY", VALUE: "HDMI-2", HASHVAL}` switches (pyvizio's
+way). The apps' own input ("SMARTCAST") is reached with the home key.
+
 Off unless `tv_file` names the JSON file the pairing wrote (`host`, `auth_token`,
 `device_id`, `name`, `macs`, `broadcast`). The token stays in that file: nothing here logs it.
 """
@@ -62,6 +69,8 @@ KEY_PATH = "/key_command/"
 PAIR_START_PATH = "/pairing/start"
 PAIR_FINISH_PATH = "/pairing/pair"
 NETWORK_PATH = "/menu_native/dynamic/tv_settings/network/network_information"
+INPUTS_PATH = "/menu_native/dynamic/tv_settings/devices/name_input"
+CURRENT_INPUT_PATH = "/menu_native/dynamic/tv_settings/devices/current_input"
 LAUNCH_PATH = "/app/launch"
 CURRENT_APP_PATH = "/app/current"
 #: The TV's DIAL server (used to close Netflix, so a link to a title opens it fresh).
@@ -326,6 +335,64 @@ def app_named(value: dict[str, Any]) -> str | None:
     return _ON_SCREEN.get(where)
 
 
+@dataclass(frozen=True)
+class TvInput:
+    """One of the TV's inputs: its menu key ("hdmi2"), its socket ("HDMI-2") and the name given
+    to it on the TV ("XBOX"; the socket's own name when nobody gave it one)."""
+
+    key: str
+    socket: str
+    label: str
+
+    @property
+    def said(self) -> str:
+        """How it is told to a person: "XBOX (HDMI-2)", or just "HDMI-3"."""
+        return self.label if self.label.lower() == self.socket.lower() else f"{self.label} ({self.socket})"
+
+
+#: The apps' own input: not a socket, reached with the remote's home key.
+APPS_INPUT = "cast"
+#: What people call inputs, beside the names the TV itself has for them (`_input_name`'s form).
+_INPUT_ALIASES: dict[str, tuple[str, ...]] = {
+    APPS_INPUT: ("smartcast", "apps", "home", "homescreen"),
+    "tuner": ("tv", "livetv", "antenna", "cable", "tuner"),
+    "comp": ("comp", "composite", "component", "av"),
+}
+_INPUT_NUMBERS = {"one": "1", "two": "2", "to": "2", "too": "2", "three": "3", "four": "4"}
+
+
+def _input_name(text: Any) -> str:
+    """The form input names are compared in: "HDMI two", "HDMI-2" and "hdmi 2 input" are "hdmi2"."""
+    said = tidy_name(text) if isinstance(text, str) else ""
+    said = re.sub(r"^(?:the )|(?: input)$", "", said)
+    said = re.sub(r"^hdmi (one|two|to|too|three|four)$", lambda m: f"hdmi{_INPUT_NUMBERS[m.group(1)]}", said)
+    return said.replace(" ", "")
+
+
+def inputs_from(body: Any) -> list[TvInput]:
+    """The TV's inputs from its `name_input` answer ([] when it doesn't say)."""
+    found = []
+    for item in (body.get("ITEMS") if isinstance(body, dict) else None) or []:
+        if not isinstance(item, dict) or not isinstance(item.get("CNAME"), str) or not isinstance(item.get("NAME"), str):
+            continue
+        value = item.get("VALUE")
+        label = value.get("NAME") if isinstance(value, dict) else value
+        found.append(TvInput(item["CNAME"], item["NAME"], label.strip() if isinstance(label, str) and label.strip() else item["NAME"]))
+    return found
+
+
+def find_input(wanted: Any, inputs: list[TvInput]) -> TvInput:
+    """The input a request names. The names given on the TV come first, then the sockets, then
+    what people call them."""
+    said = _input_name(wanted)
+    if said:
+        for names in (lambda i: (i.label,), lambda i: (i.socket, i.key), lambda i: _INPUT_ALIASES.get(i.key, ())):
+            for entry in inputs:
+                if said in [_input_name(name) for name in names(entry)]:
+                    return entry
+    raise TvError(f"The TV has no input called {wanted}. Its inputs are: {', '.join(i.said for i in inputs)}.")
+
+
 def netflix_id(title: Any) -> str:
     """A Netflix title's number from itself or a netflix.com/title/ or /watch/ address."""
     text = str(title or "").strip()
@@ -507,8 +574,8 @@ class Television:
     # ------------------------------------------------------------------ what the tools do
 
     async def status(self) -> dict[str, Any]:
-        """`{tv, on, app}` (`app`: what is on screen when known), or `{tv, on: false,
-        answering: false}` when it doesn't answer."""
+        """`{tv, on, app, input, inputs}` (`app`: what is on screen when known, left out while
+        another input is showing), or `{tv, on: false, answering: false}` when it doesn't answer."""
         host, token, name = self._require()
         try:
             on = await self._power(host, token)
@@ -518,10 +585,34 @@ class Television:
             raise TvError("The TV answered, but not with whether it is on.")
         out: dict[str, Any] = {"tv": name, "on": on}
         if on:
-            app = await self._current_app(host, token)
+            inputs, showing = await self._inputs(host, token)
+            if inputs:
+                out["inputs"] = [i.said for i in inputs]
+            if showing:
+                out["input"] = showing.said
+            app = await self._current_app(host, token) if showing is None or showing.key == APPS_INPUT else None
             if app:
                 out["app"] = app
         return out
+
+    async def _inputs(self, host: str, token: str) -> tuple[list[TvInput], TvInput | None]:
+        """The TV's inputs and the one on screen ([] and None for what it doesn't say)."""
+        try:
+            inputs = inputs_from(await self._request("GET", host, INPUTS_PATH, token))
+            return inputs, self._showing(await self._request("GET", host, CURRENT_INPUT_PATH, token), inputs)
+        except _Unreachable:
+            return [], None
+
+    @staticmethod
+    def _showing(answer: Any, inputs: list[TvInput]) -> TvInput | None:
+        """The input a `current_input` answer names (by its given name on the household's TV)."""
+        value = _item(answer).get("VALUE")
+        if not isinstance(value, str):
+            return None
+        try:
+            return find_input(value, inputs)
+        except TvError:
+            return None
 
     async def _current_app(self, host: str, token: str) -> str | None:
         """The app on screen, by its name in `APPS` ("the TV's home screen" for the home page)."""
@@ -598,6 +689,41 @@ class Television:
             await self._keys(host, token, [BUTTONS[button]] * count)
         self.log.info("tv.button", button=button, times=count)
         return {"tv": name, "pressed": button, "times": count}
+
+    async def set_input(self, wanted: Any) -> dict[str, Any]:
+        """Switch the TV to an input, by the name given to it on the TV ("Xbox"), its socket
+        ("HDMI 2") or what people call it (the TV is turned on first if it is off). Reported
+        done only once the TV says that input is showing."""
+        host, token, name = self._require()
+        await self._ready(host, token)
+        async with self._lock:
+            try:
+                inputs = inputs_from(await self._request("GET", host, INPUTS_PATH, token))
+                if not inputs:
+                    raise TvError("The TV didn't say which inputs it has, so this was NOT done.")
+                entry = find_input(wanted, inputs)
+                current = await self._request("GET", host, CURRENT_INPUT_PATH, token)
+                if self._showing(current, inputs) == entry:
+                    return {"tv": name, "input": entry.said, "changed": False, "note": "It was already on that input."}
+                if entry.key == APPS_INPUT:
+                    await self._keys(host, token, [BUTTONS["home"]])
+                else:
+                    # The hash says which value is being changed: always the one just read.
+                    body = {"REQUEST": "MODIFY", "VALUE": entry.socket, "HASHVAL": _item(current).get("HASHVAL")}
+                    self._check(await self._request("PUT", host, CURRENT_INPUT_PATH, token, body))
+            except _Unreachable:
+                raise TvError("The TV isn't answering, so the input may not have changed.") from None
+            self.log.info("tv.input", input=entry.key)
+            ends = self.clock() + CONFIRM_SECONDS
+            while self.clock() < ends:
+                await self.sleep(CONFIRM_EVERY_SECONDS)
+                try:
+                    if self._showing(await self._request("GET", host, CURRENT_INPUT_PATH, token), inputs) == entry:
+                        return {"tv": name, "input": entry.said, "changed": True}
+                except _Unreachable:
+                    continue
+            self.log.warning("tv.input_not_confirmed", input=entry.key)
+            raise TvError(f"The TV didn't switch to {entry.said}. The remote will still work.")
 
     async def open_app(self, app: Any) -> dict[str, Any]:
         """Open one of `APPS` (the TV is turned on first if it is off)."""

@@ -146,6 +146,15 @@ _TV_OPEN = re.compile(
     rf"|put {_TV_APP.replace('(?P<app>', '(?P<app2>')} on(?: {_TV})?"
 )
 
+#: Its inputs ("switch the TV to Xbox", "change the input to HDMI 2"; "to" is how "two" is
+#: often written). Any other name is Claude's. So is "turn on the Xbox": that asks for the
+#: console itself, which the TV can't do.
+_TV_OR_INPUT = rf"(?:{_TV}(?:'?s)?(?: input)?|(?:the )?input(?: (?:on|of) {_TV})?|it)"
+_TV_INPUT = re.compile(
+    rf"(?:(?:switch|change|set|put|turn|go)(?: {_TV_OR_INPUT})?(?: over)? to|(?:switch|set|put|turn) {_TV_OR_INPUT} on)"
+    rf" (?:the )?(?P<input>xbox|hdmi ?(?:[1-4]|one|two|to|too|three|four))(?: input)?(?: on {_TV})?"
+)
+
 
 @dataclass(frozen=True)
 class Quick:
@@ -154,7 +163,7 @@ class Quick:
     `kind`: "music" (`action`: pause, resume, next, previous), "volume" (`action`: louder,
     quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: the words said for
     them, such as ("kitchen lights",), or ("all",)), "tv" (`action`: power with `on`; a
-    button of `tv.BUTTONS`; app with `target`, the app's name as said), "time", "date", or
+    button of `tv.BUTTONS`; app or input with `target`, its name as said), "time", "date", or
     "nothing" (the person took it back).
     """
 
@@ -231,6 +240,9 @@ def match(words: str) -> Quick | None:
     found = _TV_OPEN.fullmatch(text)
     if found:
         return Quick("tv", "app", target=found.group("app") or found.group("app2"))
+    found = _TV_INPUT.fullmatch(text)
+    if found:
+        return Quick("tv", "input", target=found.group("input"))
     for pattern in _LIGHTS:
         found = pattern.fullmatch(text)
         if not found:

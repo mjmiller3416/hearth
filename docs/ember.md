@@ -255,7 +255,8 @@ an MCP tool: voice data never goes to ChatGPT.
    in it.
 3. **The TV** (in the bridge, the VIZIO's own SmartCast API on the home
    network, 2026-12-13): `tv_status`, `tv_power`, `tv_button` (play, pause,
-   skipping, volume, navigation), `tv_open_app` (the family's seven apps) and
+   skipping, volume, navigation), `tv_input` (what is plugged in, by the name the
+   TV has for it, or a socket), `tv_open_app` (the family's seven apps) and
    `tv_play` (a Netflix title; a YouTube video by casting). Needs a one-time
    pairing (`tv-pair`, `tv-pin`; ember-bridge README); without it the tools
    say how.

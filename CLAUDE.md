@@ -478,8 +478,10 @@ to filter the family page and the face switch changed nothing visible.
   192.168.1.209) through its local SmartCast API: power, remote buttons, the
   family's apps, a Netflix title (deep link on a fresh start) and a YouTube
   video (cast to its Chromecast, signed out); the ember-bridge README says what
-  each app can and can't do. Quick commands for power, pause/play, volume, mute
-  and "open <app>". The remote's arrows don't reach Netflix. Paired
+  each app can and can't do. Its input too (`tv_input`, 2026-12-21): names are
+  read from the TV each time, so an input renamed on the TV needs no code. Quick
+  commands for power, pause/play, volume, mute, "open <app>" and "switch the TV
+  to Xbox / HDMI 2". The remote's arrows don't reach Netflix. Paired
   once with `python -m ember_bridge tv-pair <ip>` + `tv-pin <PIN>` (token in
   `tv.json` beside the bridge config, `tv_file`, with its MACs). Off, it
   leaves the network after ~17 s (Eco mode), so "on" is a Wake-on-LAN packet
