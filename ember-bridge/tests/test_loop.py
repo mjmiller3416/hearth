@@ -707,8 +707,34 @@ class StubLights:
         self.asked.append((list(wanted), on))
         return {"changed": ["Kitchen 1"], "failed": [{"name": name, "why": "It didn't answer."} for name in self.broken]}
 
+    async def set_brightness(self, wanted: Any, percent: Any) -> dict[str, Any]:
+        self.asked.append((list(wanted), percent))
+        return {"changed": ["Kitchen 1"], "failed": [], "without": ["Christmas Lights"]}
+
+    async def set_color(self, wanted: Any, color: Any = None, rgb: Any = None) -> dict[str, Any]:
+        self.asked.append((list(wanted), color))
+        return {"changed": ["Kitchen 1"], "failed": []}
+
+    async def set_temperature(self, wanted: Any, kelvin: Any = None, preset: Any = None) -> dict[str, Any]:
+        self.asked.append((list(wanted), preset))
+        return {"changed": ["Kitchen 1"], "failed": []}
+
+    async def lights(self, refresh: bool = False) -> list[Any]:
+        return []
+
     async def aclose(self) -> None:
         pass
+
+
+def test_a_brightness_and_a_color_are_done_without_claude(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    lights, brain = StubLights(), FakeBrain(lambda words: reply("Hm."))
+    with BridgeThread(config, brain=brain, stt=FakeStt(), govee=lights):
+        for words in ("set the kitchen lights to 20 percent", "turn the kitchen lights to warm", "turn the kitchen lights blue"):
+            turn = hub.add_turn(audio_b64=recording(f"Penelope, {words}"), heard="named")
+            hub.wait_done(turn)
+            assert hub.said(turn) == "Okay."
+    assert lights.asked == [(["kitchen lights"], 20), (["kitchen lights"], "warm"), (["kitchen lights"], "blue")]
+    assert brain.asked == []
 
 
 def test_a_shows_line_overheard_never_presses_the_tvs_buttons(hub: FakeHub, voice: FakeVoice, config: Config) -> None:

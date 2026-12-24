@@ -197,7 +197,9 @@ piece.
 Since 2026-12-13, with `stt_device: "cuda"`, speech to text takes about 0.12 seconds instead
 of 0.65 to 1.8, a puck's run works the words out while its recording travels to the hub and
 back, and the plain commands in `ember_bridge/quick.py` (pause, skip, louder, the time, a
-room's lights, the Christmas lights, the TV on or off) are done without Claude at all.
+room's lights on, off, to a brightness or a color, the Christmas lights, the TV on or off, what song
+this is) are done without Claude at all. For the rest, the lights' names are in the note Claude
+reads, so it changes them without listing them first.
 
 Three things keep it quick: a Claude process is started the moment a turn arrives, while
 the recording is still being transcribed, and is then kept for the conversation; the voice

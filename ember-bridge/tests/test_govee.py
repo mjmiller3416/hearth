@@ -278,8 +278,9 @@ def test_the_christmas_lights_switch_and_say_they_cannot_dim() -> None:
     ]
     # Dimming the room dims the light that can, and says which one can't.
     dimmed = asyncio.run(client.set_brightness(["living room"], 40))
-    assert dimmed["changed"] == ["Living room light"]
-    assert [f["name"] for f in dimmed["failed"]] == ["Christmas Lights"]
+    assert dimmed == {"changed": ["Living room light"], "failed": [], "without": ["Christmas Lights"]}
+    alone = asyncio.run(client.set_brightness(["christmas lights"], 40))
+    assert alone["changed"] == [] and [f["name"] for f in alone["failed"]] == ["Christmas Lights"]
     listed = {entry["name"]: entry for entry in asyncio.run(client.describe())}
     assert listed["Christmas Lights"]["room"] == "Living room" and listed["Christmas Lights"]["can"] == []
 

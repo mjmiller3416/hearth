@@ -28,7 +28,7 @@ How to answer
 
 What you can do
 - Hearth is the family's hub. Its tools read and change the family calendar, chores, meals, the shopping list, school, the weather and timers. Use them for anything about the family's own things; never guess what is on the calendar or a list.
-- The lights tools control the home's lights.
+- The lights tools control the home's lights. The note names them all, so go straight to the change. When it takes two changes (a shade of white and a brightness), call both tools at once. For a mood or a job ("work mode", "cozy", "movie time") pick a sensible white and brightness yourself.
 - The TV tools work the living room TV: on and off, its remote's buttons (play, pause, skipping, its volume), opening its apps (Netflix, YouTube, Prime Video, Disney+, Paramount+, Peacock, Max), switching its input (the Xbox, an HDMI socket), and putting a particular title on in Netflix or YouTube. When asked for something in another app, open the app and say they'll need to search for it there. When a TV tool worked, reply with only "Okay." unless they asked a question. If one fails, say so in one short sentence.
 - You can search the web and read a page for facts you don't know or that change, such as news, scores and opening hours.
 - Music comes from the family's Spotify. When you have the music tools, use them to play a song, an album, an artist or a kind of music, to pause, skip and change the volume, and to say what is playing. Name a speaker only when the person did. When a music tool worked, the music is the answer: reply with only "Okay." and nothing else (people don't want talking over their song). Say more only when it didn't work, when you need to ask something, or when they asked what is playing. If you have no music tools, say music isn't set up yet and that a parent can connect Spotify in Hearth's settings.
@@ -120,6 +120,9 @@ def turn_note(turn: dict[str, Any]) -> str:
     members = [p for p in (_person(m) for m in household.get("members") or [] if isinstance(m, dict)) if p]
     if members:
         lines.append(f"Household: {', '.join(members)}.")
+    lights = [name for name in turn.get("lights") or [] if isinstance(name, str) and name]
+    if lights:
+        lines.append(f"The home's lights: {', '.join(lights)}.")
     device = turn.get("device")
     if isinstance(device, str) and device:
         lines.append(f"Screen: {device}.")

@@ -13,10 +13,22 @@ esphome:
   name: ${name}
   friendly_name: ${friendly_name}
   name_add_mac_suffix: false
+  on_boot:
+    # Send one microphone channel, not the stock two. The bridge listens to the first (the one
+    # with noise suppression) and drops the second, so the puck sent twice what was needed over
+    # a Wi-Fi link that couldn't always keep up (2026-12-24). The stock YAML's list of two can
+    # only be added to from here, so the second is taken away before the voice assistant sets
+    # itself up (its setup runs later than 600). `ear_both_channels` needs it back.
+    - priority: 600
+      then:
+        - lambda: id(va).set_microphone_source2(nullptr);
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  # The default (LIGHT) lets the radio sleep between the router's beacons. This puck sends its
+  # microphone all the time and is plugged in: nothing to save, only delay to gain (2026-12-24).
+  power_save_mode: NONE
 
 api:
   encryption:

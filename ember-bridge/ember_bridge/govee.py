@@ -252,6 +252,11 @@ class Light:
         """True when the light has this control (powerSwitch, brightness, colorRgb, colorTemperatureK)."""
         return instance in self.capabilities
 
+    @property
+    def only_switches(self) -> bool:
+        """True for lights on a plug: on and off, no brightness or color."""
+        return not any(self.can(one) for one in ("brightness", "colorRgb", "colorTemperatureK"))
+
     def limits(self, instance: str, low: int, high: int) -> tuple[int, int]:
         """The range the light accepts for a control, or the given one when it doesn't say."""
         box = self.capabilities.get(instance, {}).get("range")
@@ -450,6 +455,10 @@ class GoveeClient:
         self.log.info("govee.lights", count=len(self._lights))
         return list(self._lights)
 
+    def known(self) -> list[Light]:
+        """The lights as last fetched, without asking Govee (empty before the first time)."""
+        return list(self._lights or [])
+
     async def state(self, light: Light) -> dict[str, Any]:
         """One light's current values: `online`, `on`, `brightness`, `rgb`, `kelvin` (those it reports)."""
         self._require_key()
@@ -523,8 +532,16 @@ class GoveeClient:
         return list(await asyncio.gather(*(one(light) for light in await self.lights())))
 
     async def apply(self, wanted: Any, capability: str, instance: str, value_for: Callable[[Light], Any]) -> dict[str, Any]:
-        """Make one change on every light the request names. Reports which changed and which didn't."""
+        """Make one change on every light the request names. Reports which changed and which didn't.
+
+        A plug that only switches (the Christmas lights') is left out of a room's brightness or
+        color and named under `without`: nobody expects it to dim, and calling it a failure had
+        her say so every time. Asked for alone it still fails, and so does any real lamp that
+        can't do what was asked."""
         lights = pick_lights(await self.lights(), wanted)
+        able = [light for light in lights if light.can(instance) or not light.only_switches]
+        without = [light.name for light in lights if light not in able] if able else []
+        lights = able or lights
 
         async def one(light: Light) -> tuple[str, str | None]:
             try:
@@ -536,7 +553,7 @@ class GoveeClient:
         outcomes = await asyncio.gather(*(one(light) for light in lights))
         changed = [name for name, problem in outcomes if problem is None]
         failed = [{"name": name, "why": problem} for name, problem in outcomes if problem is not None]
-        return {"changed": changed, "failed": failed}
+        return {"changed": changed, "failed": failed, **({"without": without} if without else {})}
 
     async def set_power(self, wanted: Any, on: bool) -> dict[str, Any]:
         """Turn lights on or off."""

@@ -45,6 +45,16 @@ from ember_bridge.quick import Quick
         ("Turn on the Christmas lights.", Quick("lights", lights=("christmas lights",), on=True)),
         ("turn the christmas tree off", Quick("lights", lights=("christmas tree",), on=False)),
         ("turn off all the lights", Quick("lights", lights=("all",), on=False)),
+        ("set the living room light to 10% brightness.", Quick("lights", "brightness", value=10, lights=("living room light",))),
+        ("Dim the kitchen lights to twenty percent", Quick("lights", "brightness", value=20, lights=("kitchen lights",))),
+        ("set the living room light brightness to 40", Quick("lights", "brightness", value=40, lights=("living room light",))),
+        ("turn all the lights down to 30 percent please", Quick("lights", "brightness", value=30, lights=("all",))),
+        ("turn the living room light to warm.", Quick("lights", "shade", target="warm", lights=("living room light",))),
+        ("make the kitchen lights warm white", Quick("lights", "shade", target="warm white", lights=("kitchen lights",))),
+        ("Turn the kitchen lights blue", Quick("lights", "shade", target="blue", lights=("kitchen lights",))),
+        ("What's playing right now?", Quick("playing")),
+        ("what song is this", Quick("playing")),
+        ("Who sings this song?", Quick("playing")),
         ("Turn on the TV.", Quick("tv", "power", on=True)),
         ("turn the tv off please", Quick("tv", "power", on=False)),
         ("Switch off the T.V.", Quick("tv", "power", on=False)),
@@ -95,6 +105,17 @@ def test_a_plain_command_is_known(words: str, wanted: Quick) -> None:
         "change the input",  # to which?
         "switch the tv to playstation",
         "turn the lights to red",
+        "set the lights to 50 percent",  # which lights
+        "set the kitchen lights to 0 percent",  # off?
+        "set the kitchen lights to 300",
+        "set the kitchen lights to 50 percent and warm",
+        "turn the living room light to relax 30%",
+        "set the kitchen light timer to 20",
+        "put the lights in work mode",
+        "make the red light blue",
+        "what's playing on netflix",
+        "what's playing at the movies",
+        "play this song",
         "turn on the kitchen light and set a timer",
         "set a timer for ten minutes",
         "this one",
@@ -179,6 +200,21 @@ def test_the_time_and_the_day_are_said_the_way_a_person_says_them() -> None:
     assert quick.say_time(datetime(2026, 12, 13, 11, 17)) == "It's eleven seventeen."
     assert quick.say_date(datetime(2026, 12, 13)) == "It's Sunday, December thirteenth."
     assert quick.say_date(datetime(2027, 1, 22)) == "It's Friday, January twenty-second."
+
+
+def test_what_is_playing_is_said_the_way_a_person_says_it() -> None:
+    def song(name: str, by: str = "Coldplay", playing: bool = True) -> dict:
+        return {"playing": playing, "item": {"kind": "track", "name": name, "by": by}}
+
+    assert quick.say_playing(song("Yellow")) == "This is Yellow by Coldplay."
+    assert quick.say_playing(song("Yellow - Remastered 2011")) == "This is Yellow by Coldplay."
+    assert quick.say_playing(song("Princess of China (feat. Rihanna)")) == "This is Princess of China by Coldplay."
+    assert quick.say_playing(song("Anti-Hero", "Taylor Swift")) == "This is Anti-Hero by Taylor Swift."
+    assert quick.say_playing(song("Remix to Ignition")) == "This is Remix to Ignition by Coldplay."
+    assert quick.say_playing(song("Yellow", playing=False)) == "Yellow by Coldplay is paused."
+    assert quick.say_playing(song("Yellow", by="")) == "This is Yellow."
+    assert quick.say_playing({"playing": False, "item": None}) == "Nothing's playing right now."
+    assert quick.say_playing({}) is None and quick.say_playing({"playing": True, "item": {"name": ""}}) is None
 
 
 def test_the_household_clock_is_used_when_the_turn_has_one() -> None:

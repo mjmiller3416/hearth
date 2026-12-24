@@ -290,10 +290,13 @@ class Bridge:
             self.log.error("stt.load_failed", why=type(exc).__name__, detail=str(exc)[:200])
 
     async def _keep_tools_fresh(self) -> None:
-        """Fetch Hearth's tool list again every few minutes (sooner while it has never loaded)."""
+        """Fetch Hearth's tool list, and the lights' names, again every few minutes (sooner while
+        Hearth's list has never loaded)."""
+        await self.registry.refresh_lights()
         while True:
             await asyncio.sleep(TOOLS_REFRESH_SECONDS if self.registry.loaded else TOOLS_RETRY_SECONDS)
             await self.registry.refresh()
+            await self.registry.refresh_lights()
 
     async def _keep_voices_posted(self) -> None:
         """Tell the hub who has taught Penelope their voice: now, then every few minutes."""

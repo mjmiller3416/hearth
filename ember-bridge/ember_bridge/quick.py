@@ -16,6 +16,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
+
+from .govee import COLORS, TEMPERATURES
 
 #: Words that change nothing about what is meant.
 _FILLER = re.compile(
@@ -113,6 +116,23 @@ _LIGHTS: tuple[re.Pattern[str], ...] = (
     re.compile(rf"(?:turn|switch|shut|put|cut) (?P<all>all (?:of )?)?(?:the )?(?P<room>[a-z' ]+? )?{_LIGHT} {_ON_OFF}"),
     re.compile(rf"(?P<all>all (?:of )?)?(?:the )?(?P<room>[a-z' ]+? )?{_LIGHT} {_ON_OFF}"),
 )
+#: Which lights, with the room or name always said: "the kitchen lights", "all the lights".
+_WHICH = rf"(?P<all>all (?:of )?)?(?:the )?(?P<room>[a-z' ]+? )?{_LIGHT}"
+#: "Set the living room light to 10% brightness", "dim the kitchen lights to twenty".
+_LIGHTS_BRIGHTNESS = re.compile(
+    rf"(?:set|turn|put|make|change|dim|brighten) {_WHICH}(?: brightness)?(?: up| down)?(?: to| at)? {_NUMBER}(?: percent)?(?: brightness| bright)?"
+)
+#: "Turn the living room light to warm", "make the kitchen lights blue".
+_LIGHTS_SHADE = re.compile(
+    rf"(?:set|turn|put|make|change) {_WHICH}(?: color)?(?: to| on)? "
+    rf"(?P<shade>{'|'.join(sorted({*TEMPERATURES, *COLORS}, key=len, reverse=True))})"
+)
+#: "What's playing", "what song is this", "who sings this song".
+_PLAYING = re.compile(
+    r"(?:what(?:'?s| is) (?:playing|this song|this song called|the name of this song|the song|this music)(?: on spotify| at the moment)?|"
+    r"what (?:song|music) is (?:this|that|it|playing|on)|what(?:'?s| is) (?:this |that |the )?song (?:playing|called)|"
+    r"who (?:sings|is singing|plays) (?:this|that)(?: song)?|who(?:'?s| is) (?:this|that) song by)"
+)
 #: "Room" words that mean every light.
 _EVERYWHERE = frozenset({"all", "all the", "every", "house", "whole house", "home", "everything"})
 #: Words that can't be a room: the sentence was about something else.
@@ -162,7 +182,9 @@ class Quick:
 
     `kind`: "music" (`action`: pause, resume, next, previous), "volume" (`action`: louder,
     quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: the words said for
-    them, such as ("kitchen lights",), or ("all",)), "tv" (`action`: power with `on`; a
+    them, such as ("kitchen lights",), or ("all",); `action` "brightness" with `value` 1 to
+    100, or "shade" with `target`, a white or a color, when it isn't on or off), "playing"
+    (what song this is), "tv" (`action`: power with `on`; a
     button of `tv.BUTTONS`; app or input with `target`, its name as said), "time", "date", or
     "nothing" (the person took it back).
     """
@@ -195,6 +217,18 @@ def _number(text: str) -> int | None:
     if text.isdigit():
         return int(text)
     return _NUMBER_WORDS.get(text)
+
+
+def _which_lights(found: re.Match[str]) -> tuple[str, ...] | None:
+    """The lights a sentence named, or None when which ones is a judgement (so Claude's)."""
+    room = (found.group("room") or "").strip()
+    if _NOT_A_ROOM.search(room):
+        return None
+    if found.group("all") or room in _EVERYWHERE:
+        return ("all",)
+    # The light word stays in: "living room light" is one light's exact name, "living
+    # room lights" is every light in the room (`pick_lights` tells them apart).
+    return (f"{room} {found.group('light')}",) if room else None
 
 
 def match(words: str) -> Quick | None:
@@ -247,16 +281,19 @@ def match(words: str) -> Quick | None:
         found = pattern.fullmatch(text)
         if not found:
             continue
-        room = (found.group("room") or "").strip()
-        if _NOT_A_ROOM.search(room):
-            return None
-        everywhere = bool(found.group("all")) or room in _EVERYWHERE
-        if not everywhere and not room:
-            return None  # "the lights": which ones is a judgement, so Claude's
-        # The light word stays in: "living room light" is one light's exact name, "living
-        # room lights" is every light in the room (`pick_lights` tells them apart).
-        named = f"{room} {found.group('light')}"
-        return Quick("lights", on=found.group("on") == "on", lights=("all",) if everywhere else (named,))
+        which = _which_lights(found)
+        return Quick("lights", on=found.group("on") == "on", lights=which) if which else None
+    found = _LIGHTS_BRIGHTNESS.fullmatch(text)
+    if found:
+        which, percent = _which_lights(found), _number(found.group("n"))
+        # Nought is off, or a slip of the tongue: Claude's to say.
+        return Quick("lights", "brightness", value=percent, lights=which) if which and percent and percent <= 100 else None
+    found = _LIGHTS_SHADE.fullmatch(text)
+    if found:
+        which = _which_lights(found)
+        return Quick("lights", "shade", target=found.group("shade"), lights=which) if which else None
+    if _PLAYING.fullmatch(text):
+        return Quick("playing")
     return None
 
 
@@ -349,6 +386,28 @@ def say_time(now: datetime) -> str:
 def say_date(now: datetime) -> str:
     """The day as a person says it: "It's Sunday, December thirteenth." """
     return f"It's {now:%A}, {now:%B} {_ORDINALS[now.day]}."
+
+
+#: What Spotify adds to a song's title that nobody says: "- Remastered 2011", "(feat. Rihanna)".
+_TITLE_EXTRA = re.compile(
+    r"\s*(?:[(\[](?:feat\.?|ft\.?|with|from) [^)\]]*[)\]]|[(\[][^)\]]*(?:remaster(?:ed)?|version|edit|mix)[)\]]|"
+    r"-\s[^-]*\b(?:remaster(?:ed)?|version|edit|mix)\b.*$|-\sfrom\s.*$)",
+    re.IGNORECASE,
+)
+
+
+def say_playing(now: dict[str, Any]) -> str | None:
+    """What is playing, from Hearth's `get_now_playing` answer: "This is Yellow by Coldplay."
+    None when the answer isn't in the shape expected (Claude's then)."""
+    item = now.get("item")
+    if item is None:
+        return "Nothing's playing right now." if now.get("playing") is False else None
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+        return None
+    name = _TITLE_EXTRA.sub("", item["name"]).strip() or item["name"].strip()
+    by = item.get("by")
+    title = f"{name} by {by.strip()}" if isinstance(by, str) and by.strip() else name
+    return f"This is {title}." if now.get("playing") else f"{title} is paused."
 
 
 def household_now(household: object) -> datetime:

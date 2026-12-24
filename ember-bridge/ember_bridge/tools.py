@@ -54,7 +54,8 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
         "title": "List the lights",
         "description": "The home's Govee lights: each one's name, its room, whether it is on, its brightness and "
         "color, and what it can do (nothing listed under `can`: lights on a plug, which only switch on and off). "
-        "Call this first when unsure what a light is called.",
+        "Call it when asked what is on or how a light is set. It takes a second or two: the lights' names are "
+        "already in the note, so don't call it just to change something.",
         "inputSchema": _schema({}, []),
         "annotations": {"readOnlyHint": True},
     },
@@ -298,6 +299,22 @@ class ToolRegistry:
     def titles(self) -> dict[str, str]:
         """Tool name -> a few plain words about it, for the screen's "thinking" line."""
         return {tool["name"]: str(tool.get("title") or "") for tool in self.descriptors()}
+
+    def light_names(self) -> list[str]:
+        """The lights by name, as last fetched, for the note Claude reads (empty: not known yet).
+        With them there Claude needn't call `lights_list`, a second or two, before a change."""
+        known = getattr(self.govee, "known", None)
+        return [" ".join(light.name.split())[:60] for light in known()][:40] if known else []
+
+    async def refresh_lights(self) -> None:
+        """Fetch the lights' names before anyone asks, so neither the note nor the first light
+        command waits for Govee's list. Best effort."""
+        if not self.govee.configured:
+            return
+        try:
+            await self.govee.lights(refresh=True)
+        except GoveeError as exc:
+            self.log.warning("govee.refresh_failed", why=str(exc)[:120])
 
     async def refresh(self) -> bool:
         """Fetch Hearth's tool list again. True when it changed. On failure the last list is kept."""

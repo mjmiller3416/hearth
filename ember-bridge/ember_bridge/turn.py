@@ -22,6 +22,7 @@ from typing import Any, Callable, Protocol
 from .brain import Brain
 from .config import Config
 from .events import EventSender
+from .govee import TEMPERATURES
 from .hub import HubClient
 from .log import EmberLogger
 from .mcp_server import ToolResult
@@ -570,6 +571,7 @@ class TurnRunner:
                     assert self.speaker is not None
                     self.speaker.say(text)
 
+        turn = {**turn, "lights": parts.registry.light_names()}
         async with aclosing(parts.brain.ask(turn, words, self.context)) as events:
             async for event in events:
                 if event.kind == "text":
@@ -769,6 +771,15 @@ class TurnRunner:
             self.record["voice"] = name
             await self._say_and_end(f"This is voice {_NUMBER_WORDS.get(place, place)} of {_NUMBER_WORDS.get(total, total)}. Say change your voice to hear the next one.")
             return True
+        if command.kind == "playing":
+            if not registry.has_hearth_tool("get_now_playing"):
+                return False
+            result = await registry.run(context, "get_now_playing", {})
+            title = None if result.is_error else quick.say_playing(told(result))
+            if title is None:
+                return False
+            await self._say_and_end(title)
+            return True
         if command.kind in ("lights", "tv"):
             if command.kind == "tv":
                 if command.action == "power":
@@ -782,7 +793,15 @@ class TurnRunner:
                     times = 3 if command.action.startswith("volume_") else 1
                     result = await registry.run(context, "tv_button", {"button": command.action, "times": times})
             else:
-                result = await registry.run(context, "lights_power", {"lights": list(command.lights), "on": command.on})
+                which = {"lights": list(command.lights)}
+                if command.action == "brightness":
+                    result = await registry.run(context, "lights_brightness", {**which, "percent": command.value})
+                elif command.action == "shade" and command.target in TEMPERATURES:
+                    result = await registry.run(context, "lights_color_temperature", {**which, "preset": command.target})
+                elif command.action == "shade":
+                    result = await registry.run(context, "lights_color", {**which, "color": command.target})
+                else:
+                    result = await registry.run(context, "lights_power", {**which, "on": command.on})
                 if told(result).get("failed"):
                     return False  # some changed and some didn't: "Okay." would hide those
             if result.is_error:
