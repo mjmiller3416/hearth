@@ -51,6 +51,31 @@ export function daysToChristmas(now: Date): number {
   return Math.round((christmas - today) / 86_400_000);
 }
 
+/** Is it December 25 (household date)? The day everything goes over the top. */
+export function isChristmasDay(now: Date): boolean {
+  return now.getMonth() === 11 && now.getDate() === 25;
+}
+
+/** The hour on Christmas morning the big present wraps itself up again, and before which it is silent. */
+export const PRESENT_MORNING_HOUR = 5;
+
+/**
+ * Which present is on the screens now. There are two: one from midnight and a
+ * fresh one from 5 AM, so whoever is still up at midnight can open theirs
+ * without spoiling the one the kids find in the morning. A screen stores the
+ * name of the last one it opened.
+ */
+export function presentId(now: Date): string {
+  return `${now.getFullYear()}-${now.getHours() < PRESENT_MORNING_HOUR ? "midnight" : "morning"}`;
+}
+
+/** Seconds left to Christmas during its last ten seconds (10..1), else null. */
+export function lastSeconds(now: Date): number | null {
+  if (now.getMonth() !== 11 || now.getDate() !== 24 || now.getHours() !== 23 || now.getMinutes() !== 59) return null;
+  const left = 60 - now.getSeconds();
+  return left <= 10 ? left : null;
+}
+
 /** The countdown line for the screens, or null when there is nothing to count (after Christmas). */
 export function christmasLine(now: Date): string | null {
   const days = daysToChristmas(now);

@@ -5,7 +5,8 @@ import { useSyncExternalStore } from "react";
 // Per-device preferences, kept in this browser's localStorage: who is looking
 // (the lens), the theme choice, what kind of screen this is, the hours the
 // screen goes dark ("22:00-06:30"), whether the fidgets make sound and whether a
-// shared screen keeps its Bluetooth speaker awake ("off" to stop). They
+// shared screen keeps its Bluetooth speaker awake ("off" to stop), and which
+// Christmas Day present this screen has opened (lib/season/christmas). They
 // are conveniences, not household data, so nothing here reaches the server.
 //
 // Read through useSyncExternalStore: the server render and the first client
@@ -20,7 +21,8 @@ export type PrefKey =
   | "fidgetSound"
   | "musicSpeaker"
   | "speakerAwake"
-  | "faceSwitch";
+  | "faceSwitch"
+  | "christmasPresent";
 
 const PREFIX = "hearth.";
 const listeners = new Set<() => void>();

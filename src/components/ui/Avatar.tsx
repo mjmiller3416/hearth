@@ -24,6 +24,9 @@ const SIZES = {
   xl: "size-16 text-[2rem]",
 } as const;
 
+// The `avatar` class styles nothing by itself: on Christmas Day globals.css
+// puts a Santa hat on it.
+
 export type AvatarSize = keyof typeof SIZES;
 
 // Drawn INSIDE the circle (inset): an outer ring overflows the avatar's box, and
@@ -48,7 +51,7 @@ export function Avatar({
   const letters = useHousehold().initialsFor(name) ?? name.slice(0, 1).toUpperCase();
   return (
     <span
-      className={`flex shrink-0 items-center justify-center rounded-full font-display font-semibold leading-none ${RIM} ${SIZES[size]} ${className}`}
+      className={`avatar flex shrink-0 items-center justify-center rounded-full font-display font-semibold leading-none ${RIM} ${SIZES[size]} ${className}`}
       style={{
         backgroundColor: `var(${colorVar(color)})`,
         color: dark ? ON_LIGHT : "#ffffff",
@@ -73,7 +76,7 @@ export function FamilyAvatar({
   const dark = textOn(EVERYONE_COLOR) === "dark";
   return (
     <span
-      className={`flex shrink-0 items-center justify-center rounded-full ${RIM} ${SIZES[size]} ${className}`}
+      className={`avatar flex shrink-0 items-center justify-center rounded-full ${RIM} ${SIZES[size]} ${className}`}
       style={{
         backgroundColor: `var(${colorVar(EVERYONE_COLOR)})`,
         color: dark ? ON_LIGHT : "#ffffff",

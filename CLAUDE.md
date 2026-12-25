@@ -298,6 +298,23 @@ to filter the family page and the face switch changed nothing visible.
   platform and flew backwards in Windows Chrome. `ChristmasCountdown` sits
   under the clock on Home and in a person's Right now.
 
+- **Christmas Day** (2026-12-24, Mitchell: "even more spectacular and over the
+  top ... switches at midnight"): on December 25 the wrapper also carries
+  `data-xmas-day` and `components/app/ChristmasDay.tsx` adds the rest. Each
+  screen turns by its own household clock (`useSeasonClock`, re-aimed at every
+  minute; `useNow`'s interval can lag up to a minute after a sleep), so
+  midnight needs no network, but the page must already be on a build that has
+  it. The present (`z-48`) covers the screen until tapped; which one a screen
+  opened is the pref `christmasPresent` (`presentId`: one from midnight, a
+  fresh one from 5 AM, so a midnight peek doesn't use up the kids'). The wall
+  is black at midnight (off hours to 6 AM) and is deliberately not woken. The
+  jingle plays only from the unwrapping tap, never 10 PM to 5 AM. Preview:
+  `/?christmas-day` (that page load only).
+- Its cost on the real tablet (2026-12-24, 52 fps without): 46 fps all day, 31
+  for the finale before the decorations were hidden behind it. Measured
+  unseen: the layers injected over DevTools at `opacity: 0.01`. `useStruggling`
+  drops the extras (`data-xmas-day="light"`) on a screen under 28 fps.
+
 ## The Office glance and notifications (spec D14)
 
 - Mission Control PUSHES both: `POST /api/office/glance` about once a minute

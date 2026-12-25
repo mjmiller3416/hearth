@@ -34,7 +34,7 @@ import { KidChoreBoard } from "@/components/tasks/KidChoreBoard";
 import { TadaNext } from "@/components/tasks/TadaTile";
 import { Button } from "@/components/ui/Button";
 import { WeatherLine, WeatherTile } from "@/components/weather/Weather";
-import { ChristmasCountdown } from "@/components/app/Season";
+import { ChristmasCountdown, useChristmasDay } from "@/components/app/Season";
 import { AsOf, SourceGate, Tile } from "@/components/ui/Tile";
 import { useCalendarEvents } from "@/hooks/useCalendarEvents";
 import {
@@ -106,6 +106,7 @@ export function HomeView() {
   const { lens } = useHousehold();
   const clock = useNow(timeZone);
   const instant = useClock();
+  const christmasDay = useChristmasDay();
   // A placeholder keeps the hooks in order during SSR; nothing is fetched or
   // drawn from it.
   const now = clock ?? zonedNow(timeZone);
@@ -482,7 +483,8 @@ export function HomeView() {
     ];
   }
 
-  const greeting = !clock ? "Hello" : greetingFor(now);
+  const hello = christmasDay ? "Merry Christmas" : greetingFor(now);
+  const greeting = !clock ? "Hello" : hello;
 
   // ── Family photos: the picture behind the clock ────────────────────────────
   const photoList = photos.data?.photos ?? [];
@@ -516,7 +518,7 @@ export function HomeView() {
         // A personal page: Right now, in their color.
         <RightNow
           member={lens}
-          greeting={clock ? `${greetingFor(now)}, ${lens.name}` : `Hello, ${lens.name}`}
+          greeting={clock ? `${hello}, ${lens.name}` : `Hello, ${lens.name}`}
           instant={instant}
           timeZone={timeZone}
           weather={weather.data}

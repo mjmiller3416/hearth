@@ -126,6 +126,9 @@ thing works is here.
     colors and "N sleeps till Christmas" under the clock. It comes on by itself
     on December 1 and goes off after January 6; the switch turns it on or off
     for this season only. Other screens follow within about 20 seconds.
+    On December 25, midnight to midnight, every screen is gift-wrapped until it
+    is tapped (a fresh present at 5 AM), and there are fireworks, a toy train,
+    Santa hats and more all day. To see it early, open `/?christmas-day`.
   - *Not set up* means that app's address or key isn't on the Hearth server;
     *Not answering* means it is but didn't reply just now (Hearth keeps showing
     what it last heard and tries again every minute).

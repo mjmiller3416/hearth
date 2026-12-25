@@ -3,8 +3,22 @@
 import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useTimeZone } from "@/components/common/TimeZone";
 import { useNow } from "@/hooks/useNow";
+import { zonedNow } from "@/lib/calendar/dates";
 import { EMBER_CHANGED_EVENT } from "@/lib/ember/types";
-import { christmasLine, type SeasonState } from "@/lib/season/christmas";
+import { christmasLine, isChristmasDay, type SeasonState } from "@/lib/season/christmas";
+import {
+  ChristmasDayMount,
+  DayFrame,
+  DayTreat,
+  Fireworks,
+  LastSeconds,
+  SantaPeek,
+  SleighDrops,
+  ToyTrain,
+  useDayPreview,
+  useStruggling,
+  wrapAgain,
+} from "./ChristmasDay";
 
 // The Christmas theme (2026-12-19, Mitchell: "super fun and festive ... so that
 // I can disable it after Christmas"). Household-wide: the server decides from
@@ -19,13 +33,24 @@ import { christmasLine, type SeasonState } from "@/lib/season/christmas";
 // nothing is interactive, and everything moves with transform/opacity alone
 // (the wall's GPU, see "the wall has no frosted glass" in globals.css). The
 // screen's off hours pause it like every other animation.
+//
+// December 25 is bigger (2026-12-24, Mitchell: "even more spectacular and over
+// the top for christmas day ... switches at midnight"): `data-xmas-day` joins
+// the wrapper and ./ChristmasDay.tsx adds the present, the train and the rest.
+// Each screen turns by its own household clock, so midnight needs no network.
 
 const SeasonContext = createContext<SeasonState>({ christmas: false, chosen: false });
+const DayContext = createContext(false);
 const SetSeasonContext = createContext<(next: SeasonState) => void>(() => {});
 
 /** Is the Christmas theme on (and was it someone's choice)? */
 export function useSeason(): SeasonState {
   return useContext(SeasonContext);
+}
+
+/** Is it Christmas Day with the theme on? False until the clock is known. */
+export function useChristmasDay(): boolean {
+  return useContext(DayContext);
 }
 
 /** Put a season the server just answered with on this screen at once (Settings, after a change). */
@@ -37,6 +62,35 @@ export function useSetSeason(): (next: SeasonState) => void {
 const RECHECK_MS = 60 * 60_000;
 
 /**
+ * The household's wall clock, refreshed ON each minute (null until mounted).
+ * Unlike `useNow`, every tick is aimed afresh at the next minute, and coming
+ * back to the page reads the time at once: a phone that slept through midnight,
+ * or a screen whose timers were held up, still turns to Christmas Day on time.
+ */
+function useSeasonClock(timeZone?: string): Date | null {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      clearTimeout(timer);
+      setNow(zonedNow(timeZone));
+      // A hair past the minute, so a timer that fires early doesn't read the old one.
+      timer = setTimeout(tick, 60_020 - (Date.now() % 60_000));
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    timer = setTimeout(tick, 0);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [timeZone]);
+  return now;
+}
+
+/**
  * Holds the household's season and puts `data-season` around the app. Starts
  * from the server's answer and reads `/api/settings/season` again when another
  * screen changes it (the timers poll's `changed` stamp "season"), when the page
@@ -45,6 +99,10 @@ const RECHECK_MS = 60 * 60_000;
  */
 export function SeasonProvider({ initial, children }: { initial: SeasonState; children: ReactNode }) {
   const [season, setSeason] = useState<SeasonState>(initial);
+  const now = useSeasonClock(useTimeZone());
+  const preview = useDayPreview();
+  const day = season.christmas && now !== null && (preview || isChristmasDay(now));
+  const struggling = useStruggling(day);
 
   useEffect(() => {
     let cancelled = false;
@@ -78,10 +136,18 @@ export function SeasonProvider({ initial, children }: { initial: SeasonState; ch
   return (
     <SetSeasonContext.Provider value={setSeason}>
       <SeasonContext.Provider value={season}>
-        <div className="contents" data-season={season.christmas ? "christmas" : undefined}>
-          {children}
-          {season.christmas && <ChristmasDecor />}
-        </div>
+        <DayContext.Provider value={day}>
+          <div
+            className="contents"
+            data-season={season.christmas ? "christmas" : undefined}
+            data-xmas-day={day ? (struggling ? "light" : "full") : undefined}
+          >
+            {children}
+            {season.christmas && <ChristmasDecor day={day} />}
+            {season.christmas && !day && now && <LastSeconds now={now} />}
+            {day && now && <ChristmasDayMount now={now} preview={preview} />}
+          </div>
+        </DayContext.Provider>
       </SeasonContext.Provider>
     </SetSeasonContext.Provider>
   );
@@ -234,8 +300,8 @@ function SleighTeam() {
   );
 }
 
-/** Snow, the lights and Santa: over the page, under sheets and Penelope, never touchable. */
-export function ChristmasDecor() {
+/** Snow, the lights and Santa (and on the day, everything else): over the page, under sheets and Penelope, never touchable. */
+export function ChristmasDecor({ day }: { day: boolean }) {
   return (
     <div className="xmas-decor" aria-hidden>
       {FLAKES.map(([left, size, secs, offset, sway, crystal], i) => (
@@ -257,25 +323,46 @@ export function ChristmasDecor() {
             className={crystal ? "xmas-flake-sway xmas-crystal" : "xmas-flake-sway xmas-dot"}
             style={{ animationDuration: `${3 + (i % 4)}s` }}
           >
-            {crystal && <Crystal />}
+            {day && crystal ? <DayTreat index={i} /> : crystal && <Crystal />}
           </span>
         </span>
       ))}
       <div className="xmas-sleigh">
         <div className="xmas-sleigh-bob">
           <SleighTeam />
+          {day && <SleighDrops />}
         </div>
       </div>
+      {day && (
+        <>
+          <Fireworks />
+          <ToyTrain />
+          <SantaPeek />
+          <DayFrame />
+        </>
+      )}
       <Garland />
     </div>
   );
 }
 
-/** The countdown under the clock on Home ("6 sleeps till Christmas"), while the theme is on. */
+/**
+ * The countdown under the clock on Home ("6 sleeps till Christmas"), while the
+ * theme is on. On Christmas Day it is a button that wraps the present up again.
+ */
 export function ChristmasCountdown({ className = "" }: { className?: string }) {
   const { christmas } = useSeason();
   const now = useNow(useTimeZone());
+  const day = useChristmasDay();
   if (!christmas || !now) return null;
+  if (day) {
+    return (
+      <button type="button" onClick={wrapAgain} className={`xmas-countdown xmas-countdown-day ${className}`}>
+        <span aria-hidden>🎁</span>
+        <span>Unwrap it again!</span>
+      </button>
+    );
+  }
   const line = christmasLine(now);
   if (!line) return null;
   return (
