@@ -1284,6 +1284,9 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   are left alone.
 - Tapping the photo opens `PhotoViewer` (large, arrows, a strip of all of them,
   and "Don't show", which asks once more before removing).
+  Its children (the clock) are `pointer-events: none`, so a tap there reaches the
+  photo: a control put among them needs `pointer-events: auto` (2026-12-25, "Unwrap
+  it again!" opened the photo instead).
 - Home: `PhotoFrame` replaces the sky behind the clock when there is at least
   one photo, and dinner becomes a short banner under it. Photos that don't
   match the frame's shape are shown whole at the bottom over a blurred copy.

@@ -1266,8 +1266,10 @@
     center / contain no-repeat;
 }
 
-/* "Unwrap it again!" under the clock. */
+/* "Unwrap it again!" under the clock. Over a family photo the clock lets every
+   touch through to the picture (PhotoFrame), so the button has to ask for its own. */
 .xmas-countdown-day {
+  pointer-events: auto;
   background-color: #ffd23f;
   color: #8e1030;
   text-align: left;
