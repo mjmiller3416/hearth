@@ -730,6 +730,7 @@ async function run() {
     check("a wall says it is awake → 204", (await asDevice("/api/ember/faces", json({ action: "watch" }))).status === 204);
     const watch = await waiting;
     check("the waiting bridge is told to watch at once", watch.mode === "watch" && watch.wanted === true && Date.now() - t0 < 3000, JSON.stringify(watch));
+    check("the watch isn't steady while the face switch is off", watch.steady === false && watch.key === "watch:", JSON.stringify(watch));
 
     // Teaching: someone who doesn't live here is refused; a member takes over the camera.
     check("teaching a stranger is refused", (await asDevice("/api/ember/faces", json({ action: "teach", member: "stranger" }))).status === 404);

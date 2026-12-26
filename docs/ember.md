@@ -179,7 +179,9 @@ next timers read (below), about 20 seconds at most.
 
 - `GET /api/ember/bridge/faces?wait=25&have=<key>` long-polls until the mode's
   key differs from `have` (no `have`: waits while idle), then `200 { "wanted",
-  "mode": "idle|check|teach|watch", "member", "key", "until", "forget": [keys] }`.
+  "mode": "idle|check|teach|watch", "member", "key", "steady", "until", "forget": [keys] }`.
+  A watch looks only while someone is talking to Penelope, unless `steady` (the
+  wall's face switch is on): then three times a second.
   Each call is also how screens know the bridge is watching. `forget` repeats
   every 10 s until the bridge's book no longer has the person.
 - `POST /api/ember/bridge/faces`: one look's numbers, `{ "verdict":

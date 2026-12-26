@@ -158,6 +158,26 @@ def test_a_question_is_heard_answered_and_played(hub: FakeHub, voice: FakeVoice,
     assert seen.streams == {}, "the reply's address is forgotten once it was fetched"
 
 
+def test_the_camera_looks_while_someone_talks_to_a_puck(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    """The camera takes no stills until then (faces.py, GLANCE_SECONDS)."""
+    puck = FakePuck()
+    glances: list[int] = []
+
+    async def scenario() -> None:
+        async with serving(with_puck(config), puck, FakeBrain(lambda words: reply("Hi.")), ScriptedStt("Penelope, hello")) as rig:
+            rig.parts.glance = lambda: glances.append(len(puck.names()))
+            assert glances == []
+            await puck.wake()
+            await puck.say(A_QUESTION)
+            assert len(glances) == 1, "it looks as the listening starts, before the talking is over"
+            await puck.wait_for(Event.RUN_END)
+            await puck.wait_fetched()
+            await settled(rig.satellite)
+
+    asyncio.run(scenario())
+    assert len(glances) == 1
+
+
 def test_a_long_answer_starts_playing_before_it_is_finished(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     puck = FakePuck()
     brain = FakeBrain(lambda words: [text("Here is the first part. "), 0.6, text("And here is the rest."), BREAK, DONE])

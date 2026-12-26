@@ -3,8 +3,11 @@
 Three things, all through the wall tablet's front camera, all decided by Hearth (the bridge
 follows `GET /api/ember/bridge/faces`, a long-poll that answers when the mode changes):
 
-- **watch**: while a wall screen is awake and has asked for it (it says so every 20 seconds),
-  look three times a second. Each face is compared with the face prints of the people who
+- **watch**: a wall screen is awake and has asked for it (it says so every 20 seconds). The
+  camera is on, but a still is only fetched while someone is talking to Penelope (`glance`,
+  `look_now`), because each fetch can crash the kiosk app (see GLANCE_SECONDS). While Hearth
+  marks the watch `steady` (the wall switches to whoever is in front), it looks three times a
+  second all the time instead. Each face is compared with the face prints of the people who
   taught the wall; when the same person is seen in two of three looks, Hearth is told (`POST
   /api/ember/bridge/faces/presence`) and the wall switches to their page. Two faces: the
   family's view. That person not seen for 8 seconds (nobody there, or only a face the wall
@@ -107,6 +110,18 @@ RETELL_SECONDS = 3.0
 #: costs ~25 ms (Fully's still over the LAN) plus ~5 ms of detection on the CPU, measured
 #: that day, so three a second makes a person's page come up in about a second.
 LOOK_SECONDS = {"check": 1.0, "teach": 0.5, "watch": 0.33}
+#: Fully Kiosk 1.61.4 has a race in `getCamshot`: it copies the camera's bitmap while the camera
+#: may be freeing it, and the whole app then aborts ("cannot access an invalid/free'd bitmap",
+#: always on its web server's thread) and the wall reloads. Looking three times a second all
+#: day crashed it 60 to 80 times a day (222 crashes 2026-12-22 to 25; Mitchell via Penelope,
+#: in the middle of a song). So a watch that isn't `steady` only looks for this long after
+#: someone starts talking to her; with AT_WALL_SECONDS it covers a long question too.
+GLANCE_SECONDS = 6.0
+#: How often a still is taken during a glance.
+GLANCE_LOOK_SECONDS = 0.5
+#: A turn that arrives with no recent look (a tap on the wall: the bridge hears of it only once
+#: the talking is over) waits at most this long for one.
+LOOK_NOW_SECONDS = 0.6
 #: A person matched in a watch look within this long is "at the wall" for naming a speaker.
 AT_WALL_SECONDS = 10.0
 #: The camera needs a moment after motion detection starts before Fully has a still.
@@ -142,7 +157,7 @@ _KEY = re.compile(r"^[a-z0-9_-]{1,40}$")
 
 
 def _idle() -> dict[str, Any]:
-    return {"mode": "idle", "member": None, "key": "idle"}
+    return {"mode": "idle", "member": None, "key": "idle", "steady": False}
 
 
 @dataclass(frozen=True)
@@ -515,7 +530,13 @@ def mode_of(answer: dict[str, Any] | None) -> dict[str, Any]:
     if mode == "teach" and not (isinstance(member, str) and _KEY.match(member)):
         return _idle()
     key = answer.get("key")
-    return {"mode": mode, "member": member, "key": key if isinstance(key, str) and key else f"{mode}:{member or ''}"}
+    return {
+        "mode": mode,
+        "member": member,
+        "key": key if isinstance(key, str) and key else f"{mode}:{member or ''}",
+        #: A watch that looks all the time, not only while someone is talking to Penelope.
+        "steady": mode == "watch" and answer.get("steady") is True,
+    }
 
 
 class FaceCheck:
@@ -567,6 +588,13 @@ class FaceCheck:
         self._book_at = 0.0
         #: Each person matched in a watch look, and when (monotonic): see `at_wall`.
         self._seen_at: dict[str, float] = {}
+        #: A watch that isn't steady looks until this moment (monotonic); `glance` moves it on.
+        self._glance_until = 0.0
+        #: Set by `glance` and by a change of mode: ends the watch's wait for something to do.
+        self._nudge = asyncio.Event()
+        #: When a watch look last got a still, and an event set at each one (`look_now`).
+        self._looked_at: float | None = None
+        self._looked = asyncio.Event()
         self.unavailable = ""
         if not wall.configured:
             self.unavailable = "wall_file isn't set, or the file is missing"
@@ -596,8 +624,34 @@ class FaceCheck:
         now = time.monotonic() if now is None else now
         return {key for key, at in self._seen_at.items() if now - at <= AT_WALL_SECONDS}
 
+    def glance(self, seconds: float = GLANCE_SECONDS) -> None:
+        """Someone is talking to Penelope: look at who is at the wall for the next few seconds.
+
+        Does nothing unless Hearth has the camera watching (a wall is awake, someone is taught).
+        """
+        if self.mode["mode"] == "watch":
+            self._glance_until = max(self._glance_until, time.monotonic() + seconds)
+            self._nudge.set()
+
+    async def look_now(self) -> None:
+        """Make sure `at_wall` rests on a recent look, waiting LOOK_NOW_SECONDS at most for one."""
+        if self.mode["mode"] != "watch" or not self.book.anyone:
+            return
+        if self._looked_at is not None and time.monotonic() - self._looked_at <= AT_WALL_SECONDS:
+            return
+        self._looked.clear()
+        self.glance(LOOK_NOW_SECONDS)
+        try:
+            await asyncio.wait_for(self._looked.wait(), LOOK_NOW_SECONDS)
+        except asyncio.TimeoutError:
+            pass  # the camera is still starting, or the tablet didn't answer
+
     def _interval(self, mode: str) -> float:
-        return self.look_seconds if self.look_seconds is not None else LOOK_SECONDS.get(mode, 1.0)
+        if self.look_seconds is not None:
+            return self.look_seconds
+        if mode == "watch" and not self.mode["steady"]:
+            return GLANCE_LOOK_SECONDS
+        return LOOK_SECONDS.get(mode, 1.0)
 
     def set_mode(self, mode: dict[str, Any]) -> None:
         """What Hearth wants now. A mode the bridge has already ended itself stays ended until
@@ -620,6 +674,7 @@ class FaceCheck:
         if mode["key"] != self.mode["key"]:
             self.mode = mode
             self._changed.set()
+            self._nudge.set()
 
     def _end_mode(self, key: str, retry_after: float | None = None) -> None:
         """The bridge ends a mode itself and goes idle. With `retry_after`, the mode is taken
@@ -829,6 +884,13 @@ class FaceCheck:
                         break
                     await self._look_teach(member, self._teach)
                 elif mode == "watch":
+                    if not self.mode["steady"] and began >= self._glance_until:
+                        # Nobody is talking to her: no still is fetched until someone is.
+                        # Nothing is awaited between reading the mode and this clear, so
+                        # neither a new mode nor a glance can be wiped out unseen.
+                        self._nudge.clear()
+                        await _wait_any(stopping, self._nudge, IDLE_SECONDS)
+                        continue
                     await self._look_watch(presence)
                 await _sleep_or_stop(stopping, max(0.0, self._interval(mode) - (time.monotonic() - began)))
             if tally is not None:
@@ -905,6 +967,8 @@ class FaceCheck:
         for found in matches:
             if found is not None and found.key:
                 self._seen_at[found.key] = now
+        self._looked_at = now
+        self._looked.set()
         change = presence.look(len(reading.faces), [m.key if m else None for m in matches])
         if change is None:
             return

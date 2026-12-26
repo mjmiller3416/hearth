@@ -1,6 +1,7 @@
 import { emberConfigured } from "./auth";
 import { tellRelay, type RelayMessage } from "./hub";
 import { fail, noContent, ok, type ActionResult } from "@/lib/action";
+import { FACE_SWITCH_ENABLED } from "@/lib/config";
 import { getHousehold } from "@/lib/household";
 import { readDataFile, writeDataFile } from "@/lib/settings/dataDir";
 import {
@@ -21,9 +22,12 @@ import {
 //
 // - watch: a wall screen that is awake says so every 20 seconds (`action:
 //   "watch"`), and while one has and someone has taught the wall their face, the
-//   bridge looks three times a second and says who is in front (`presence`). Hearth
-//   passes that to the wall screens over their relay stream, and the wall
-//   switches to that person's page (FaceSwitch).
+//   bridge has the camera on and looks while someone is talking to Penelope. With
+//   the face switch on (FACE_SWITCH_ENABLED) the watch is `steady`: it looks three
+//   times a second all day. Each look can crash the wall's kiosk app (faces.py,
+//   GLANCE_SECONDS), so steady is only for when the page depends on it. It says who
+//   is in front (`presence`); Hearth passes that to the wall screens over their
+//   relay stream, and the wall switches to that person's page (FaceSwitch).
 // - teach: Settings → Faces, Teach for one person, TEACH_MS at most. The bridge
 //   keeps that person's face prints on the home server; Hearth learns counts.
 // - check: the camera check, CHECK_MS at most; numbers per still.
@@ -125,7 +129,10 @@ function modeNow(): Mode {
     return { mode: "teach", member: state.teach.member, key: `teach:${state.teach.member}` };
   }
   if (running()) return { mode: "check", member: null, key: "check:" };
-  if (now < state.watchUntil && anyoneKnown()) return { mode: "watch", member: null, key: "watch:" };
+  if (now < state.watchUntil && anyoneKnown()) {
+    // Another key, so the bridge hears of the switch being turned on or off.
+    return { mode: "watch", member: null, key: FACE_SWITCH_ENABLED ? "watch:steady" : "watch:" };
+  }
   return { mode: "idle", member: null, key: "idle" };
 }
 
@@ -265,6 +272,7 @@ function answer(extra: Record<string, unknown> = {}): Record<string, unknown> {
     mode: m.mode,
     member: m.member,
     key: m.key,
+    steady: m.mode === "watch" && FACE_SWITCH_ENABLED,
     until: ends !== null ? new Date(Date.now() + ends).toISOString() : null,
     forget: [...state.forget],
     ...extra,

@@ -296,6 +296,30 @@ def test_forgetting_through_the_bridge(hub: FakeHub, config: Config, tmp_path: P
     assert not (tmp_path / "bridge-voices" / "lincoln").exists()
 
 
+def test_an_unsure_voice_has_the_camera_look_first(hub: FakeHub, config: Config, tmp_path: Path) -> None:
+    """A tap on the wall: nobody was looking while they talked, so a look is taken when the
+    voice alone can't say, and not when it can (each look can crash the kiosk app)."""
+    book = book_at(tmp_path / "bridge-voices")
+    for key in ("mitchell", "lincoln"):
+        asyncio.run(enroll(book, key))
+    brain = FakeBrain(lambda words: reply("High five!"))
+    looks: list[str] = []
+
+    def with_camera(bridge: Any) -> None:
+        async def look_now() -> None:
+            looks.append("look")
+
+        bridge.faces.look_now = look_now
+        bridge._at_wall = lambda: {"mitchell"} if looks else set()
+
+    with BridgeThread(config, before=with_camera, brain=brain, stt=WavStt("Penelope, I made my bed"), voices=book):
+        hub.wait_done(hub.add_turn(audio_b64=b64(clip(700, wobble=77)), wake=True))
+        assert looks == [], "a sure voice needs no camera"
+        hub.wait_done(hub.add_turn(audio_b64=b64(clip(900)), wake=True))
+    assert brain.turns[0]["speaker"]["key"] == "lincoln"
+    assert looks == ["look"]
+
+
 def test_a_known_voice_decides_who_is_speaking(hub: FakeHub, config: Config, tmp_path: Path) -> None:
     book = book_at(tmp_path / "bridge-voices")
     for key in ("mitchell", "lincoln"):

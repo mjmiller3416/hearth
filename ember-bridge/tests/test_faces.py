@@ -332,7 +332,7 @@ def test_watching_names_the_person_and_says_when_they_are_gone(tmp_path: Path, m
     for key in PEOPLE:
         book.add(key, [look_of(key) for _ in range(TEACH_LOOKS)])
     tablet = FakeTablet()
-    hub = FakeHub(modes=[{"wanted": True, "mode": "watch", "key": "watch:"}])
+    hub = FakeHub(modes=[STEADY])
     who = ["ollie", "ollie", "ollie", "lincoln+maryann", "lincoln+maryann", None, None, "maryann", "maryann"]
     check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(who=who), tmp_path)
     asyncio.run(_run_until(check, lambda: len(hub.presence) >= 4))
@@ -365,6 +365,8 @@ def test_forget_from_hearth_deletes_the_file(tmp_path: Path) -> None:
 
 WATCH = {"wanted": True, "mode": "watch", "key": "watch:"}
 TEACH = {"wanted": True, "mode": "teach", "member": "ollie", "key": "teach:ollie"}
+#: The watch while Hearth's face switch is on: looks all the time.
+STEADY = {"wanted": True, "mode": "watch", "key": "watch:steady", "steady": True}
 IDLE = {"wanted": False, "key": "idle"}
 
 
@@ -397,6 +399,13 @@ class SlowOff(FakeTablet):
             self.offs_started += 1
             await asyncio.sleep(0.3)
         return self.handle(request)
+
+
+def _taught(tmp_path: Path) -> None:
+    """Everyone in PEOPLE has taught the wall their face."""
+    book = FaceBook(tmp_path / "faces", LOG)
+    for key in PEOPLE:
+        book.add(key, [look_of(key) for _ in range(TEACH_LOOKS)])
 
 
 class Running:
@@ -632,7 +641,7 @@ def test_a_new_watch_tells_the_wall_when_nobody_is_there(tmp_path: Path, monkeyp
     began as if the wall had been told "nobody", so it never was."""
     monkeypatch.setattr(faces_mod, "GONE_SECONDS", 0.0)
     FaceBook(tmp_path / "faces", LOG).add("ollie", [look_of("ollie") for _ in range(TEACH_LOOKS)])
-    hub = FakeHub(modes=[WATCH])
+    hub = FakeHub(modes=[STEADY])
     check = check_for(hub, wall_for(FakeTablet(), tmp_path), FakeDetector(who=[None]), tmp_path)
     asyncio.run(_run_until(check, lambda: bool(hub.presence), seconds=2.0))
     assert hub.presence == [(None, False)]
@@ -645,7 +654,7 @@ def test_a_presence_no_wall_screen_heard_is_said_again(tmp_path: Path, monkeypat
     FaceBook(tmp_path / "faces", LOG).add("ollie", [look_of("ollie") for _ in range(TEACH_LOOKS)])
 
     async def scenario() -> None:
-        hub = FakeHub(modes=[WATCH])
+        hub = FakeHub(modes=[STEADY])
         hub.screens = 0
         check = check_for(hub, wall_for(FakeTablet(), tmp_path), FakeDetector(who=["ollie"]), tmp_path, look_seconds=0.01)
         async with Running(check):
@@ -752,3 +761,76 @@ def test_the_real_models_on_a_blank_still() -> None:
     assert detector.measure(b"not a picture") is None
     # OpenCV's default (a spinning thread per core) cost 20 times the work it did (2026-12-14).
     assert cv2.getNumThreads() == CV_THREADS
+
+
+# ---------------------------------------------------------------------- looking only while someone talks to her
+
+
+def test_a_watch_takes_no_stills_until_someone_talks_to_her(tmp_path: Path) -> None:
+    """Every still can crash the kiosk app: three a second all day took the wall down 60 to 80
+    times a day (2026-12-25), when the only use for them was naming who is speaking."""
+    _taught(tmp_path)
+
+    async def scenario() -> None:
+        tablet, hub = FakeTablet(), FakeHub(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(who=["ollie"]), tmp_path, look_seconds=0.02)
+        async with Running(check):
+            assert await _until(lambda: tablet.camera)
+            await asyncio.sleep(0.3)
+            assert tablet.stills == 0 and check.at_wall() == set()
+            check.glance(0.3)
+            assert await _until(lambda: check.at_wall() == {"ollie"}), "nobody looked while someone was talking"
+            await asyncio.sleep(0.4)
+            looked = tablet.stills
+            await asyncio.sleep(0.2)
+            assert tablet.stills == looked, "it went on looking after the glance"
+            check.glance(0.3)
+            assert await _until(lambda: tablet.stills > looked), "a second question got no look"
+            hub.want(IDLE)
+            assert await _until(lambda: not tablet.camera), "the waiting watch missed Hearth going idle"
+
+    asyncio.run(scenario())
+
+
+def test_a_steady_watch_looks_all_the_time(tmp_path: Path) -> None:
+    _taught(tmp_path)
+
+    async def scenario() -> None:
+        tablet, hub = FakeTablet(), FakeHub(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(who=["ollie"]), tmp_path, look_seconds=0.01)
+        async with Running(check):
+            assert await _until(lambda: tablet.camera)
+            hub.want(STEADY)  # the face switch comes back on while it is watching
+            assert await _until(lambda: tablet.stills > 5)
+            assert hub.presence[0] == ("ollie", False)
+
+    asyncio.run(scenario())
+
+
+def test_look_now_gets_one_look_and_never_waits_long(tmp_path: Path) -> None:
+    """A tap on the wall: the bridge hears of the question once the talking is over."""
+    _taught(tmp_path)
+
+    async def scenario() -> None:
+        tablet, hub = FakeTablet(), FakeHub(modes=[WATCH])
+        check = check_for(hub, wall_for(tablet, tmp_path), FakeDetector(who=["ollie"]), tmp_path, look_seconds=0.05)
+        await check.look_now()  # not watching: nothing to wait for
+        assert tablet.stills == 0
+        async with Running(check):
+            assert await _until(lambda: tablet.camera)
+            await check.look_now()
+            assert check.at_wall() == {"ollie"}
+            assert await _until(lambda: time.monotonic() > check._glance_until)
+            await asyncio.sleep(0.1)
+            looked = tablet.stills
+            await check.look_now()  # that look is recent enough
+            await asyncio.sleep(0.1)
+            assert tablet.stills == looked
+            # The tablet stops answering (its app restarting): the answer isn't held up.
+            check._looked_at = None
+            tablet.camera = False
+            began = time.monotonic()
+            await check.look_now()
+            assert time.monotonic() - began < faces_mod.LOOK_NOW_SECONDS + 0.3
+
+    asyncio.run(scenario())

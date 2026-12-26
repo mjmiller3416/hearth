@@ -875,6 +875,8 @@ class PuckRun:
         # The voice loads (if it had unloaded) and a Claude process starts while the person talks.
         warm = asyncio.create_task(parts.voice.warm(), name="ember-warm")
         parts.brain.prepare(self.conversation)
+        if parts.glance is not None:
+            parts.glance()  # who is at the wall, looked at while they talk (faces.py)
         # A screen's turn arrives with the household in it. A puck's doesn't, so it is read
         # from the hub now, in the time the person takes to say what they want.
         self._household = asyncio.create_task(self._read_household(), name="ember-satellite-household")

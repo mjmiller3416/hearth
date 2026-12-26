@@ -56,5 +56,7 @@ export const NIGHT_END = "06:30";
 // personal page, keep the code for now"). While off, the wall still asks the
 // camera to watch, so Penelope can still tell who is talking by face, but the
 // page and the lens never change by themselves and the Settings switch is
-// hidden. Set true to bring it back.
+// hidden. While off, the camera also only looks while someone is talking to her.
+// Set true to bring it all back, but each look can crash the wall's kiosk app
+// and true means three a second (CLAUDE.md, "The wall tablet").
 export const FACE_SWITCH_ENABLED = false;

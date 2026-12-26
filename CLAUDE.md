@@ -799,8 +799,9 @@ to filter the family page and the face switch changed nothing visible.
   (Mitchell: "disable the auto swap to personal page, keep the code for now").
   `FACE_SWITCH_ENABLED` in `src/lib/config.ts`: while false, `FaceSwitch` still
   asks the camera to watch (Penelope's `decide_speaker` uses the watch looks)
-  but never acts on `presence`, and the Settings row is hidden. Set it true to
-  bring all of the below back. (2026-12-13, Mitchell: "camera would
+  but never acts on `presence`, the Settings row is hidden, and the bridge looks only while
+  someone talks to her (not `steady`; a look can crash the kiosk app, see "The wall tablet").
+  Set it true to bring all of the below back. (2026-12-13, Mitchell: "camera would
   detect motion, determine who's there, swap to their page"; he and Maryann are fine with
   the kids' faces being learned). The bridge runs the tablet's camera in three modes Hearth
   picks (`src/lib/ember/faces.ts`; teach > check > watch > idle), following a long-poll
@@ -1347,6 +1348,14 @@ them is a decision Mitchell has not made (spec D13).
   server, Windows adb sees it; `adb tcpip 5555` then lets WSL's adb `connect
   192.168.1.122:5555` (lost when the tablet restarts). `adb exec-out screencap -p`
   and `uiautomator dump` + `input tap` drive Android screens.
+- **Every `getCamshot` can crash Fully** (2026-12-25, Mitchell via Penelope: the wall
+  crashed during a song). 1.61.4 copies the camera's bitmap while the camera may be freeing
+  it; the app aborts and the page reloads, stopping the music. All 222 crashes of 12-22 to
+  12-25 were on its web server's thread, very roughly one per 2,000 stills (estimated). So the bridge fetches a
+  still only while someone is talking to Penelope (`GLANCE_SECONDS` in `faces.py`), not three
+  a second all day; don't add a steady use of it. `FACE_SWITCH_ENABLED` true makes the
+  watch `steady` again, and the crashes come back with it unless Fully has fixed this. To
+  count them: `adb shell dumpsys dropbox | grep data_app_native_crash`.
 - Set on 2026-12-09: `microphoneAccess`, `protectedContent` (DRM),
   `webviewDebugging` on. Fully already had Android's microphone permission;
   the page's `getUserMedia` now opens. With WebView debugging on, the page's

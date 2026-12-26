@@ -262,7 +262,7 @@ class Bridge:
             parts = Parts(
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
-                recordings=self.recordings,
+                glance=self.faces.glance, look_now=self.faces.look_now, recordings=self.recordings,
             )  # fmt: skip
             # Real pucks hear with the speech detector; tests' fake pucks send tones, so a test
             # that hands in its own links (`satellite_links`) hears by loudness alone.
@@ -383,7 +383,7 @@ class Bridge:
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 hush_pucks=self.satellites.hush if self.satellites is not None else None,
                 passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
-                recordings=self.recordings,
+                glance=self.faces.glance, look_now=self.faces.look_now, recordings=self.recordings,
             )  # fmt: skip
             await TurnRunner(parts, turn).run()
         finally:

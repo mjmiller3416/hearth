@@ -17,7 +17,7 @@ import time
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 from .brain import Brain
 from .config import Config
@@ -137,6 +137,10 @@ class Parts:
     usage: UsageLog | None = None
     #: Who the wall's camera sees right now (FaceCheck.at_wall). None: no camera.
     at_wall: Callable[[], set[str]] | None = None
+    #: Someone started talking: have the camera look for a few seconds (FaceCheck.glance).
+    glance: Callable[[], None] | None = None
+    #: Have a recent look before `at_wall` is asked (FaceCheck.look_now). Bounded, well under a second.
+    look_now: Callable[[], Awaitable[None]] | None = None
     #: A puck's recordings while Hearth carries their turns (one for the whole bridge).
     recordings: RecordingShelf = field(default_factory=RecordingShelf)
 
@@ -160,6 +164,16 @@ def faces_at_wall(parts: Parts) -> set[str]:
         return set(parts.at_wall())
     except Exception:  # the camera must never cost the person their answer
         return set()
+
+
+async def look_at_wall(parts: Parts) -> None:
+    """Have the camera look before `faces_at_wall`, if it hasn't just now. Never raises."""
+    if parts.look_now is None:
+        return
+    try:
+        await parts.look_now()
+    except Exception:  # the camera must never cost the person their answer
+        pass
 
 
 async def identify_speaker(
@@ -494,7 +508,10 @@ class TurnRunner:
         else:
             words = strip_wake(transcript)
         if who is not None:
-            self._name_speaker(await who, record.get("voices"))
+            match = await who
+            if match is None:
+                await look_at_wall(parts)  # the voice alone isn't sure: the camera may be
+            self._name_speaker(match, record.get("voices"))
         record["words"] = words
         self.log.info("turn.heard", chars=len(words))
         self.log.debug("turn.heard_words", text=words)

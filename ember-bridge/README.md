@@ -373,7 +373,10 @@ Never yet tried with the family's real voices: if someone is often missed, lower
 The wall switches to the page of whoever stands in front of it (`ember_bridge/faces.py`).
 Stills come from Fully Kiosk's motion detection (`getCamshot`, 352×288), which the bridge
 switches on only while Hearth wants the camera: watching (a wall is awake and someone is
-taught), teaching (Settings → Faces) or a camera check (Settings → Camera check). Each still
+taught), teaching (Settings → Faces) or a camera check (Settings → Camera check). While
+watching, a still is fetched only for a few seconds after someone starts talking to Penelope
+(two a second), unless Hearth asks for a steady watch (its face switch, off since 2026-12-19):
+every fetch can crash the kiosk app (`GLANCE_SECONDS` in `faces.py`). Each still
 is decoded and measured in memory and dropped; nothing is written. OpenCV's YuNet finds
 faces and SFace turns each into a print of 128 numbers. Teaching keeps 15 clear prints of a
 person in `faces_dir`; watching compares each face with everyone's (mean of the three
