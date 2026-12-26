@@ -31,7 +31,8 @@ class FakeVoice:
         self.piece_delay = 0.0
         #: Bytes per piece written to the client (odd on purpose: samples get split across pieces).
         self.piece_bytes = 7001
-        #: "ok", "error" (HTTP 500), "hang" (accept, then send nothing), "break" (drop the line mid-sentence).
+        #: "ok", "error" (HTTP 500), "hang" (accept, then send nothing), "break" (drop the line mid-sentence),
+        #: "babble" (a sentence with "babble" in it goes on for five minutes).
         self.mode = "ok"
         self.speaks: list[dict[str, Any]] = []
         self.warms = 0
@@ -128,6 +129,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 time.sleep(self.fake.first_delay)
                 pcm = tone(text)
+                if self.fake.mode == "babble" and "babble" in text:
+                    pcm = bytes(300 * 48_000)
                 for start in range(0, len(pcm), self.fake.piece_bytes):
                     if _closed(self.connection):
                         raise BrokenPipeError

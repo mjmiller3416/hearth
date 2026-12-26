@@ -37,6 +37,14 @@ CHUNK_TIMEOUT = 8.0
 LOOKAHEAD = 2
 
 
+def longest_seconds(text: str) -> float:
+    """The most audio a sentence can honestly need. The model now and then misses the end of a
+    line and babbles on (55 seconds of it over a two-line answer, 2026-12-25); past this the
+    sentence is cut off. Speech runs at about 0.07 seconds a letter; a digit is a whole word."""
+    digits = sum(ch.isdigit() for ch in text)
+    return 3.0 + 0.12 * (len(text) - digits) + 0.6 * digits
+
+
 class VoiceError(Exception):
     """The voice worker refused or failed a request."""
 
@@ -329,6 +337,7 @@ class Speaker:
         """Turn one sentence's PCM into `audio` events. Returns "ok", "timeout", "error" or "stopped"."""
         timeout = self.first_audio_timeout
         carry = b""
+        most = int(longest_seconds(job.text) * AUDIO_RATE) * 2
         while True:
             try:
                 item = await asyncio.wait_for(job.chunks.get(), timeout)
@@ -356,3 +365,7 @@ class Speaker:
                     return "stopped"
                 job.sent += len(piece)
                 self.bytes_sent += len(piece)
+                if job.sent >= most:
+                    self._drop(job)  # hanging up is what stops the model
+                    self.log.warning("voice.ran_on", chars=len(job.text), seconds=round(job.sent / 2 / AUDIO_RATE, 1))
+                    return "ok"  # the next sentence is a fresh start for the model

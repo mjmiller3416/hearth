@@ -17,6 +17,7 @@ from typing import Any
 from ember_bridge.brain import BrainEvent
 from ember_bridge.config import Config
 from ember_bridge.stt import SttError
+from ember_bridge.tts import longest_seconds
 from ember_bridge.turn import BARE_WAKE_REPLY, SORRY_HEARING, SORRY_LOST, SORRY_MISSED, SORRY_THINKING
 from conftest import BREAK, DONE, BridgeThread, FakeBrain, FakeStt, reply, text
 from fake_hub import FakeHub
@@ -216,6 +217,23 @@ def test_a_voice_that_never_answers_is_given_up_on(hub: FakeHub, voice: FakeVoic
     assert events[-1] == {"type": "done", "spoken": False, "expects_reply": False}
     assert hub.said(turn) == "The answer is four."
     assert voice.abandoned == ["The answer is four."]  # the bridge hung up on the worker
+
+
+def test_a_sentence_the_voice_babbles_on_is_cut_off_and_the_next_one_is_spoken(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    voice.mode = "babble"
+    first, second = "Do not babble on now.", "It is four."
+    brain = FakeBrain(lambda words: reply(first + " ", second))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        turn = hub.add_turn(text="two plus two")
+        events = hub.wait_done(turn)
+
+    pcm = audio_bytes(hub, turn)
+    most = int(longest_seconds(first) * 24_000) * 2
+    babble = len(pcm) - len(tone(second))
+    assert most <= babble <= most + 48_000  # cut within one piece of the limit, not after five minutes
+    assert pcm.endswith(tone(second))
+    assert voice.abandoned == [first]  # hung up on, which stops the model
+    assert events[-1]["spoken"] is True
 
 
 def test_a_brain_failure_ends_with_a_sentence_fit_to_say(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
