@@ -125,6 +125,26 @@ def after_name(transcript: str) -> str:
     return text
 
 
+#: Words in a row, matching the end of what she just said, that make a recording her own voice.
+#: People do repeat a few ("the living room lights"); on 2026-12-25 it was six and seven.
+OWN_WORDS = 5
+
+
+def without_own_voice(heard: str, said: str) -> str:
+    """`heard` less the end of her own last reply (`said`) at its start.
+
+    The wall's speaker plays a moment late, so the listening after an answer can catch the end
+    of it. She then answered herself: asked "what kind of music should I play?" by the wall, she
+    picked Christmas music (2026-12-25). The first word or two may have been misheard."""
+    words = list(re.finditer(r"[a-z0-9']+", heard.lower().replace("\u2019", "'")))
+    own = re.findall(r"[a-z0-9']+", said.lower().replace("\u2019", "'"))
+    for start in range(min(3, len(words))):
+        for count in range(min(len(own), len(words) - start), OWN_WORDS - 1, -1):
+            if [w.group() for w in words[start : start + count]] == own[-count:]:
+                return heard[words[start + count - 1].end():].lstrip(" .,!?;:-\"'")
+    return heard
+
+
 def _without_repeats(rest: str) -> str:
     """`rest` (what came after her name) without the name said again at its start."""
     while True:

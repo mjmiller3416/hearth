@@ -282,6 +282,18 @@ def test_the_tools_run_it(tmp_path: Path) -> None:
     assert [t["name"] for t in turn.tools] == ["tv_power", "tv_status", "tv_power"]
 
 
+def test_play_is_ok_in_max(tmp_path: Path) -> None:
+    fake = FakeTv(on=True)
+    tv = tv_for(fake, tmp_path)
+    fake.app = {"NAME_SPACE": 4, "APP_ID": "128", "MESSAGE": ""}
+    asyncio.run(tv.press("play", 3))
+    assert fake.presses == [(3, 2)]
+    asyncio.run(tv.press("pause"))
+    fake.app = {"NAME_SPACE": 3, "APP_ID": "1", "MESSAGE": ""}
+    asyncio.run(tv.press("play"))
+    assert fake.presses == [(3, 2), (2, 2), (2, 3)]
+
+
 def test_buttons(tmp_path: Path) -> None:
     fake = FakeTv(on=True)
     tv = tv_for(fake, tmp_path)

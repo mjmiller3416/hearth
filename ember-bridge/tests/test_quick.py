@@ -64,6 +64,7 @@ from ember_bridge.quick import Quick
         ("Pause the TV.", Quick("tv", "pause")),
         ("pause the movie", Quick("tv", "pause")),
         ("resume the show", Quick("tv", "play")),
+        ("Play the CD.", Quick("tv", "play")),
         ("turn up the TV", Quick("tv", "volume_up")),
         ("turn the TV volume down", Quick("tv", "volume_down")),
         ("mute the tv", Quick("tv", "mute")),

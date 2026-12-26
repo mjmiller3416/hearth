@@ -308,6 +308,11 @@ BUTTONS: dict[str, tuple[int, int]] = {
 }
 
 
+#: Apps where "play" is the OK button. Max took the play key four times without starting a
+#: paused movie, and OK started it (2026-12-25). OK can also pause, so it is pressed once.
+OK_TO_PLAY = frozenset({"Max"})
+
+
 def tidy_name(text: str) -> str:
     """Lower case, "+" as "plus", no punctuation: the form app aliases are written in."""
     text = (text or "").lower().replace("+", " plus ")
@@ -686,7 +691,10 @@ class Television:
             await self.sleep(SCRUB_SECONDS * count)
             await self._keys(host, token, [BUTTONS["play"]])
         else:
-            await self._keys(host, token, [BUTTONS[button]] * count)
+            pressed = button
+            if button == "play" and await self._current_app(host, token) in OK_TO_PLAY:
+                pressed, count = "ok", 1
+            await self._keys(host, token, [BUTTONS[pressed]] * count)
         self.log.info("tv.button", button=button, times=count)
         return {"tv": name, "pressed": button, "times": count}
 

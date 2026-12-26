@@ -152,6 +152,8 @@ class Bridge:
         #: A puck's recordings while Hearth carries their turns (`Parts.recordings`), shared the
         #: same way: the puck's run puts each in, the turn loop takes it back out.
         self.recordings = RecordingShelf()
+        #: What was last said aloud in each conversation (`Parts.said_aloud`).
+        self.said_aloud: dict[str, tuple[str, float]] = {}
         #: The Voice PE pucks (docs/ember-satellite.md). None unless `satellites` is configured.
         self.satellites: Any = None
         #: Makes the connection to a puck; tests hand in a fake. None: the real ESPHome client.
@@ -263,6 +265,7 @@ class Bridge:
                 self.config, self.hub, self.stt, self.brain, self.voice, self.registry, self.log, self.voices,
                 passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
                 glance=self.faces.glance, look_now=self.faces.look_now, recordings=self.recordings,
+                said_aloud=self.said_aloud,
             )  # fmt: skip
             # Real pucks hear with the speech detector; tests' fake pucks send tones, so a test
             # that hands in its own links (`satellite_links`) hears by loudness alone.
@@ -384,6 +387,7 @@ class Bridge:
                 hush_pucks=self.satellites.hush if self.satellites is not None else None,
                 passed=self.passed, acted=self.acted, usage=self.usage, at_wall=self._at_wall,
                 glance=self.faces.glance, look_now=self.faces.look_now, recordings=self.recordings,
+                said_aloud=self.said_aloud,
             )  # fmt: skip
             await TurnRunner(parts, turn).run()
         finally:

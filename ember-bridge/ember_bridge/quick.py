@@ -139,8 +139,9 @@ _EVERYWHERE = frozenset({"all", "all the", "every", "house", "whole house", "hom
 _NOT_A_ROOM = re.compile(r"\b(?:and|then|but|to|at|in|when|if|timer|minutes?|hours?|percent|red|blue|green|color|bright|dim)\b")
 
 
-#: The living room TV, as speech to text writes it ("TV", "T.V.", "the telly").
-_TV = r"(?:the )?(?:living room )?(?:tv|t v|television|telly)"
+#: The living room TV, as speech to text writes it ("TV", "T.V.", "the telly"; "play the TV"
+#: came out as "play the CD" on 2026-12-25, and there is no CD player).
+_TV = r"(?:the )?(?:living room )?(?:tv|t v|television|telly|cd)"
 _TV_ON_OFF: tuple[re.Pattern[str], ...] = (
     re.compile(rf"(?:turn|switch|shut|put|power) {_ON_OFF} {_TV}"),
     re.compile(rf"(?:turn|switch|shut|put|power) {_TV} {_ON_OFF}"),

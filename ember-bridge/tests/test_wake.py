@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ember_bridge.wake import WAKE_MISHEARINGS, WAKE_WORD, after_name, match_wake, strip_wake
+from ember_bridge.wake import WAKE_MISHEARINGS, WAKE_WORD, after_name, match_wake, strip_wake, without_own_voice
 
 
 def test_the_wake_word_is_one_constant() -> None:
@@ -121,3 +121,23 @@ def test_whether_the_name_is_in_a_recording_the_detector_started() -> None:
     # The detector heard the name; speech to text wrote something else, or only the song.
     assert not has_name("America, America. Stop.") and not has_name("now again pause") and not has_name("")
     assert not has_name("one two three four five six seven Penelope stop"), "too far in to be the name that started it"
+
+
+@pytest.mark.parametrize(
+    ("heard", "said", "left"),
+    [
+        # What the puck heard of the wall on 2026-12-25 and 2026-12-18.
+        ("Spotify. What would you like to hear?", "I can't play a CD, but I can play music from Spotify. What would you like to hear?", ""),
+        ("What kind of music should I play?", "Which song, artist, album, or kind of music should I play?", ""),
+        ("I'm here. What do you need? I need Penelope.", "I\u2019m here. What do you need?", "I need Penelope."),
+        ("Is it the TV or a light that's on? Play Friday.", "Sorry, I'm not sure what you mean. Is it the TV or a light that's on?", "Play Friday."),
+        # People answering her, in some of her words.
+        ("Press OK on TV.", "Do you want me to press OK on the TV, and what should I remove?", "Press OK on TV."),
+        ("the living room lights", "Do you mean the kitchen or the living room lights?", "the living room lights"),
+        ("Christmas music", "What kind of music should I play?", "Christmas music"),
+        ("", "What kind of music should I play?", ""),
+        ("Play some jazz", "", "Play some jazz"),
+    ],
+)
+def test_the_end_of_her_own_answer_is_not_somebody_talking(heard: str, said: str, left: str) -> None:
+    assert without_own_voice(heard, said) == left

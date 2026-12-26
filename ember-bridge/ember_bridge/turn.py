@@ -34,7 +34,7 @@ from .tts import Speaker, VoiceClient
 from .usage import UsageLog
 from .voices import VoiceBook, VoiceError, VoiceMatch
 from .prompt import is_pass, may_be_pass
-from .wake import WAKE_WORD, after_name, has_name, match_wake, strip_wake
+from .wake import WAKE_WORD, after_name, has_name, match_wake, strip_wake, without_own_voice
 
 #: Said when someone says only Ember's name.
 BARE_WAKE_REPLY = "Yes?"
@@ -143,7 +143,14 @@ class Parts:
     look_now: Callable[[], Awaitable[None]] | None = None
     #: A puck's recordings while Hearth carries their turns (one for the whole bridge).
     recordings: RecordingShelf = field(default_factory=RecordingShelf)
+    #: What was last said aloud in each conversation, and when (monotonic): the listening after
+    #: it may catch the end of it (`without_own_voice`).
+    said_aloud: dict[str, tuple[str, float]] = field(default_factory=dict)
 
+
+#: How long after an answer her own words are looked for in a recording (a long answer is still
+#: being played well after the last of it was sent).
+OWN_VOICE_SECONDS = 60.0
 
 #: With the camera's help (2026-12-14: "who am I?" is too short for the voice alone; Lincoln
 #: scored 0.42 and Mitchell 0.42 while the camera had each of them at the wall): the voice's
@@ -507,6 +514,23 @@ class TurnRunner:
             stray = not has_name(transcript)
         else:
             words = strip_wake(transcript)
+            before, at = parts.said_aloud.pop(self.conversation, ("", 0.0)) if audio_turn else ("", 0.0)
+            if before and time.monotonic() - at < OWN_VOICE_SECONDS:
+                left = without_own_voice(words, before)
+                if left != words:
+                    self.log.info("turn.own_voice", chars=len(words), left=len(left))
+                    record["own_voice"] = True
+                    words = left
+                    if not words:
+                        # Only herself: nobody has answered yet, so a question still waits.
+                        if who is not None:
+                            who.cancel()
+                        asked = asks_question(before)
+                        if not asked:
+                            mark_done(parts.acted, self.turn_id)
+                        record.update(words="", outcome="her own voice")
+                        emit({"type": "done", "spoken": False, "expects_reply": asked})
+                        return
         if who is not None:
             match = await who
             if match is None:
@@ -673,6 +697,7 @@ class TurnRunner:
             return
         spoken = await self.speaker.finish()
         self.log.info("turn.reply", chars=len(said), spoken=spoken, refused_tools=len(self.context.refused))
+        self._remember_said(said, spoken)
         record["outcome"] = "answered"
         emit({"type": "done", "spoken": spoken, "expects_reply": asks_question(said)})
 
@@ -733,7 +758,16 @@ class TurnRunner:
         spoken = await self.speaker.finish()
         self.record.update(outcome="answered", reply=text)
         self.log.info("turn.reply", chars=len(text), spoken=spoken, refused_tools=0)
+        self._remember_said(text, spoken)
         self.sender.emit({"type": "done", "spoken": spoken, "expects_reply": False})
+
+    def _remember_said(self, text: str, spoken: bool) -> None:
+        """Keep the last thing said aloud, to know it again when the microphone catches it."""
+        aloud, now = self.parts.said_aloud, time.monotonic()
+        for old in [key for key, (_, at) in aloud.items() if now - at > OWN_VOICE_SECONDS]:
+            del aloud[old]
+        if spoken:
+            aloud[self.conversation] = (text, now)
 
     async def _quiet_ringing(self) -> bool | None:
         """Quiet every timer that is ringing right now. True: one was, and it is quiet. False:

@@ -294,6 +294,21 @@ def test_the_voice_is_not_warmed_for_a_wake_recording_when_that_is_switched_off(
 # seconds she keeps listening after an answer, so it may not be meant for her).
 
 
+def test_she_does_not_answer_her_own_voice(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
+    question = "Which song, artist, album, or kind of music should I play?"
+    brain = FakeBrain(lambda words: reply(question if "music" in words else "Here you go."))
+    with BridgeThread(config, brain=brain, stt=FakeStt()):
+        hub.wait_done(hub.add_turn(text="music please", conversation="c_echo"))
+        echo = hub.add_turn(audio_b64=recording("What kind of music should I play?"), conversation="c_echo")
+        events = hub.wait_done(echo)
+        answer = hub.add_turn(audio_b64=recording("Something slow."), conversation="c_echo")
+        hub.wait_done(answer)
+
+    assert [words for _c, words in brain.asked] == ["music please", "Something slow."]
+    # Nothing shown or said, and she goes on waiting for the answer.
+    assert events == [{"type": "done", "spoken": False, "expects_reply": True}]
+
+
 def test_a_question_the_server_heard_by_name_has_the_name_taken_off(hub: FakeHub, voice: FakeVoice, config: Config) -> None:
     brain = FakeBrain(lambda words: reply("It is four o'clock."))
     with BridgeThread(config, brain=brain, stt=FakeStt()):
