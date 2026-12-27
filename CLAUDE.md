@@ -770,6 +770,15 @@ to filter the family page and the face switch changed nothing visible.
     a second logs `satellite.mic_stalled`. Read those before retraining for
     misses. The firmware has no Wi-Fi signal sensor (`wifi_signal` would need
     a reflash).
+  - **The voice stays loaded** (2026-12-27, Mitchell via Penelope: "if we don't
+    use you for a while... we have to wait for you to wake up"). The voice
+    worker unloads after 30 idle minutes and a reload takes 3 to 10 s, which
+    the first short command after a quiet spell waited for. `keep_voice_ready`
+    (on in the live config) asks it every 10 minutes to stay
+    (`VoiceClient.keep_ready`), but not while the graphics card is short of
+    memory, so big GPU jobs come first. The other wait he feels is the puck's
+    Wi-Fi (`mic_stalled`): it is as common in use as after a quiet spell, and
+    code here can't fix it.
   - **The voice can be changed by asking** (`voice_choices`, names on the
     voice worker separated by commas): "Penelope, change your voice" steps to
     the next and says which one it is; the choice is kept in the bridge's

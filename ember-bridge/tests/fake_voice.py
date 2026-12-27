@@ -36,6 +36,8 @@ class FakeVoice:
         self.mode = "ok"
         self.speaks: list[dict[str, Any]] = []
         self.warms = 0
+        #: False: the model has unloaded after a quiet spell (`/warm` loads it).
+        self.loaded = True
         #: Sentences whose client hung up before the end.
         self.abandoned: list[str] = []
         #: Sentences sent whole.
@@ -86,7 +88,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/health":
-            self._send_json(200, {"status": "ok", "loaded": True, "loading": False, "voices": list(self.fake.voices), "sample_rate": 24000})
+            self._send_json(200, {"status": "ok", "loaded": self.fake.loaded, "loading": False, "voices": list(self.fake.voices), "sample_rate": 24000})
         elif self.path == "/voices":
             self._send_json(200, {"default": "riley", "voices": list(self.fake.voices)})
         else:
@@ -99,6 +101,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/warm"):
             self.fake.warms += 1
+            self.fake.loaded = True
             self._send_json(200, {"warmed_seconds": 0.4, "loading": False})
             return
         if self.path != "/speak":

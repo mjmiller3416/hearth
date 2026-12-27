@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 import ember_bridge.service as service_module
+import ember_bridge.tts as tts_module
 from ember_bridge.config import Config
 from ember_bridge.log import EmberLogger
 from ember_bridge.mcp_server import McpSession
@@ -182,6 +183,56 @@ def test_stopping_makes_sure_the_camera_is_off_while_the_tablet_can_still_be_rea
     with BridgeThread(config, before=swap, brain=FakeBrain(), stt=FakeStt()):
         pass
     assert order == ["camera off", "tablet closed"]
+
+
+@pytest.mark.parametrize(
+    ("loaded", "free", "state", "warms"),
+    [
+        (False, 14_000, "loading", 1),  # unloaded after a quiet spell, and the card is free
+        (True, 5_000, "ready", 1),  # its own memory is already counted out of what is free
+        (False, 8_000, "card busy", 0),  # another job is using the card: don't take it
+        (True, 1_000, "card busy", 0),  # another job wants the card: let the voice unload
+        (True, None, "card busy", 0),  # can't tell: leave it alone
+    ],
+)
+def test_the_voice_is_kept_loaded_unless_the_card_is_wanted(
+    voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch, loaded: bool, free: int | None, state: str, warms: int
+) -> None:
+    async def free_mb() -> int | None:
+        return free
+
+    async def look() -> str:
+        client = tts_module.VoiceClient(config.voice_url, config.voice_token_file, config.voice, EmberLogger())
+        try:
+            return await client.keep_ready()
+        finally:
+            await client.aclose()
+
+    monkeypatch.setattr(tts_module, "gpu_free_mb", free_mb)
+    voice.loaded = loaded
+    assert asyncio.run(look()) == state
+    assert voice.warms == warms
+
+
+def test_the_bridge_loads_the_voice_before_anyone_speaks(
+    hub: FakeHub, voice: FakeVoice, config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first answer after a quiet spell waited 3 to 10 s for the voice (2026-12-27)."""
+    from dataclasses import replace
+
+    async def free_mb() -> int:
+        return 20_000
+
+    monkeypatch.setattr(tts_module, "gpu_free_mb", free_mb)
+    monkeypatch.setattr(service_module, "READY_CHECK_SECONDS", 0.2)
+    voice.loaded = False
+    with BridgeThread(replace(config, keep_voice_ready=True), brain=FakeBrain(), stt=FakeStt()):
+        time.sleep(0.7)
+        assert voice.loaded and voice.warms >= 2  # and it asks again, so it stays loaded
+    voice.warms = 0
+    with BridgeThread(config, brain=FakeBrain(), stt=FakeStt()):
+        time.sleep(0.5)
+    assert voice.warms == 0  # only when the setting is on
 
 
 def test_thinking_labels() -> None:

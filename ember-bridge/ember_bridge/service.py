@@ -27,7 +27,7 @@ from .stt import Transcriber
 from .requests import RequestBox
 from .tools import ToolRegistry
 from .tv import Television
-from .tts import VoiceClient
+from .tts import READY_CHECK_SECONDS, VoiceClient
 from .turn import Hearing, Parts, RecordingShelf, TurnRunner
 from .usage import UsageLog
 from .voices import VoiceBook
@@ -182,6 +182,8 @@ class Bridge:
             asyncio.create_task(self._load_stt(), name="ember-stt-load"),
             asyncio.create_task(self._keep_voices_posted(), name="ember-voices"),
         ]
+        if self.config.keep_voice_ready:
+            self._helpers.append(asyncio.create_task(self._keep_voice_ready(), name="ember-voice-ready"))
         if self.faces.available:
             self._helpers.append(asyncio.create_task(self.faces.run(self._stopping), name="ember-faces"))
         if self.volume.available:
@@ -306,6 +308,16 @@ class Bridge:
         while True:
             await self.hub.post_voices(self.voices.summary())
             await asyncio.sleep(VOICES_POST_SECONDS)
+
+    async def _keep_voice_ready(self) -> None:
+        """Keep the voice loaded between questions, however long the quiet."""
+        before = ""
+        while True:
+            state = await self.voice.keep_ready()
+            if state != before:
+                self.log.info("voice.keep_ready", state=state)
+                before = state
+            await asyncio.sleep(READY_CHECK_SECONDS)
 
     async def _sweep(self) -> None:
         """Drop conversations nobody has used for ten minutes."""

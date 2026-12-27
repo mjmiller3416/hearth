@@ -15,6 +15,7 @@ import asyncio
 import base64
 import json
 import os
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
@@ -25,6 +26,13 @@ from .log import EmberLogger
 
 #: The worker's sample rate (its `X-Sample-Rate` header says the same).
 AUDIO_RATE = 24_000
+#: How often `VoiceClient.keep_ready` looks: well inside the worker's 30 idle minutes.
+READY_CHECK_SECONDS = 600.0
+#: Free graphics memory (MB) needed to load the voice when nobody has asked for it: its own
+#: 8 GB and some to spare, so it never takes a card another job is using.
+READY_LOAD_FREE_MB = 12_000
+#: Under this much free, something else wants the card: a loaded voice is left to unload.
+READY_HOLD_FREE_MB = 3_000
 #: The most PCM in one `audio` event: one second. The hub takes up to about 64 KB.
 MAX_AUDIO_EVENT_BYTES = 48_000
 #: How long to wait for a sentence's first audio before giving up on speech for the turn.
@@ -47,6 +55,25 @@ def longest_seconds(text: str) -> float:
 
 class VoiceError(Exception):
     """The voice worker refused or failed a request."""
+
+
+async def gpu_free_mb() -> int | None:
+    """Free memory on the graphics card in MB, as the driver sees it (Windows' use included,
+    which torch in WSL can't see). None when it can't be read."""
+    command = shutil.which("nvidia-smi") or "/usr/lib/wsl/lib/nvidia-smi"  # not on a service's PATH
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            command, "--query-gpu=memory.free", "--format=csv,noheader,nounits",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+        out, _ = await asyncio.wait_for(process.communicate(), 10.0)
+        return int(out.split()[0])
+    except (OSError, ValueError, IndexError, asyncio.TimeoutError):
+        return None
+    finally:
+        if process is not None and process.returncode is None:
+            process.kill()
 
 
 class VoiceClient:
@@ -148,6 +175,24 @@ class VoiceClient:
         except (httpx.HTTPError, ValueError, VoiceError) as exc:
             self.log.warning("voice.unreachable", why=type(exc).__name__)
             return None
+
+    async def keep_ready(self) -> str:
+        """Keep the worker's model loaded through quiet hours, unless the card is wanted.
+
+        The worker unloads after 30 idle minutes and takes 3 to 10 seconds to load again, which
+        the first short command after a quiet spell had to wait for (2026-12-27). A `/warm`
+        counts as use. Returns what was done: "ready", "loading", "card busy" or "unreachable".
+        """
+        try:
+            loaded = bool((await self.health()).get("loaded", True))
+        except VoiceError:
+            return "unreachable"
+        free = await gpu_free_mb()
+        if free is None or free < (READY_HOLD_FREE_MB if loaded else READY_LOAD_FREE_MB):
+            return "card busy"
+        if await self.warm() is None:
+            return "unreachable"
+        return "ready" if loaded else "loading"
 
     @asynccontextmanager
     async def stream(self, text: str) -> AsyncIterator[AsyncIterator[bytes]]:

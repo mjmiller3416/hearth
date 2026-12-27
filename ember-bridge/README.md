@@ -109,6 +109,7 @@ keys. Every key is optional except `bridge_token`. Restart the service after a c
 | `claude_command` | `~/.local/bin/claude` | The Claude Code CLI. |
 | `stt_threads` | `8` | CPU threads for speech to text. More was slower on this machine. |
 | `warm_on_wake` | `true` | Ask the voice worker to load its model as soon as any recording arrives from a listening screen, even one that turns out not to be for Ember. Keeps the first spoken answer quick, at the cost of keeping about 8 GB of GPU memory in use while people are talking near a listening screen. Set `false` to load it only once Ember has been addressed. |
+| `keep_voice_ready` | `false` | `true`: every 10 minutes, ask the voice worker to stay loaded, so the first answer after a quiet spell isn't 3 to 10 seconds late (it unloads after 30 idle minutes). Holds about 8 GB of GPU memory. It won't load the voice with under 12 GB free, and lets a loaded one go with under 3 GB free. Journal: `voice.keep_ready`. On in the live config since 2026-12-27. |
 | `log_level` | `info` | `debug` also logs the words. |
 | `voices_dir` | `~/.local/share/hearth-ember/voices` | Each person's voice recordings and fingerprint. See Who is speaking. |
 | `speaker_model` | `~/.local/share/hearth-ember/models/wespeaker_en_voxceleb_resnet34_LM.onnx` | The fingerprint model (`python -m ember_bridge voice-model`). |

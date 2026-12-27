@@ -120,6 +120,10 @@ class Config:
     #: Ask the voice worker to load its model as soon as a wake-listening recording arrives,
     #: before knowing whether it was for Ember. False: only once the wake word was heard.
     warm_on_wake: bool = True
+    #: Keep the voice worker's model loaded through quiet hours too, so the first answer after
+    #: one doesn't wait for it (`VoiceClient.keep_ready`). Holds about 8 GB of the graphics
+    #: card, and lets go while another job needs it.
+    keep_voice_ready: bool = False
     #: debug, info, warning or error. Debug writes what was said and answered to the journal.
     log_level: str = "info"
 
