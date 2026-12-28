@@ -302,6 +302,31 @@ def test_a_problem_told_to_her_lands_in_the_request_box(real: Real) -> None:
     assert events[0]["type"] == "heard"
 
 
+def test_a_mode_with_no_room_is_the_walls_own_mode(real: Real) -> None:
+    """ "Put the lights in work mode" goes to Claude (no room was named): she uses the family's
+    mode, not levels of her own (until 2026-12-28: 4000 K at 85, 90 or 100%, or 6500 K)."""
+    from test_govee import FakeGovee, client_for, light
+
+    bridge = real.running.bridge
+    assert bridge is not None
+    before, fake = bridge.registry.govee, FakeGovee([light("Living room light", "LR:01"), light("Kitchen 1", "KI:01")])
+    bridge.registry.govee = client_for(fake)
+    try:
+        asyncio.run_coroutine_threadsafe(bridge.registry.refresh_lights(), real.running.loop).result(10)  # type: ignore[arg-type]
+        for label, words, percent in (("mode", "put the lights into work mode", 100), ("mode: 60%", "put the lights in work mode at 60 percent", 60)):
+            start = len(fake.controls())
+            _turn, events = real.turn(label, text=words, conversation=f"c_e2e_{percent}")
+            assert events[-1]["type"] == "done", events[-1]
+            sent = {(c["device"], c["capability"]["instance"], c["capability"]["value"]) for c in fake.controls()[start:]}
+            assert sent == {
+                (device, instance, value)
+                for device in ("LR:01", "KI:01")
+                for instance, value in (("powerSwitch", 1), ("brightness", percent), ("colorTemperatureK", 5000))
+            }, real.hub.said(_turn)
+    finally:
+        bridge.registry.govee = before
+
+
 def test_the_tool_set_is_closed(real: Real) -> None:
     """The proof that Ember can use the bridge's tools and the two web tools, and nothing else.
 

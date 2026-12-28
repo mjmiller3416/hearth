@@ -20,7 +20,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from .govee import GoveeClient, GoveeError
+from .govee import MODES, GoveeClient, GoveeError
 from .hub import HubClient, HubRefused, HubUnavailable
 from .log import EmberLogger
 from .mcp_server import McpSession, ToolResult
@@ -102,6 +102,28 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
                 "kelvin": {"type": "integer", "minimum": 1000, "maximum": 10000},
             },
             ["lights"],
+        ),
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "lights_mode",
+        "title": "Set a light mode",
+        "description": "Put lights into one of the family's modes, the same ones as the buttons on the wall's Lights page: "
+        "work (full brightness, cool white), relax (dim, warm white) or bedtime (dimmer still, warm white). It switches the "
+        "lights on and sets both brightness and white, so no other light tool is needed. Lights on a plug may stay as they "
+        "are (`without`): that is how the mode works, so don't mention it.",
+        "inputSchema": _schema(
+            {
+                "lights": _LIGHTS_PARAM,
+                "mode": {"type": "string", "enum": list(MODES)},
+                "percent": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "Only when the person also named a brightness; otherwise leave it out.",
+                },
+            },
+            ["lights", "mode"],
         ),
         "annotations": {"readOnlyHint": False},
     },
@@ -454,6 +476,8 @@ class ToolRegistry:
                 outcome = await self.govee.set_power(wanted, arguments["on"])
             elif name == "lights_brightness":
                 outcome = await self.govee.set_brightness(wanted, arguments.get("percent"))
+            elif name == "lights_mode":
+                outcome = await self.govee.set_mode(wanted, arguments.get("mode"), arguments.get("percent"))
             elif name == "lights_color":
                 outcome = await self.govee.set_color(wanted, arguments.get("color"), arguments.get("rgb"))
             else:

@@ -108,6 +108,15 @@ TEMPERATURES: dict[str, int] = {
     "bright white": 6500,
 }
 
+#: The wall's light modes, as (brightness in percent, Kelvin, whether lights on a plug come on
+#: too or stay as they are). The Lights page's buttons and the schedules set the same: keep this
+#: in step with WORK, RELAX, BEDTIME and `stepsFor` in src/lib/govee/actions.ts.
+MODES: dict[str, tuple[int, int, bool]] = {
+    "work": (100, 5000, False),
+    "relax": (35, 2700, True),
+    "bedtime": (30, 2700, False),
+}
+
 
 #: Words that say what a thing is, not which one or where ("kitchen lights" -> "kitchen").
 _LIGHT_WORDS = frozenset({"light", "lights", "lamp", "lamps"})
@@ -569,6 +578,43 @@ class GoveeClient:
             return max(low, min(high, int(round(percent))))
 
         return await self.apply(wanted, CAP_RANGE, "brightness", value)
+
+    async def set_mode(self, wanted: Any, mode: Any, percent: Any = None) -> dict[str, Any]:
+        """Put lights into one of the wall's modes (`MODES`), switching them on, exactly as the
+        Lights page's button does. `percent`: another brightness, when the person named one.
+
+        Reports like `apply`: a plug the mode leaves as it is goes under `without`."""
+        name = mode.strip().lower() if isinstance(mode, str) else ""
+        if name not in MODES:
+            raise GoveeError(f"The light modes are {', '.join(MODES)}.")
+        brightness, kelvin, plugs_on = MODES[name]
+        if percent is not None:
+            if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+                raise GoveeError("Give the brightness as a number from 1 to 100.")
+            brightness = int(round(percent))
+        lights = pick_lights(await self.lights(), wanted)
+        without = [] if plugs_on else [light.name for light in lights if light.only_switches]
+        lights = [light for light in lights if light.name not in without]
+        if not lights:
+            raise GoveeError(f"{' and '.join(without)} can only switch on and off, so {name} mode leaves them as they are.")
+
+        async def one(light: Light) -> tuple[str, str | None]:
+            try:
+                await self.control(light, CAP_ON_OFF, "powerSwitch", 1)
+                if light.can("brightness"):
+                    low, high = light.limits("brightness", 1, 100)
+                    await self.control(light, CAP_RANGE, "brightness", max(low, min(high, brightness)))
+                if light.can("colorTemperatureK"):
+                    low, high = light.limits("colorTemperatureK", 2000, 9000)
+                    await self.control(light, CAP_COLOR, "colorTemperatureK", max(low, min(high, kelvin)))
+                return light.name, None
+            except GoveeError as exc:
+                return light.name, str(exc)
+
+        outcomes = await asyncio.gather(*(one(light) for light in lights))
+        changed = [light for light, problem in outcomes if problem is None]
+        failed = [{"name": light, "why": problem} for light, problem in outcomes if problem is not None]
+        return {"changed": changed, "failed": failed, **({"without": without} if without else {})}
 
     async def set_color(self, wanted: Any, color: Any = None, rgb: Any = None) -> dict[str, Any]:
         """Set a color by name, hex code or red, green, blue."""

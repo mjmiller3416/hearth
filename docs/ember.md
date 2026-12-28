@@ -250,7 +250,8 @@ an MCP tool: voice data never goes to ChatGPT.
 1. **Hearth's** (through the hub): calendar, chores, meals, shopping, school,
    weather, timers.
 2. **Lights** (in the bridge, Govee's developer API): list, on/off, brightness,
-   color, color temperature. Needs `govee_api_key` in the bridge's config;
+   color, color temperature, and the wall's work, relax and bedtime modes
+   (`lights_mode`). Needs `govee_api_key` in the bridge's config;
    without it the tools answer that the lights aren't set up. Lights on a
    smart plug named as lights (the Christmas lights) are listed too, on and
    off only. A light's exact name picks it alone; a room picks every light

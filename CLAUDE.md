@@ -1023,6 +1023,13 @@ to filter the family page and the face switch changed nothing visible.
   top row is three kinds: power (one "All on | All off", each half sends what
   it says), the modes (bigger, the active one white with a check), Schedules
   (a quiet link).
+- **The modes by voice** (2026-12-28, Mitchell via Penelope: "not in work mode").
+  Penelope sets Work, Relax and Bedtime herself (`lights_mode`, `MODES` in the
+  bridge's `govee.py`, a copy of the levels in `actions.ts`; a bridge test fails
+  when they differ). Until then the prompt had Claude make up levels for "work
+  mode", different each time (4000 K at 85-100%, or 6500 K). "Set the <room>
+  light to work mode" is a quick command; "the lights" with no room is Claude's.
+  Dance party is still only on the wall.
 - **What the 2026-12-13 review changed in the lights** (each was a real fault):
   the corner switch sends `on`/`off`, what its label says, never `toggle`
   (the label is from the cache, a toggle is decided from a fresh read, so a

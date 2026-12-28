@@ -127,6 +127,12 @@ _LIGHTS_SHADE = re.compile(
     rf"(?:set|turn|put|make|change) {_WHICH}(?: color)?(?: to| on)? "
     rf"(?P<shade>{'|'.join(sorted({*TEMPERATURES, *COLORS}, key=len, reverse=True))})"
 )
+#: "Set the living room light to work mode", "put the kitchen lights in relax mode": the wall's
+#: own modes (`govee.MODES`).
+_LIGHTS_MODE = re.compile(
+    rf"(?:set|turn|put|make|change|switch) {_WHICH}(?: back)?(?: to| in| into| on)? (?:the |a )?"
+    r"(?P<mode>work|relax|bed ?time)(?: mode)?"
+)
 #: "What's playing", "what song is this", "who sings this song".
 _PLAYING = re.compile(
     r"(?:what(?:'?s| is) (?:playing|this song|this song called|the name of this song|the song|this music)(?: on spotify| at the moment)?|"
@@ -184,7 +190,8 @@ class Quick:
     `kind`: "music" (`action`: pause, resume, next, previous), "volume" (`action`: louder,
     quieter, set with `value` 0 to 100), "lights" (`on`, and `lights`: the words said for
     them, such as ("kitchen lights",), or ("all",); `action` "brightness" with `value` 1 to
-    100, or "shade" with `target`, a white or a color, when it isn't on or off), "playing"
+    100, "shade" with `target`, a white or a color, or "mode" with `target`, one of
+    `govee.MODES`, when it isn't on or off), "playing"
     (what song this is), "tv" (`action`: power with `on`; a
     button of `tv.BUTTONS`; app or input with `target`, its name as said), "time", "date", or
     "nothing" (the person took it back).
@@ -293,6 +300,10 @@ def match(words: str) -> Quick | None:
     if found:
         which = _which_lights(found)
         return Quick("lights", "shade", target=found.group("shade"), lights=which) if which else None
+    found = _LIGHTS_MODE.fullmatch(text)
+    if found:
+        which = _which_lights(found)
+        return Quick("lights", "mode", target=found.group("mode").replace(" ", ""), lights=which) if which else None
     if _PLAYING.fullmatch(text):
         return Quick("playing")
     return None

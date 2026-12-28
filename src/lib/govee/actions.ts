@@ -500,7 +500,9 @@ export async function changeLights(body: unknown): Promise<ActionResult> {
 
 // ── Modes, all on/off and the whole-house switch ────────────────────────────
 
-/** The levels each mode sets. Whites are clamped to each light's own range. */
+/** The levels each mode sets. Whites are clamped to each light's own range.
+ *  Penelope sets the same by voice: keep MODES in ember-bridge/ember_bridge/govee.py in step
+ *  (its tests compare the two). */
 const WORK = { brightness: 100, kelvin: 5000 };
 const RELAX = { brightness: 35, kelvin: 2700 };
 /** Relax's warm white, a little dimmer (Mitchell asked for 30%, 2026-12-14). */

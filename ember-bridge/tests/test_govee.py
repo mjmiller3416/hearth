@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -16,6 +17,7 @@ import pytest
 
 from ember_bridge import govee
 from ember_bridge.govee import (
+    MODES,
     NOT_SET_UP,
     GoveeClient,
     GoveeError,
@@ -431,6 +433,7 @@ def test_without_a_key_every_light_tool_says_how_to_set_the_lights_up() -> None:
         "lights_brightness": {"lights": ["all"], "percent": 50},
         "lights_color": {"lights": ["all"], "color": "red"},
         "lights_color_temperature": {"lights": ["all"], "preset": "warm"},
+        "lights_mode": {"lights": ["all"], "mode": "work"},
     }
     assert set(samples) == {tool["name"] for tool in LIGHT_TOOLS}
     for name, arguments in samples.items():
@@ -438,6 +441,44 @@ def test_without_a_key_every_light_tool_says_how_to_set_the_lights_up() -> None:
         assert result.is_error and result.text == NOT_SET_UP, name
     assert "Apply for API Key" in NOT_SET_UP and "Govee Home app" in NOT_SET_UP
     assert fake.requests == []  # nothing was sent to Govee
+
+
+def test_the_modes_are_the_walls_own() -> None:
+    """The same levels as the Lights page's buttons (WORK, RELAX, BEDTIME in actions.ts)."""
+    actions = (Path(__file__).parents[2] / "src/lib/govee/actions.ts").read_text(encoding="utf-8")
+    for mode, (brightness, kelvin, _plugs) in MODES.items():
+        assert f"const {mode.upper()} = {{ brightness: {brightness}, kelvin: {kelvin} }};" in actions, mode
+
+
+def test_a_mode_switches_on_and_sets_brightness_and_white() -> None:
+    plug = {
+        "sku": "H5083", "device": "PL:01", "deviceName": "Christmas Lights", "type": "devices.types.socket",
+        "capabilities": [capability("on_off", "powerSwitch")],
+    }  # fmt: skip
+
+    def run(mode: str, lights: list[str], **more: Any) -> tuple[Any, dict[str, list[tuple[str, int]]]]:
+        fake = FakeGovee([light("Living room light", "LR:01"), light("Den Lamp", "DE:01", color=False), plug])
+        registry = ToolRegistry(NoHub(), client_for(fake), LOG)  # type: ignore[arg-type]
+        result = call(registry, "lights_mode", {"lights": lights, "mode": mode, **more})
+        sent: dict[str, list[tuple[str, int]]] = {}
+        for one in fake.controls():
+            sent.setdefault(one["device"], []).append((one["capability"]["instance"], one["capability"]["value"]))
+        return result, sent
+
+    result, sent = run("work", ["Living room light"])
+    assert not result.is_error
+    assert sent == {"LR:01": [("powerSwitch", 1), ("brightness", 100), ("colorTemperatureK", 5000)]}
+    # The whole house: work leaves the plug alone, and a lamp without whites is still lit.
+    result, sent = run("work", ["all"])
+    assert json.loads(result.text) == {"changed": ["Living room light", "Den Lamp"], "failed": [], "without": ["Christmas Lights"]}
+    assert "PL:01" not in sent and sent["DE:01"] == [("powerSwitch", 1), ("brightness", 100)]
+    # Relax switches the plug on, as the wall's button does; a brightness said with it wins.
+    result, sent = run("relax", ["all"], percent=30)
+    assert sent["PL:01"] == [("powerSwitch", 1)] and sent["LR:01"][1:] == [("brightness", 30), ("colorTemperatureK", 2700)]
+    result, sent = run("work", ["Christmas Lights"])
+    assert result.is_error and sent == {}
+    result, sent = run("party", ["all"])
+    assert result.is_error and "work, relax, bedtime" in result.text and sent == {}
 
 
 def test_light_tools_end_to_end_through_the_registry() -> None:

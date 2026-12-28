@@ -847,6 +847,8 @@ class TurnRunner:
                 which = {"lights": list(command.lights)}
                 if command.action == "brightness":
                     result = await registry.run(context, "lights_brightness", {**which, "percent": command.value})
+                elif command.action == "mode":
+                    result = await registry.run(context, "lights_mode", {**which, "mode": command.target})
                 elif command.action == "shade" and command.target in TEMPERATURES:
                     result = await registry.run(context, "lights_color_temperature", {**which, "preset": command.target})
                 elif command.action == "shade":
