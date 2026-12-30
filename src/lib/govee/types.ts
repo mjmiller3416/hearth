@@ -48,12 +48,70 @@ export type LightMode = "work" | "relax" | "bedtime" | "party";
 /** What a schedule (or the page) can do: a mode, or every light on or off. */
 export type LightAction = LightMode | "on" | "off";
 
-export const MODES: { mode: LightMode; label: string; hint: string }[] = [
-  { mode: "work", label: "Work", hint: "Bright, cool white" },
-  { mode: "relax", label: "Relax", hint: "Dim, warm white" },
-  { mode: "bedtime", label: "Bedtime", hint: "Dimmer still, warm white" },
-  { mode: "party", label: "Dance party", hint: "Govee's moving colors" },
+export const MODES: { mode: LightMode; label: string }[] = [
+  { mode: "work", label: "Work" },
+  { mode: "relax", label: "Relax" },
+  { mode: "bedtime", label: "Bedtime" },
+  { mode: "party", label: "Dance party" },
 ];
+
+export function isLightMode(v: unknown): v is LightMode {
+  return MODES.some((m) => m.mode === v);
+}
+
+/** What a mode does to one light. A light that can't show part of it skips that part. */
+export interface LightSetting {
+  /** Switch it on, switch it off, or leave it however it is. */
+  power: "on" | "off" | "leave";
+  /** 1 to 100. Kept while the light is off in this mode, so turning it back on finds it. */
+  brightness: number;
+  /** The white it shows, in Kelvin; or null when it shows a color. */
+  kelvin: number | null;
+  /** The color it shows; or null when it shows a white. */
+  rgb: [number, number, number] | null;
+}
+
+/**
+ * What a mode does to the whole house. A light with nothing of its own (one
+ * added later, too) gets `everywhere`, or `plugs` when all it can do is switch.
+ * The dance party uses only the on/off part: its colors are Govee's own scene.
+ */
+export interface ModeSetup {
+  everywhere: LightSetting;
+  plugs: LightSetting["power"];
+  /** Settings of single lights, by LightView.id. */
+  lights: Record<string, LightSetting>;
+}
+
+const usual = (brightness: number, kelvin: number, plugs: ModeSetup["plugs"]): ModeSetup => ({
+  everywhere: { power: "on", brightness, kelvin, rgb: null },
+  plugs,
+  lights: {},
+});
+
+/**
+ * The modes until someone changes them on the Lights page. Relax and the party
+ * switch the Christmas lights on; work and bedtime leave them. Bedtime is 30%
+ * because Mitchell asked for that (2026-12-14). Penelope falls back on the same
+ * when Hearth can't be asked: keep MODES in ember-bridge/ember_bridge/govee.py
+ * in step (its tests compare the two).
+ */
+export const USUAL_MODES: Record<LightMode, ModeSetup> = {
+  work: usual(100, 5000, "leave"),
+  relax: usual(35, 2700, "on"),
+  bedtime: usual(30, 2700, "leave"),
+  party: usual(100, 2700, "on"),
+};
+
+/** What `setup` does to one light. */
+export function settingFor(setup: ModeSetup, light: { id: string; plug: boolean }): LightSetting {
+  return setup.lights[light.id] ?? (light.plug ? { ...setup.everywhere, power: setup.plugs } : setup.everywhere);
+}
+
+/** GET and PUT /api/lights/modes. */
+export interface LightModesPayload {
+  modes: Record<LightMode, ModeSetup>;
+}
 
 export const ACTION_LABELS: Record<LightAction, string> = {
   on: "All on",

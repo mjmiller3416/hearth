@@ -1,11 +1,21 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Minus, Plus, Trash2 } from "lucide-react";
+import { Minus, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useLightSchedules } from "@/hooks/useHub";
 import { Button, Segmented, Toggle } from "@/components/ui/Button";
 import { Sheet, SheetBody, SheetFooter, SheetHeader } from "@/components/ui/Sheet";
-import { ACTION_LABELS, clockLabel, daysLabel, type LightAction, type LightSchedule } from "@/lib/govee/types";
+import {
+  ACTION_LABELS,
+  clockLabel,
+  daysLabel,
+  isLightMode,
+  type LightAction,
+  type LightMode,
+  type LightSchedule,
+  type LightView,
+} from "@/lib/govee/types";
+import { LightModes } from "./LightModes";
 
 // The lights' schedules, in a sheet from the Lights page: the list on the
 // left, the one being made or changed on the right. The server runs them
@@ -33,10 +43,12 @@ function whereLabel(rooms: string[] | "all"): string {
   return rooms === "all" ? "Whole house" : rooms.join(", ");
 }
 
-export function LightSchedules({ rooms, onClose }: { rooms: string[]; onClose: () => void }) {
+export function LightSchedules({ rooms, lights, onClose }: { rooms: string[]; lights: LightView[]; onClose: () => void }) {
   const { state, schedules, save, error } = useLightSchedules(true);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
+  /** The mode being changed, in its own sheet; the schedule being made waits here meanwhile. */
+  const [mode, setMode] = useState<LightMode | null>(null);
 
   const commit = async (next: LightSchedule[]) => {
     setSaving(true);
@@ -55,6 +67,8 @@ export function LightSchedules({ rooms, onClose }: { rooms: string[]; onClose: (
     next.sort((a, b) => a.at.localeCompare(b.at));
     if (await commit(next)) setDraft(null);
   };
+
+  if (mode) return <LightModes lights={lights} start={mode} backLabel="Back to the schedules" onClose={() => setMode(null)} />;
 
   return (
     <Sheet label="Light schedules" onClose={onClose} size="xl">
@@ -98,7 +112,7 @@ export function LightSchedules({ rooms, onClose }: { rooms: string[]; onClose: (
           </div>
 
           {draft ? (
-            <Editor draft={draft} rooms={rooms} onChange={setDraft} />
+            <Editor draft={draft} rooms={rooms} onChange={setDraft} onChangeMode={setMode} />
           ) : (
             <p className="hidden self-center text-center text-body text-fg-soft wide:block">Tap a schedule to change it.</p>
           )}
@@ -132,7 +146,18 @@ export function LightSchedules({ rooms, onClose }: { rooms: string[]; onClose: (
 }
 
 /** The schedule being made or changed: time, days, what, where. */
-function Editor({ draft, rooms, onChange }: { draft: Draft; rooms: string[]; onChange: (d: Draft) => void }) {
+function Editor({
+  draft,
+  rooms,
+  onChange,
+  onChangeMode,
+}: {
+  draft: Draft;
+  rooms: string[];
+  onChange: (d: Draft) => void;
+  onChangeMode: (mode: LightMode) => void;
+}) {
+  const { action } = draft;
   const [h, m] = draft.at.split(":").map(Number);
   const pm = h >= 12;
   const hour12 = h % 12 === 0 ? 12 : h % 12;
@@ -194,6 +219,16 @@ function Editor({ draft, rooms, onChange }: { draft: Draft; rooms: string[]; onC
               {SCHEDULE_LABELS[a]}
             </Chip>
           ))}
+          {isLightMode(action) && (
+            <button
+              type="button"
+              onClick={() => onChangeMode(action)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-full px-2 text-small font-semibold text-fg-soft underline underline-offset-4 active:text-fg"
+            >
+              <SlidersHorizontal className="size-5" aria-hidden />
+              Change what {ACTION_LABELS[action]} does
+            </button>
+          )}
         </div>
       </Row>
 

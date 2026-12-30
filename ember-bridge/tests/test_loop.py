@@ -744,7 +744,7 @@ class StubLights:
         self.asked.append((list(wanted), percent))
         return {"changed": ["Kitchen 1"], "failed": [], "without": ["Christmas Lights"]}
 
-    async def set_mode(self, wanted: Any, mode: Any, percent: Any = None) -> dict[str, Any]:
+    async def set_mode(self, wanted: Any, mode: Any, percent: Any = None, setup: Any = None) -> dict[str, Any]:
         self.asked.append((list(wanted), mode))
         return {"changed": ["Kitchen 1"], "failed": [], "without": ["Christmas Lights"]}
 

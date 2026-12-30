@@ -31,6 +31,7 @@ from ember_bridge.govee import (
     room_of,
     state_request,
 )
+from ember_bridge.hub import HubUnavailable
 from ember_bridge.log import EmberLogger
 from ember_bridge.mcp_server import McpSession
 from ember_bridge.tools import LIGHT_TOOLS, ToolRegistry, TurnContext
@@ -415,8 +416,16 @@ def test_bursts_are_slowed_to_govees_limits() -> None:
 
 
 class NoHub:
+    #: What the family set the modes to do, an error to raise, or None (an older Hearth).
+    modes: Any = None
+
     async def list_tools(self) -> list[dict[str, Any]]:
         return []
+
+    async def light_modes(self) -> dict[str, Any] | None:
+        if isinstance(self.modes, Exception):
+            raise self.modes
+        return self.modes
 
 
 def call(registry: ToolRegistry, name: str, arguments: dict[str, Any]) -> Any:
@@ -444,10 +453,59 @@ def test_without_a_key_every_light_tool_says_how_to_set_the_lights_up() -> None:
 
 
 def test_the_modes_are_the_walls_own() -> None:
-    """The same levels as the Lights page's buttons (WORK, RELAX, BEDTIME in actions.ts)."""
-    actions = (Path(__file__).parents[2] / "src/lib/govee/actions.ts").read_text(encoding="utf-8")
-    for mode, (brightness, kelvin, _plugs) in MODES.items():
-        assert f"const {mode.upper()} = {{ brightness: {brightness}, kelvin: {kelvin} }};" in actions, mode
+    """The same usual levels as the Lights page's buttons (USUAL_MODES in types.ts)."""
+    types = (Path(__file__).parents[2] / "src/lib/govee/types.ts").read_text(encoding="utf-8")
+    for mode, (brightness, kelvin, plugs) in MODES.items():
+        assert f'{mode}: usual({brightness}, {kelvin}, "{"on" if plugs else "leave"}")' in types, mode
+
+
+def test_a_mode_does_what_the_family_set_it_to() -> None:
+    """On, off or left alone, brightness, white or color, light by light, as Hearth says."""
+
+    def setting(power: str, brightness: int = 50, kelvin: int | None = 3500, rgb: list[int] | None = None) -> dict[str, Any]:
+        return {"power": power, "brightness": brightness, "kelvin": kelvin, "rgb": rgb}
+
+    plug = {
+        "sku": "H5083", "device": "PL:01", "deviceName": "Christmas Lights", "type": "devices.types.socket",
+        "capabilities": [capability("on_off", "powerSwitch")],
+    }  # fmt: skip
+    relax = {
+        "everywhere": setting("on"),
+        "plugs": "off",
+        "lights": {"DE:01": setting("off"), "HA:01": setting("leave"), "BE:01": setting("on", 12, None, [255, 0, 0])},
+    }
+    fake = FakeGovee([light("Kitchen", "KI:01"), light("Den", "DE:01"), light("Hallway", "HA:01"), light("Bedroom", "BE:01"), plug])
+    hub = NoHub()
+    registry = ToolRegistry(hub, client_for(fake), LOG)  # type: ignore[arg-type]
+
+    def run(lights: list[str], **more: Any) -> tuple[Any, dict[str, list[tuple[str, int]]]]:
+        before = len(fake.controls())
+        result = call(registry, "lights_mode", {"lights": lights, "mode": "relax", **more})
+        sent: dict[str, list[tuple[str, int]]] = {}
+        for one in fake.controls()[before:]:
+            sent.setdefault(one["device"], []).append((one["capability"]["instance"], one["capability"]["value"]))
+        return result, sent
+
+    hub.modes = {"relax": relax}
+    result, sent = run(["all"])
+    assert sent == {
+        "KI:01": [("powerSwitch", 1), ("brightness", 50), ("colorTemperatureK", 3500)],
+        "DE:01": [("powerSwitch", 0)],
+        "BE:01": [("powerSwitch", 1), ("brightness", 12), ("colorRgb", 0xFF0000)],
+        "PL:01": [("powerSwitch", 0)],
+    }
+    told = json.loads(result.text)
+    assert told["off"] == ["Den", "Christmas Lights"] and told["without"] == ["Hallway"] and not result.is_error
+    # Hearth restarting: what it last said still holds. Only the light left alone: say so.
+    hub.modes = HubUnavailable("ConnectError")
+    assert run(["kitchen"], percent=20)[1] == {"KI:01": [("powerSwitch", 1), ("brightness", 20), ("colorTemperatureK", 3500)]}
+    result, sent = run(["hallway"])
+    assert result.is_error and sent == {}
+    # Never reached at all: the usual levels.
+    lost = NoHub()
+    lost.modes = HubUnavailable("ConnectError")
+    registry = ToolRegistry(lost, client_for(fake), LOG)  # type: ignore[arg-type]
+    assert run(["kitchen"])[1] == {"KI:01": [("powerSwitch", 1), ("brightness", 35), ("colorTemperatureK", 2700)]}
 
 
 def test_a_mode_switches_on_and_sets_brightness_and_white() -> None:

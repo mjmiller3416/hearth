@@ -30,6 +30,8 @@ import type { PhotosPayload } from "@/lib/photos/types";
 import type { WeatherPayload } from "@/lib/weather/types";
 import type {
   LightAction,
+  LightMode,
+  LightModesPayload,
   LightSchedule,
   LightSchedulesPayload,
   LightsChange,
@@ -37,6 +39,7 @@ import type {
   LightsModeRequest,
   LightsPayload,
   LightView,
+  ModeSetup,
 } from "@/lib/govee/types";
 import type { VolumePayload, VolumeSchedule } from "@/lib/volume/types";
 
@@ -1082,6 +1085,36 @@ export function useLightSchedules(enabled: boolean) {
     [refetch],
   );
   return { state, schedules: state.data?.schedules ?? [], save, error };
+}
+
+/** What each light mode does (null until read), and saving one mode (`null`: back to the usual). */
+export function useLightModes() {
+  const fetcher = useCallback(() => getJson<LightModesPayload>("/api/lights/modes"), []);
+  const state = useUpstream<LightModesPayload>(fetcher, { enabled: true, intervalMs: 5 * 60_000 });
+  const { refetch } = state;
+  const [error, setError] = useState<string | null>(null);
+  const save = useCallback(
+    async (mode: LightMode, setup: ModeSetup | null): Promise<boolean> => {
+      setError(null);
+      try {
+        const res = await fetch("/api/lights/modes", { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ mode, setup }) });
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (!res.ok) {
+          setError(body?.error ?? "Couldn't save that just now.");
+          return false;
+        }
+      } catch {
+        setError("Couldn't reach Hearth just now.");
+        return false;
+      }
+      await refetch();
+      // The page's modes: a changed one is no longer the one the house is in.
+      window.dispatchEvent(new Event(LIGHTS_CHANGED_EVENT_FOR_PAGE));
+      return true;
+    },
+    [refetch],
+  );
+  return { modes: state.data?.modes ?? null, loading: state.isLoading, save, error };
 }
 
 /**

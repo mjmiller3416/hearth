@@ -3,15 +3,12 @@
 import { useMemo, useRef, useState } from "react";
 import {
   AlarmClock,
-  Briefcase,
   Check,
   ChevronLeft,
   ChevronRight,
   Lightbulb,
   LightbulbOff,
-  Moon,
-  PartyPopper,
-  Sofa,
+  SlidersHorizontal,
   WifiOff,
   X,
   type LucideIcon,
@@ -25,12 +22,12 @@ import {
   kelvinToRgb,
   MODES,
   onlySwitches,
-  shortName,
   shownColor,
-  type LightMode,
   type LightsChange,
   type LightView,
 } from "@/lib/govee/types";
+import { bulbLabel, COLORS, css, isLight, MODE_LOOK, rooms, Swatch, WHITES, type RGB } from "./LightControls";
+import { LightModes } from "./LightModes";
 import { LightSchedules } from "./LightSchedules";
 
 // The Lights page: the household's Govee lights, one card per room, all of
@@ -43,7 +40,7 @@ import { LightSchedules } from "./LightSchedules";
 // Along the top, three different kinds of thing that look different
 // (handoff 2026-12-14): power for the whole house (one "All on | All off"
 // control), the modes (Work, Relax, Bedtime, Dance party: bigger buttons, the active one
-// filled and checked) and Schedules (a quiet link: it opens a sheet).
+// filled and checked), and Change modes and Schedules (quiet links: each opens a sheet).
 //
 // Every card is compact: the room's name and switch, how bright it is, and a
 // "Colors" button that opens the room's sheet. A lit room glows in its color;
@@ -53,62 +50,14 @@ import { LightSchedules } from "./LightSchedules";
 
 type Patch = Omit<LightsChange, "lights">;
 type Change = (targets: LightView[], patch: Patch) => Promise<void>;
-type RGB = [number, number, number];
-
-/** Shades of white, in Kelvin. Each light keeps a white inside its own range. */
-const WHITES: { label: string; kelvin: number }[] = [
-  { label: "Warm", kelvin: 2700 },
-  { label: "Soft", kelvin: 3500 },
-  { label: "Neutral", kelvin: 4500 },
-  { label: "Day", kelvin: 6500 },
-];
-
-const COLORS: { label: string; rgb: RGB }[] = [
-  { label: "Red", rgb: [255, 0, 0] },
-  { label: "Orange", rgb: [255, 110, 0] },
-  { label: "Gold", rgb: [255, 190, 0] },
-  { label: "Green", rgb: [0, 220, 70] },
-  { label: "Teal", rgb: [0, 190, 170] },
-  { label: "Blue", rgb: [0, 70, 255] },
-  { label: "Purple", rgb: [140, 0, 255] },
-  { label: "Pink", rgb: [255, 60, 160] },
-];
-
-/** Each mode's icon and the tint of its icon's chip (literal colors: the wall's WebView). */
-const MODE_LOOK: Record<LightMode, { icon: LucideIcon; tint: string }> = {
-  work: { icon: Briefcase, tint: "#bcd7ff" },
-  relax: { icon: Sofa, tint: "#ffc46b" },
-  bedtime: { icon: Moon, tint: "#c3b4ff" },
-  party: { icon: PartyPopper, tint: "#ff8ad8" },
-};
-
-const css = ([r, g, b]: RGB) => `rgb(${r} ${g} ${b})`;
 /** rgba() rather than `rgb(r g b / a)`: the gradients below must parse on the wall's older WebView. */
 const rgba = ([r, g, b]: RGB, a: number) => `rgba(${r},${g},${b},${a})`;
-
-/** True when dark text reads better than white on this color. */
-function isLight([r, g, b]: RGB): boolean {
-  return 0.299 * r + 0.587 * g + 0.114 * b > 165;
-}
 
 /** "On · 60%", "Off" or "Offline". */
 function describe(light: LightView): string {
   if (!light.online) return "Offline";
   if (!light.on) return "Off";
   return light.brightness && !onlySwitches(light) ? `On · ${light.brightness}%` : "On";
-}
-
-/** A bulb's name inside its room: "Master Bedroom 2" → "Light 2", "Bathroom Vanity" stays itself. */
-function bulbLabel(light: LightView): string {
-  const short = shortName(light);
-  return /^\d+$/.test(short) ? `Light ${short}` : short;
-}
-
-/** The rooms, in the order the Govee app lists their first light. */
-function rooms(lights: LightView[]): { room: string; lights: LightView[] }[] {
-  const out = new Map<string, LightView[]>();
-  for (const l of lights) out.set(l.room, [...(out.get(l.room) ?? []), l]);
-  return [...out].map(([room, list]) => ({ room, lights: list }));
 }
 
 /** Columns for the wide grid, so every room fits in at most two rows where it can. */
@@ -140,7 +89,7 @@ function roomLevel(dimmable: LightView[]): number {
   return lit.length ? Math.round(lit.reduce((sum, l) => sum + (l.brightness ?? 100), 0) / lit.length) : 0;
 }
 
-type Open = { kind: "light"; id: string; room: string | null } | { kind: "room"; room: string } | { kind: "schedules" } | null;
+type Open = { kind: "light"; id: string; room: string | null } | { kind: "room"; room: string } | { kind: "schedules" } | { kind: "modes" } | null;
 
 export function LightsView() {
   const { state, configured, lights, mode, pendingMode, change, runMode, notice, clearNotice } = useLights();
@@ -180,7 +129,6 @@ export function LightsView() {
                 <ModeButton
                   key={m.mode}
                   label={m.label}
-                  hint={m.hint}
                   look={MODE_LOOK[m.mode]}
                   active={activeMode === m.mode}
                   disabled={!ready}
@@ -189,15 +137,10 @@ export function LightsView() {
                 />
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => setOpen({ kind: "schedules" })}
-              className="inline-flex min-h-12 items-center gap-1.5 rounded-full px-2 text-body font-semibold text-fg-soft underline-offset-4 active:text-fg hover:underline"
-            >
-              <AlarmClock className="size-5" aria-hidden />
-              Schedules
-              <ChevronRight className="size-5" aria-hidden />
-            </button>
+            <div className="flex items-center gap-x-3">
+              <QuietLink icon={SlidersHorizontal} label="Change modes" onClick={() => setOpen({ kind: "modes" })} />
+              <QuietLink icon={AlarmClock} label="Schedules" onClick={() => setOpen({ kind: "schedules" })} />
+            </div>
           </div>
         ) : undefined
       }
@@ -271,8 +214,24 @@ export function LightsView() {
         />
       )}
 
-      {open?.kind === "schedules" && <LightSchedules rooms={grouped.map((g) => g.room)} onClose={close} />}
+      {open?.kind === "schedules" && <LightSchedules rooms={grouped.map((g) => g.room)} lights={lights} onClose={close} />}
+      {open?.kind === "modes" && <LightModes lights={lights} onClose={close} />}
     </Page>
+  );
+}
+
+/** A quiet link along the top that opens a sheet. */
+function QuietLink({ icon: Icon, label, onClick }: { icon: LucideIcon; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex min-h-12 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-body font-semibold text-fg-soft underline-offset-4 active:text-fg hover:underline"
+    >
+      <Icon className="size-5" aria-hidden />
+      {label}
+      <ChevronRight className="size-5" aria-hidden />
+    </button>
   );
 }
 
@@ -320,7 +279,6 @@ function PowerControl({
 /** A mode (Work, Relax, Bedtime, Dance party): bigger than the power control, and filled and checked while it is on. */
 function ModeButton({
   label,
-  hint,
   look,
   active,
   busy,
@@ -328,7 +286,6 @@ function ModeButton({
   onClick,
 }: {
   label: string;
-  hint: string;
   look: { icon: LucideIcon; tint: string };
   active: boolean;
   busy: boolean;
@@ -340,7 +297,6 @@ function ModeButton({
     <button
       type="button"
       aria-pressed={active}
-      title={hint}
       disabled={disabled || busy}
       onClick={onClick}
       className={`relative flex min-h-14 flex-col items-center justify-center gap-1.5 rounded-2xl px-1.5 py-2 text-center text-small font-semibold leading-none transition-[background-color,transform,opacity] active:scale-95 disabled:opacity-50 wide:flex-row wide:gap-3 wide:py-1.5 wide:pl-1.5 wide:pr-5 wide:text-lead ${
@@ -607,47 +563,6 @@ function Controls({ lights, change, brightness = true }: { lights: LightView[]; 
         </div>
       )}
     </div>
-  );
-}
-
-/** A color to tap. Whites are pills with their name; colors are dots. The chosen one carries a check mark. */
-function Swatch({
-  label,
-  color,
-  active,
-  onClick,
-  wide = false,
-}: {
-  label: string;
-  color: RGB;
-  active: boolean;
-  onClick: () => void;
-  wide?: boolean;
-}) {
-  const ink = isLight(color) ? "#141a33" : "#ffffff";
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={active}
-      title={label}
-      onClick={onClick}
-      className={`relative flex shrink items-center justify-center rounded-full border-2 text-small font-semibold transition-transform active:scale-90 ${
-        wide ? "h-11 min-w-0 flex-1 px-2" : "size-10 wide:size-12"
-      } ${active ? "border-fg ring-2 ring-fg ring-offset-2 ring-offset-paper" : "border-line-strong"}`}
-      style={{ backgroundColor: css(color), color: ink }}
-    >
-      {active &&
-        (wide ? (
-          // A white's pill keeps its name whole: its check sits on the corner.
-          <span aria-hidden className="absolute -right-1.5 -top-1.5 flex size-6 items-center justify-center rounded-full bg-[#3f5bff] text-white ring-2 ring-paper">
-            <Check className="size-4" strokeWidth={3} />
-          </span>
-        ) : (
-          <Check className="size-6" strokeWidth={3} aria-hidden />
-        ))}
-      {wide ? <span className="truncate">{label}</span> : null}
-    </button>
   );
 }
 

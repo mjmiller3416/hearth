@@ -14,14 +14,17 @@ import {
 } from "./client";
 import { goveeKey, lightsMockOn } from "./config";
 import { mockControl, mockDevices, mockScenes, mockState } from "./mock";
+import { readModeSetups, storeLightMode } from "./modes";
 import {
   isLightAction,
   roomOf,
+  settingFor,
   type LightAction,
   type LightMode,
   type LightsChangeResult,
   type LightsPayload,
   type LightView,
+  type ModeSetup,
 } from "./types";
 
 // The Lights page: list the household's Govee lights and change them.
@@ -500,13 +503,6 @@ export async function changeLights(body: unknown): Promise<ActionResult> {
 
 // ── Modes, all on/off and the whole-house switch ────────────────────────────
 
-/** The levels each mode sets. Whites are clamped to each light's own range.
- *  Penelope sets the same by voice: keep MODES in ember-bridge/ember_bridge/govee.py in step
- *  (its tests compare the two). */
-const WORK = { brightness: 100, kelvin: 5000 };
-const RELAX = { brightness: 35, kelvin: 2700 };
-/** Relax's warm white, a little dimmer (Mitchell asked for 30%, 2026-12-14). */
-const BEDTIME = { brightness: 30, kelvin: 2700 };
 /** The scene the dance party asks each light for, best first. */
 const PARTY_SCENES = ["dance party", "party", "disco"];
 /** Bright colors for a light that has colors but no party scene. */
@@ -566,19 +562,20 @@ async function partyScene(d: GoveeDevice): Promise<GoveeScene | null> {
   return scenes.find((sc) => sc.name.toLowerCase().includes("party")) ?? null;
 }
 
-/** The calls that put one light into `action`. Empty: leave it as it is. */
-async function stepsFor(d: GoveeDevice, action: LightAction, index: number): Promise<Step[]> {
+/** The calls that put one light into `action` (`setup`: what the mode does). Empty: leave it as it is. */
+async function stepsFor(d: GoveeDevice, action: LightAction, setup: ModeSetup | null, index: number): Promise<Step[]> {
   const caps = d.capabilities;
+  if (action === "on" || action === "off" || !setup) return [power(action !== "off")];
   const plug = !("brightness" in caps) && !("colorRgb" in caps) && !("colorTemperatureK" in caps);
-  if (action === "on" || action === "off") return [power(action === "on")];
-  // A plug (the Christmas lights) comes on for relax and the party; work and
-  // bedtime leave it as it is.
-  if (plug) return action === "work" || action === "bedtime" ? [] : [power(true)];
+  const want = settingFor(setup, { id: d.device, plug });
+  if (want.power === "leave") return [];
+  if (want.power === "off") return [power(false)];
   const steps: Step[] = [power(true)];
-  if (action === "work" || action === "relax" || action === "bedtime") {
-    const want = action === "work" ? WORK : action === "relax" ? RELAX : BEDTIME;
+  if (plug) return steps;
+  if (action !== "party") {
     if ("brightness" in caps) steps.push(level(want.brightness));
-    if ("colorTemperatureK" in caps) steps.push(white(d, want.kelvin));
+    if (want.rgb && "colorRgb" in caps) steps.push(color(want.rgb));
+    else if (want.kelvin && "colorTemperatureK" in caps) steps.push(white(d, want.kelvin));
     return steps;
   }
   const scene = await partyScene(d).catch(() => null);
@@ -626,13 +623,14 @@ export async function runLightAction(action: LightAction | "toggle", rooms: stri
     chosen = action;
   }
 
+  const setup = chosen === "on" || chosen === "off" ? null : (await readModeSetups())[chosen];
   const c = cache();
   const failed: LightsChangeResult["failed"] = [];
   await each(
     targets.map((d, i) => [d, i] as const),
     async ([d, i]) => {
       try {
-        for (const step of await stepsFor(d, chosen, i)) {
+        for (const step of await stepsFor(d, chosen, setup, i)) {
           if (lightsMockOn()) {
             try {
               mockControl(d, step.instance, step.value);
@@ -675,4 +673,18 @@ export async function setLightsMode(body: unknown): Promise<ActionResult> {
     where = rooms as string[];
   }
   return runLightAction(action, where);
+}
+
+/**
+ * PUT /api/lights/modes : `{mode, setup}`, `setup` null for the usual one. The
+ * lights don't move: the new setup is used the next time the mode is. So a
+ * house that was put in this mode before no longer counts as being in it.
+ */
+export async function saveLightMode(body: unknown): Promise<ActionResult> {
+  const saved = await storeLightMode(body);
+  if (!("mode" in saved)) return saved;
+  const c = cache();
+  if (c.mode?.mode === saved.mode) c.mode = null;
+  console.log(`[lights] ${saved.mode} mode changed`);
+  return saved.result;
 }

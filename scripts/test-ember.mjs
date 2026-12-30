@@ -962,6 +962,9 @@ async function run() {
     const before = (await stamps()).lights ?? 0;
     const said = await asBridge("/api/ember/bridge/changed", json({ areas: ["lights"] }));
     check("the bridge says it changed the lights → 204", said.status === 204, String(said.status));
+    const lightModes = await asBridge("/api/ember/bridge/lights");
+    check("the bridge can ask what each light mode does", lightModes.status === 200 && (await lightModes.json()).modes?.relax?.everywhere?.brightness === 35);
+    check("only the bridge may ask", (await asDevice("/api/ember/bridge/lights")).status === 401);
     check("only the bridge may say so", (await asDevice("/api/ember/bridge/changed", json({ areas: ["lights"] }))).status === 401);
     check("anything but the lights → 400", (await asBridge("/api/ember/bridge/changed", json({ areas: ["shopping"] }))).status === 400);
     let told = false;

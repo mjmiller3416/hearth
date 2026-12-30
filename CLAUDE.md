@@ -1023,10 +1023,19 @@ to filter the family page and the face switch changed nothing visible.
   top row is three kinds: power (one "All on | All off", each half sends what
   it says), the modes (bigger, the active one white with a check), Schedules
   (a quiet link).
+- **What a mode does is the family's to change** (Mitchell via Penelope,
+  2026-12-30). "Change modes" on the Lights page, or "Change what Relax does" in
+  a schedule, opens `LightModes.tsx`: per light on/off/stays as it is,
+  brightness, white or color (dance party: on/off only). Stored per changed mode
+  in `light-modes.json` (`govee/modes.ts`, `/api/lights/modes`); the levels in
+  the bullet above are `USUAL_MODES` in `types.ts`. `settingFor` picks a light's
+  setting (its own by id, else `plugs` or `everywhere`, so a new light follows
+  the mode); the bridge's `mode_setting` is its copy. Saving moves no light.
 - **The modes by voice** (2026-12-28, Mitchell via Penelope: "not in work mode").
-  Penelope sets Work, Relax and Bedtime herself (`lights_mode`, `MODES` in the
-  bridge's `govee.py`, a copy of the levels in `actions.ts`; a bridge test fails
-  when they differ). Until then the prompt had Claude make up levels for "work
+  Penelope sets Work, Relax and Bedtime herself (`lights_mode`), as the family
+  set them: the bridge asks `GET /api/ember/bridge/lights` each time, else uses
+  the last answer, else `MODES` in its `govee.py`, a copy of `USUAL_MODES` (a
+  bridge test fails when they differ). Until then the prompt had Claude make up levels for "work
   mode", different each time (4000 K at 85-100%, or 6500 K). "Set the <room>
   light to work mode" is a quick command; "the lights" with no room is Claude's.
   Dance party is still only on the wall.

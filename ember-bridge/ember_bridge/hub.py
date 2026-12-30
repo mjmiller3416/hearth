@@ -379,6 +379,22 @@ class HubClient:
 
     # ------------------------------------------------------------------ what the bridge changed itself
 
+    async def light_modes(self) -> dict[str, Any] | None:
+        """What each of the wall's light modes does, as the family set it on the Lights page
+        (`ModeSetup` in src/lib/govee/types.ts, by mode). None from a Hearth that has no such
+        read. Someone is waiting for the lights, so it gives up after three seconds."""
+        response = await self._request("GET", "/api/ember/bridge/lights", timeout=3.0)
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise HubRefused(response.status_code, _error_text(response))
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise HubUnavailable("the hub's light modes weren't JSON") from exc
+        modes = body.get("modes") if isinstance(body, dict) else None
+        return modes if isinstance(modes, dict) else None
+
     async def note_changed(self, areas: list[str]) -> None:
         """Tell Hearth the bridge changed something without one of Hearth's tools: the lights,
         which it works through Govee itself. Hearth then reads them again and its screens catch

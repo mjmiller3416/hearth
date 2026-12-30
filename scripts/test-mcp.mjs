@@ -852,6 +852,44 @@ async function run() {
     check("wall: a room with no lights → 404", (await jsonPost("/api/lights/mode", "POST", { action: "on", rooms: ["Attic"] })).status === 404);
     check("wall: modes without the device cookie → 401", (await req("/api/lights/mode", { method: "POST", body: "{}" })).status === 401);
 
+    // What a mode does, changed by the family (2026-12-30).
+    const usual = (await (await req("/api/lights/modes", { headers: cookie })).json()).modes;
+    check("wall: the usual modes until someone changes them", usual?.relax?.everywhere?.brightness === 35 && usual.relax.plugs === "on" && usual.work.everywhere.kelvin === 5000);
+    const byName = (name) => all.find((l) => l.name === name).id;
+    const mine = {
+      everywhere: { power: "on", brightness: 60, kelvin: 3500, rgb: null },
+      plugs: "off",
+      lights: {
+        [byName("Dining Room 1")]: { power: "off", brightness: 60, kelvin: 3500, rgb: null },
+        [byName("Living room light")]: { power: "on", brightness: 15, kelvin: null, rgb: [255, 0, 0] },
+        [byName("Bathroom")]: { power: "leave", brightness: 60, kelvin: 3500, rgb: null },
+      },
+    };
+    await jsonPost("/api/lights/mode", "POST", { action: "relax" });
+    const savedMode = await jsonPost("/api/lights/modes", "PUT", { mode: "relax", setup: mine });
+    check("wall: a mode's setup is saved, the others stay", savedMode.status === 200 &&
+      JSON.stringify((await savedMode.json()).modes) === JSON.stringify({ ...usual, relax: mine }));
+    const unmoved = await (await req("/api/lights", { headers: cookie })).json();
+    check("wall: saving a mode moves no light, and the house isn't in it any more",
+      unmoved.mode === null && unmoved.lights.find((l) => l.name === "Dining Room 1").on);
+    const ours = await (await jsonPost("/api/lights/mode", "POST", { action: "relax" })).json();
+    const lamp = (name) => ours.lights.find((l) => l.name === name);
+    check("wall: the mode then does what was set, light by light",
+      !lamp("Dining Room 1").on && !lamp("Christmas Lights").on &&
+      lamp("Dining Room 2").on && lamp("Dining Room 2").brightness === 60 && lamp("Dining Room 2").kelvin === 3500 &&
+      lamp("Living room light").brightness === 15 && lamp("Living room light").rgb?.join() === "255,0,0" &&
+      lamp("Bathroom").on && lamp("Bathroom").brightness === 35, JSON.stringify(ours.lights));
+    for (const [what, body] of [
+      ["an unknown mode", { mode: "disco", setup: mine }],
+      ["a brightness of 0", { mode: "work", setup: { ...mine, everywhere: { ...mine.everywhere, brightness: 0 } } }],
+      ["both a white and a color", { mode: "work", setup: { ...mine, everywhere: { ...mine.everywhere, rgb: [1, 2, 3] } } }],
+      ["no setup at all", { mode: "work" }],
+    ]) check(`wall: ${what} → 400`, (await jsonPost("/api/lights/modes", "PUT", body)).status === 400);
+    check("wall: changing a mode without the device cookie → 401", (await req("/api/lights/modes", { method: "PUT", body: "{}" })).status === 401);
+    const back = await (await jsonPost("/api/lights/modes", "PUT", { mode: "relax", setup: null })).json();
+    check("wall: a mode goes back to the usual", JSON.stringify(back.modes) === JSON.stringify(usual));
+    await jsonPost("/api/lights/mode", "POST", { action: "on" });
+
     const badSchedule = await jsonPost("/api/lights/schedules", "PUT", { schedules: [{ at: "25:00", days: [1], action: "on", rooms: "all" }] });
     check("wall: a schedule at 25:00 → 400", badSchedule.status === 400);
     const noDays = await jsonPost("/api/lights/schedules", "PUT", { schedules: [{ at: "07:00", days: [], action: "on", rooms: "all" }] });

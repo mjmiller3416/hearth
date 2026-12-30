@@ -108,9 +108,10 @@ TEMPERATURES: dict[str, int] = {
     "bright white": 6500,
 }
 
-#: The wall's light modes, as (brightness in percent, Kelvin, whether lights on a plug come on
-#: too or stay as they are). The Lights page's buttons and the schedules set the same: keep this
-#: in step with WORK, RELAX, BEDTIME and `stepsFor` in src/lib/govee/actions.ts.
+#: The wall's light modes as they are until the family changes them on the Lights page, as
+#: (brightness in percent, Kelvin, whether lights on a plug come on too or stay as they are).
+#: What the family set comes from Hearth (`HubClient.light_modes`); these are for when it can't
+#: be asked. Keep them in step with USUAL_MODES in src/lib/govee/types.ts.
 MODES: dict[str, tuple[int, int, bool]] = {
     "work": (100, 5000, False),
     "relax": (35, 2700, True),
@@ -349,6 +350,31 @@ def pick_lights(lights: list[Light], wanted: Any) -> list[Light]:
     return chosen
 
 
+def mode_setting(mode: str, setup: Any, light: Light) -> dict[str, Any]:
+    """What a mode does to one light: `power` (on, off or leave), `brightness`, and `kelvin` or `rgb`.
+
+    The same choice as `settingFor` in src/lib/govee/types.ts: the light's own setting, else
+    `plugs` for one that only switches, else `everywhere`. Hearth checks a setup before it
+    keeps it; one that still isn't whole falls back on the usual levels."""
+    brightness, kelvin, plugs_on = MODES[mode]
+    usual = {
+        "power": ("on" if plugs_on else "leave") if light.only_switches else "on",
+        "brightness": brightness,
+        "kelvin": kelvin,
+        "rgb": None,
+    }
+    if not isinstance(setup, dict):
+        return usual
+    own = setup.get("lights")
+    setting = own.get(light.device) if isinstance(own, dict) else None
+    if setting is None:
+        setting = setup.get("everywhere")
+        if isinstance(setting, dict) and light.only_switches:
+            setting = {**setting, "power": setup.get("plugs")}
+    whole = isinstance(setting, dict) and setting.get("power") in ("on", "off", "leave") and isinstance(setting.get("brightness"), int)
+    return setting if whole else usual
+
+
 class _Bucket:
     """A token bucket: `rate` a second, at most `burst` saved up."""
 
@@ -579,34 +605,41 @@ class GoveeClient:
 
         return await self.apply(wanted, CAP_RANGE, "brightness", value)
 
-    async def set_mode(self, wanted: Any, mode: Any, percent: Any = None) -> dict[str, Any]:
-        """Put lights into one of the wall's modes (`MODES`), switching them on, exactly as the
-        Lights page's button does. `percent`: another brightness, when the person named one.
+    async def set_mode(self, wanted: Any, mode: Any, percent: Any = None, setup: Any = None) -> dict[str, Any]:
+        """Put lights into one of the wall's modes, exactly as the Lights page's button does.
 
-        Reports like `apply`: a plug the mode leaves as it is goes under `without`."""
+        `setup`: what the family set the mode to do (`ModeSetup` in src/lib/govee/types.ts);
+        without one, the usual levels (`MODES`). `percent`: another brightness, when the person
+        named one. Reports like `apply`: a light the mode leaves as it is goes under `without`,
+        and one it switches off under `off` as well as `changed`."""
         name = mode.strip().lower() if isinstance(mode, str) else ""
         if name not in MODES:
             raise GoveeError(f"The light modes are {', '.join(MODES)}.")
-        brightness, kelvin, plugs_on = MODES[name]
-        if percent is not None:
-            if isinstance(percent, bool) or not isinstance(percent, (int, float)):
-                raise GoveeError("Give the brightness as a number from 1 to 100.")
-            brightness = int(round(percent))
-        lights = pick_lights(await self.lights(), wanted)
-        without = [] if plugs_on else [light.name for light in lights if light.only_switches]
-        lights = [light for light in lights if light.name not in without]
+        if percent is not None and (isinstance(percent, bool) or not isinstance(percent, (int, float))):
+            raise GoveeError("Give the brightness as a number from 1 to 100.")
+        chosen = pick_lights(await self.lights(), wanted)
+        settings = {light.device: mode_setting(name, setup, light) for light in chosen}
+        without = [light.name for light in chosen if settings[light.device]["power"] == "leave"]
+        lights = [light for light in chosen if settings[light.device]["power"] != "leave"]
         if not lights:
-            raise GoveeError(f"{' and '.join(without)} can only switch on and off, so {name} mode leaves them as they are.")
+            raise GoveeError(f"{name.capitalize()} mode leaves {' and '.join(without)} as it is.")
 
         async def one(light: Light) -> tuple[str, str | None]:
+            setting = settings[light.device]
             try:
+                if setting["power"] == "off":
+                    await self.control(light, CAP_ON_OFF, "powerSwitch", 0)
+                    return light.name, None
                 await self.control(light, CAP_ON_OFF, "powerSwitch", 1)
                 if light.can("brightness"):
                     low, high = light.limits("brightness", 1, 100)
+                    brightness = setting["brightness"] if percent is None else int(round(percent))
                     await self.control(light, CAP_RANGE, "brightness", max(low, min(high, brightness)))
-                if light.can("colorTemperatureK"):
+                if setting.get("rgb") and light.can("colorRgb"):
+                    await self.control(light, CAP_COLOR, "colorRgb", rgb_to_int(*setting["rgb"]))
+                elif setting.get("kelvin") and light.can("colorTemperatureK"):
                     low, high = light.limits("colorTemperatureK", 2000, 9000)
-                    await self.control(light, CAP_COLOR, "colorTemperatureK", max(low, min(high, kelvin)))
+                    await self.control(light, CAP_COLOR, "colorTemperatureK", max(low, min(high, setting["kelvin"])))
                 return light.name, None
             except GoveeError as exc:
                 return light.name, str(exc)
@@ -614,7 +647,8 @@ class GoveeClient:
         outcomes = await asyncio.gather(*(one(light) for light in lights))
         changed = [light for light, problem in outcomes if problem is None]
         failed = [{"name": light, "why": problem} for light, problem in outcomes if problem is not None]
-        return {"changed": changed, "failed": failed, **({"without": without} if without else {})}
+        off = [light.name for light in lights if settings[light.device]["power"] == "off" and light.name in changed]
+        return {"changed": changed, "failed": failed, **({"off": off} if off else {}), **({"without": without} if without else {})}
 
     async def set_color(self, wanted: Any, color: Any = None, rgb: Any = None) -> dict[str, Any]:
         """Set a color by name, hex code or red, green, blue."""

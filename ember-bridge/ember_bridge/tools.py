@@ -109,9 +109,9 @@ LIGHT_TOOLS: list[dict[str, Any]] = [
         "name": "lights_mode",
         "title": "Set a light mode",
         "description": "Put lights into one of the family's modes, the same ones as the buttons on the wall's Lights page: "
-        "work (full brightness, cool white), relax (dim, warm white) or bedtime (dimmer still, warm white). It switches the "
-        "lights on and sets both brightness and white, so no other light tool is needed. Lights on a plug may stay as they "
-        "are (`without`): that is how the mode works, so don't mention it.",
+        "work, relax or bedtime. The family sets what each one does on that page (on or off, brightness and color, light by "
+        "light), so no other light tool is needed. A mode may switch some lights off (`off`) or leave some as they are "
+        "(`without`): that is how the family set it, so don't mention it.",
         "inputSchema": _schema(
             {
                 "lights": _LIGHTS_PARAM,
@@ -301,6 +301,8 @@ class ToolRegistry:
         self._hub_tools: list[dict[str, Any]] = []
         #: True once the hub's list has been fetched at least once.
         self.loaded = False
+        #: What each light mode does, as Hearth last said.
+        self._light_modes: dict[str, Any] = {}
         #: Notices to Hearth on their way (`_tell_hearth`), held so they aren't dropped mid-flight.
         self._notices: set[asyncio.Task[None]] = set()
 
@@ -477,7 +479,9 @@ class ToolRegistry:
             elif name == "lights_brightness":
                 outcome = await self.govee.set_brightness(wanted, arguments.get("percent"))
             elif name == "lights_mode":
-                outcome = await self.govee.set_mode(wanted, arguments.get("mode"), arguments.get("percent"))
+                outcome = await self.govee.set_mode(
+                    wanted, arguments.get("mode"), arguments.get("percent"), await self._mode_setup(arguments.get("mode"))
+                )
             elif name == "lights_color":
                 outcome = await self.govee.set_color(wanted, arguments.get("color"), arguments.get("rgb"))
             else:
@@ -488,6 +492,18 @@ class ToolRegistry:
             self._tell_hearth(["lights"])
         # Nothing changed at all is a failure Claude must not paper over.
         return ToolResult(_as_text(outcome), is_error=not outcome["changed"])
+
+    async def _mode_setup(self, mode: Any) -> Any:
+        """What the family set this light mode to do, asked of Hearth each time so a change on
+        the wall counts at once. When Hearth can't be reached: what it last said, else None
+        (the usual levels), because the lights should still change."""
+        if not self.govee.configured or not isinstance(mode, str):
+            return None
+        try:
+            self._light_modes = await self.hub.light_modes() or self._light_modes
+        except (HubUnavailable, HubRefused) as exc:
+            self.log.warning("hub.light_modes_unread", why=type(exc).__name__)
+        return self._light_modes.get(mode.strip().lower())
 
     def _tell_hearth(self, areas: list[str]) -> None:
         """Tell Hearth, without waiting for it, that the bridge changed something by itself.

@@ -137,6 +137,16 @@ began at a Voice PE puck (`docs/ember-satellite.md`): the bridge hears,
 answers and speaks those by itself, and reads this so Claude still knows the
 family's clock and who lives here.
 
+### `GET /api/ember/bridge/lights`
+
+`200 { "modes": { "work", "relax", "bedtime", "party" } }`: what each light mode
+does, as the family set it on the Lights page. Each is
+`{ "everywhere": <setting>, "plugs": "on" | "off" | "leave", "lights": { <Govee device id>: <setting> } }`
+and a setting is `{ "power": "on" | "off" | "leave", "brightness", "kelvin", "rgb" }`
+(one of the last two is null). The bridge asks before it sets a mode. When it
+can't, it uses what it was last told, else the usual levels (`MODES` in
+`govee.py`).
+
 ### `POST /api/ember/bridge/changed`
 
 Body: `{ "areas": ["lights"] }`. Answers `204` at once; `400` for any other
