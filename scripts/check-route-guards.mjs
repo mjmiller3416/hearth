@@ -65,6 +65,8 @@ const OAUTH_GUARDED = {
     POST: { name: "requireOfficeToken", module: "@/lib/office/auth" },
     GET: DEFAULT_GUARD,
   },
+  // Mitchell's iPhone shortcut taking the next text for Alexa Shopping (spec D20): its own token.
+  "src/app/api/amazon/outbox/route.ts": { name: "requireAmazonToken", module: "@/lib/amazon/auth" },
   // Packages on the way: the home server POSTs with its own token; a screen GETs
   // them with the device cookie (spec D19).
   "src/app/api/packages/route.ts": {

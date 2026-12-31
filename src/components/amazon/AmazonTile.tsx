@@ -7,12 +7,15 @@ import { Pager } from "@/components/ui/Pager";
 import { AsOf, Tile } from "@/components/ui/Tile";
 import type { AmazonShelf } from "@/hooks/useHub";
 import { useTouchWall } from "@/hooks/useTouchWall";
+import { useTimeZone } from "@/components/common/TimeZone";
+import { dateFormat } from "@/lib/intl";
 import { AMAZON_PASTE_MAX, amazonSearch, type AmazonItem } from "@/lib/amazon/types";
 
 // The Amazon list on the Kitchen page (spec D20), under the shopping list and
-// only while there is something on it. Penelope puts things here; a person opens
-// each one in Amazon on their own phone and adds it to the cart there. The first
-// time, they pick the product and paste its link, and the name keeps it.
+// only while there is something on it. Penelope puts things here. While Mitchell's
+// iPhone is texting the list to Alexa Shopping (`texting`), each one says how far
+// it has got, and a phone can say yes to what a kid asked for. By hand, a person
+// opens each one in Amazon; a product's link is pasted once and kept.
 //
 // The wall shows the list without the Amazon links: it is a kiosk nobody is
 // signed in to Amazon on, and a link would take it away from Hearth.
@@ -67,6 +70,15 @@ function PasteLink({ item, shelf, onDone }: { item: AmazonItem; shelf: AmazonShe
   );
 }
 
+/** How far a thing has got on its way to the cart. */
+function Progress({ item }: { item: AmazonItem }) {
+  const timeZone = useTimeZone();
+  if (item.state === "ready") return <>Goes to the Amazon cart with the next text</>;
+  if (item.state === "waiting" || item.sentAt === null) return <>Waiting for a parent&rsquo;s OK</>;
+  const at = dateFormat({ weekday: "short", hour: "numeric", minute: "2-digit", timeZone }).format(item.sentAt);
+  return <>Texted to Amazon {at}</>;
+}
+
 function AmazonRow({ item, shelf, wall }: { item: AmazonItem; shelf: AmazonShelf; wall: boolean }) {
   const [pasting, setPasting] = useState(false);
   return (
@@ -75,6 +87,11 @@ function AmazonRow({ item, shelf, wall }: { item: AmazonItem; shelf: AmazonShelf
         <p className="min-w-0 text-body font-medium text-fg">
           {item.name}
           {item.quantity > 1 && <span className="text-fg-soft"> × {item.quantity}</span>}
+          {shelf.texting && (
+            <span className="block text-small font-normal text-fg-soft">
+              <Progress item={item} />
+            </span>
+          )}
         </p>
         <Button size="md" onClick={() => void shelf.remove(item.id)} aria-label={`Take ${item.name} off the list`}>
           <Check className="size-4" strokeWidth={3} aria-hidden />
@@ -83,22 +100,34 @@ function AmazonRow({ item, shelf, wall }: { item: AmazonItem; shelf: AmazonShelf
       </div>
       {!wall && (
         <div className="flex flex-wrap items-center gap-2 pt-2">
+          {shelf.texting && item.state !== "ready" && (
+            <Button
+              variant={item.state === "waiting" ? "primary" : "secondary"}
+              onClick={() => void shelf.approve(item.id)}
+              aria-label={item.state === "waiting" ? `OK, add ${item.name} to the cart` : `Text ${item.name} again`}
+            >
+              {item.state === "waiting" ? "OK, add it" : "Send again"}
+            </Button>
+          )}
           <a
             href={item.link ?? amazonSearch(item.name)}
             target="_blank"
             rel="noopener noreferrer"
             aria-label={item.link ? `Open ${item.name} in Amazon` : `Find ${item.name} on Amazon`}
-            className={`${LINK_CLASS} bg-accent text-on-accent`}
+            className={`${LINK_CLASS} ${shelf.texting ? "bg-fill text-fg" : "bg-accent text-on-accent"}`}
           >
             {item.link ? <ExternalLink className="size-4" strokeWidth={2.5} aria-hidden /> : <Search className="size-4" strokeWidth={2.5} aria-hidden />}
             {item.link ? "Open in Amazon" : "Find on Amazon"}
           </a>
-          <Button variant="ghost" aria-label={`${item.link ? "Change" : "Set"} product for ${item.name}`} aria-expanded={pasting} onClick={() => setPasting((p) => !p)}>
-            {item.link ? "Change" : "Set product"}
-          </Button>
+          {/* A text names the thing, not its product, so there is nothing to set then. */}
+          {!shelf.texting && (
+            <Button variant="ghost" aria-label={`${item.link ? "Change" : "Set"} product for ${item.name}`} aria-expanded={pasting} onClick={() => setPasting((p) => !p)}>
+              {item.link ? "Change" : "Set product"}
+            </Button>
+          )}
         </div>
       )}
-      {!wall && pasting && <PasteLink item={item} shelf={shelf} onDone={() => setPasting(false)} />}
+      {!wall && !shelf.texting && pasting && <PasteLink item={item} shelf={shelf} onDone={() => setPasting(false)} />}
     </li>
   );
 }
@@ -121,7 +150,7 @@ export function AmazonTile({ shelf }: { shelf: AmazonShelf }) {
         </p>
       )}
       <Pager label="Amazon list pages">
-        {wall && <p className="pb-1 text-small text-fg-soft">Open Kitchen on a phone to buy these.</p>}
+        {wall && !shelf.texting && <p className="pb-1 text-small text-fg-soft">Open Kitchen on a phone to buy these.</p>}
         <ul className="divide-y divide-line">
           {shelf.items.map((item) => (
             <AmazonRow key={item.id} item={item} shelf={shelf} wall={wall} />

@@ -216,6 +216,13 @@ Run from PowerShell, or from WSL as
   plain headless browser gets its bot check, and `/gp/aws/cart/add.html` (the
   add-to-cart link) opened in the Amazon iPhone app showed an error page, so
   there is no "add all" button. The wall shows no Amazon links (a kiosk).
+  **Into the cart by text** (same day): Mitchell's iPhone shortcut POSTs
+  `/api/amazon/outbox` (`requireAmazonToken`) and texts the answer to Alexa
+  Shopping (RCS, `alexa_shopping_vddv3rpz_agent@rbm.goog`, saved as a contact's
+  email). Taking a text marks its things sent. `mayTextAmazon`: a parent's
+  voice or the connector goes straight in; anyone else waits for "OK, add it".
+  `texting` (and what Penelope promises) is true only while the phone has asked
+  in the last 3 days.
 - Kitchen's dinner plan takes "Cooked" and **Arrange** (2026-12-14, Maryann via
   Mitchell): each meal is dragged to its place (`ArrangeGrid`, pointer
   events, arrow keys too; the earlier/later buttons it had first confused

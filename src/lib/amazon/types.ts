@@ -1,6 +1,7 @@
 // The Amazon list (spec D20): what the family asked for, and the product each
 // name means. Shared by the server and the screens. A list, not a cart: Hearth
-// has no Amazon sign-in, and a person adds each thing in Amazon themselves.
+// has no Amazon sign-in. A parent's iPhone can text it to Amazon's own Alexa
+// Shopping, which fills the cart; otherwise a person adds each thing in Amazon.
 
 export interface AmazonItem {
   id: string;
@@ -8,10 +9,18 @@ export interface AmazonItem {
   quantity: number;
   /** The product this name was last matched to, or null until someone picks one. */
   link: string | null;
+  /** Where it is on its way to the cart: a parent hasn't said yes, the next text takes it, or it was texted. */
+  state: AmazonState;
+  /** When it was texted to Alexa Shopping (ms since the epoch), or null. */
+  sentAt: number | null;
 }
+
+export type AmazonState = "waiting" | "ready" | "sent";
 
 export interface AmazonListPayload {
   items: AmazonItem[];
+  /** True while a phone is picking the list up and texting it (it has asked in the last few days). */
+  texting: boolean;
 }
 
 export const AMAZON_NAME_MAX = 80;

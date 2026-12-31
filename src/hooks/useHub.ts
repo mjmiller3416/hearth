@@ -853,7 +853,11 @@ export function useShoppingList(): ShoppingList {
 export interface AmazonShelf {
   state: UpstreamState<AmazonListPayload>;
   items: AmazonItem[];
-  /** What went wrong with the last "Done", in words, or null. */
+  /** A phone is texting the list to Amazon. */
+  texting: boolean;
+  /** Say yes to texting one, or to texting it again. */
+  approve: (id: string) => Promise<void>;
+  /** What went wrong with the last "Done" or yes, in words, or null. */
   error: string | null;
   /** Take one off. It leaves the list at once and comes back if that failed. */
   remove: (id: string) => Promise<void>;
@@ -883,6 +887,17 @@ export function useAmazonList(): AmazonShelf {
     }
   }, [refetch]);
 
+  const approve = useCallback(async (id: string) => {
+    setError(null);
+    try {
+      const res = await fetch(`/api/amazon/items/${encodeURIComponent(id)}`, { method: "POST" });
+      if (!res.ok) throw new Error(`approve ${res.status}`);
+      await refetch();
+    } catch {
+      setError("That didn't save. Try again.");
+    }
+  }, [refetch]);
+
   const choose = useCallback(async (id: string, link: string): Promise<string | null> => {
     try {
       const res = await fetch(`/api/amazon/items/${encodeURIComponent(id)}`, {
@@ -902,7 +917,7 @@ export function useAmazonList(): AmazonShelf {
   }, [refetch]);
 
   const items = useMemo(() => (state.data?.items ?? []).filter((i) => !gone.has(i.id)), [state.data, gone]);
-  return { state, items, error, remove, choose };
+  return { state, items, texting: state.data?.texting ?? false, error, remove, approve, choose };
 }
 
 // ── Lights (Govee) ──────────────────────────────────────────────────────────

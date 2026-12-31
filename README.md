@@ -413,7 +413,17 @@ where a person adds it. The first time, "Find on Amazon" searches for it; paste
 the product's link (Share, then Copy) under "Set product" and that name
 opens the same product from then on. "Done" takes a thing off the list.
 
-Routes: `GET`/`POST /api/amazon`, `PUT`/`DELETE /api/amazon/items/[id]`. Stored
+**Into the cart by itself.** An iPhone shortcut can text the list to Amazon's
+Alexa Shopping, which adds the things to the cart of the Amazon account that
+phone is connected to. It buys nothing. In Shortcuts: *Get Contents of URL*
+(`https://<hearth>/api/amazon/outbox`, method POST, header `Authorization` =
+`Bearer <key>`), *Get Dictionary Value* `text`, *If* it has any value, *Send
+Message* to Alexa Shopping. Run it by tapping, or from an automation. What a
+parent asks Penelope for goes with the next text; anyone else's waits for "OK,
+add it" in Kitchen. The key's digest is `HEARTH_AMAZON_TOKEN_SHA256`.
+
+Routes: `GET`/`POST /api/amazon`, `POST`/`PUT`/`DELETE /api/amazon/items/[id]`,
+`POST /api/amazon/outbox` (the shortcut's own key). Stored
 in `amazon.json` in the data directory.
 
 ## Shopping (Phase 4)
