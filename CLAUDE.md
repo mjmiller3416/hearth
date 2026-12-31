@@ -452,7 +452,8 @@ to filter the family page and the face switch changed nothing visible.
   The name clips are for the next puck wake-word training. Kids get a
   different Penelope from `prompt.py` (playful, simple words). Attribution,
   never auth. The voice routes are `UNCOVERED_ROUTES`: never a connector tool.
-  Voice alone needs 0.50 and a 0.15 lead (`VoiceBook`); short questions ("who
+  Voice alone needs 0.50 and a 0.15 lead (`VoiceBook`, and the same defaults in
+  `config.py`, which are the ones the running bridge uses: keep both in step); short questions ("who
   am I?") and the kids rarely get there, so `decide_speaker` (`turn.py`, wall
   turns and pucks alike) also asks the wall's camera (`FaceCheck.at_wall()`:
   who a watch look named in the last 10 s): the voice's best guess is named
@@ -681,6 +682,11 @@ to filter the family page and the face switch changed nothing visible.
     The turn's id goes into `Parts.acted`, the puck's run ends "done on
     screen" with no listening after it, and the wall brings the music back at
     once (`EMBER_QUIET_END_EVENT` → `duckScreenSpeaker(false, true)`).
+  - **Everything else simple gets a short "Okay, done."** (2026-12-31, Mitchell, after
+    some days of silence): lights, TV, lists, chores; a timer or alarm says its time
+    (`SYSTEM_PROMPT`, `QUICK_DONE`). Music and volume stay wordless. Silence where there
+    should be words usually means the voice worker is off (`voice.warm_refused status=502`
+    in the journal; `turn.reply ... spoken=False`): LoRA training pauses it.
   - **"Pass" is never said**: the start of EVERY reply is held back until it
     can't be the pass word. Overheard words: silence, as before. Words said to
     her: "Sorry, I didn't catch that." The turn note tells Claude it may not

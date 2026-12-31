@@ -769,7 +769,7 @@ def test_a_brightness_a_color_and_a_mode_are_done_without_claude(hub: FakeHub, v
         for words in ("set the kitchen lights to 20 percent", "turn the kitchen lights to warm", "turn the kitchen lights blue", "set the kitchen lights to work mode"):
             turn = hub.add_turn(audio_b64=recording(f"Penelope, {words}"), heard="named")
             hub.wait_done(turn)
-            assert hub.said(turn) == "Okay."
+            assert hub.said(turn) == "Okay, done."
     assert lights.asked == [(["kitchen lights"], 20), (["kitchen lights"], "warm"), (["kitchen lights"], "blue"), (["kitchen lights"], "work")]
     assert brain.asked == []
 
@@ -810,7 +810,7 @@ def test_lights_that_only_partly_switched_are_not_answered_okay(hub: FakeHub, vo
         partly = hub.add_turn(audio_b64=recording("Penelope, turn the kitchen lights on"), heard="named")
         hub.wait_done(partly)
 
-    assert hub.said(fine) == "Okay." and hub.said(partly) == "The second kitchen light didn't answer."
+    assert hub.said(fine) == "Okay, done." and hub.said(partly) == "The second kitchen light didn't answer."
     assert [words for _c, words in brain.asked] == ["turn the kitchen lights on"], "Claude names the ones that failed"
     assert lights.asked == [(["kitchen lights"], False), (["kitchen lights"], True)]
 

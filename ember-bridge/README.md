@@ -116,7 +116,7 @@ keys. Every key is optional except `bridge_token`. Restart the service after a c
 | `face_model` | `~/.local/share/hearth-ember/models/face_detection_yunet_2023mar.onnx` | The wall camera's face detector (`python -m ember_bridge face-model`); also needs `wall_file`. |
 | `face_recognizer_model` | `~/.local/share/hearth-ember/models/face_recognition_sface_2021dec.onnx` | Face prints, for teaching and watching (same command). Without it only the camera check works. |
 | `faces_dir` | `~/.local/share/hearth-ember/faces` | Each person's face prints, one owner-only file each. Never leaves this machine. |
-| `speaker_threshold` | `0.55` | How alike (cosine) a voice must be to someone's fingerprint to be named. |
+| `speaker_threshold` | `0.50` | How alike (cosine) a voice must be to someone's fingerprint to be named. |
 | `speaker_margin` | `0.15` | How far ahead of the next person the best match must be. |
 | `stt_device` | `cpu` | `cuda`: speech to text runs on the graphics card (the model in `stt_gpu_model`), about ten times quicker and better over music. `stt_model` stays loaded on the CPU and answers whenever the card can't. Needs the NVIDIA libraries in the venv (see Install). |
 | `stt_gpu_model` | `large-v3-turbo` | The speech model used on the graphics card. About 1.6 GB of its memory. |

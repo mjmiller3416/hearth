@@ -48,7 +48,7 @@ SORRY_BROKEN = "Sorry, something went wrong on my side."
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
 SORRY_MISSED = "Sorry, I didn't catch that."
 #: Said after a light or TV command done without asking Claude.
-QUICK_DONE = "Okay."
+QUICK_DONE = "Okay, done."
 #: A puck's recording that the home server started on hearing the name opens this long
 #: before the name (`PREROLL_SECONDS` in satellite.py is 1.6 s, and the name is the last
 #: second of it): the start is other sound, left out when working out whose voice it is.
@@ -856,7 +856,7 @@ class TurnRunner:
                 else:
                     result = await registry.run(context, "lights_power", {**which, "on": command.on})
                 if told(result).get("failed"):
-                    return False  # some changed and some didn't: "Okay." would hide those
+                    return False  # some changed and some didn't: "Okay, done." would hide those
             if result.is_error:
                 return False  # Claude takes the words and says what went wrong
             await self._say_and_end(QUICK_DONE)

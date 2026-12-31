@@ -149,7 +149,7 @@ def test_a_command_behind_a_few_stray_words_is_found_only_when_it_is_silent() ->
     assert quick.match_tail("Parnelope what time is it") is None
     assert quick.match_tail("one two three four stop") is None
     assert quick.match_tail("what time is it") == Quick("time")
-    # A light or a TV command is answered "Okay.", so it is not taken behind stray words
+    # A light or a TV command is answered "Okay, done.", so it is not taken behind stray words
     # either (a line of a show: "...pause the movie", "...turn off the TV").
     assert quick.match_tail("Melody turn off the kitchen lights") is None
     assert quick.match_tail("America pause the movie") is None

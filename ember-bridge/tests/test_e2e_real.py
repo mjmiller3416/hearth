@@ -49,7 +49,7 @@ pytestmark = [
 ]
 
 #: The voice that plays the person in the two recordings (Ember herself answers as config.voice).
-PERSON_VOICE = "Sarah"
+PERSON_VOICE = "Emily"
 #: Seconds for each step, by turn label: filled in by the tests and printed by the last one.
 TIMINGS: dict[str, dict[str, Any]] = {}
 
@@ -325,6 +325,21 @@ def test_a_mode_with_no_room_is_the_walls_own_mode(real: Real) -> None:
             }, real.hub.said(_turn)
     finally:
         bridge.registry.govee = before
+
+
+def test_a_simple_thing_done_is_confirmed_in_a_few_words(real: Real) -> None:
+    """Mitchell, 2026-12-31: "Okay, done", never silence; a timer says how long."""
+    for label, words, tool, wanted, longest in (
+        ("a timer", "set a timer for ten minutes", "set_timer", r"\bten\b|\b10\b", 7),
+        ("a list", "add marshmallows to the shopping list", "add_shopping_item", r"\b(okay|done|added)\b", 8),
+    ):
+        start = len(real.hub.tool_calls)
+        turn_id, events = real.turn(label, text=words, conversation=f"c_e2e_{tool}")
+        said = real.hub.said(turn_id)
+        print(label, "->", said)
+        assert tool in [call[0] for call in real.hub.tool_calls[start:]], said
+        assert re.search(wanted, said, re.I) and len(said.split()) <= longest, said
+        assert events[-1]["type"] == "done" and events[-1]["spoken"] is True
 
 
 def test_the_tool_set_is_closed(real: Real) -> None:

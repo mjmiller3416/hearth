@@ -36,6 +36,13 @@ DEFAULT_TOOLS: list[dict[str, Any]] = [
         "read_only": True,
     },
     {
+        "name": "set_timer",
+        "title": "Set a timer",
+        "description": "Starts a timer that rings on the wall.",
+        "input_schema": {"type": "object", "properties": {"seconds": {"type": "integer"}}, "required": ["seconds"]},
+        "read_only": False,
+    },
+    {
         "name": "add_shopping_item",
         "title": "Adding to the shopping list",
         "description": "Add one item to the family's shopping list.",
@@ -281,6 +288,8 @@ class FakeHub:
     def _default_tool(self, name: str, arguments: dict[str, Any], turn_id: str | None) -> dict[str, Any]:
         if name == "get_shopping_list":
             return {"ok": True, "status": 200, "result": {"items": [{"name": "milk"}, {"name": "eggs"}]}}
+        if name == "set_timer":
+            return {"ok": True, "status": 201, "result": {"timer": {"id": "tm_1", "label": None, "seconds": arguments.get("seconds")}}}
         if name == "add_shopping_item":
             return {"ok": True, "status": 201, "result": {"added": arguments.get("name")}}
         return {"ok": False, "status": 409, "error": "That was refused."}

@@ -315,7 +315,7 @@ def match(words: str) -> Quick | None:
 #: from the day its commands were added (2026-12-13) until later the same day.
 DEVICE_KINDS = frozenset({"music", "volume", "lights"})
 #: Commands done without a word: the only ones taken behind stray words (`match_tail`). A
-#: light or TV command is answered "Okay.", so it is not one of them.
+#: light or TV command is answered "Okay, done.", so it is not one of them.
 SILENT_KINDS = frozenset({"music", "volume"})
 
 #: How many words may be dropped from the front in `match_tail`.

@@ -134,7 +134,7 @@ class Config:
     speaker_model: str = DEFAULT_SPEAKER_MODEL
     #: The least similarity (0 to 1) that names a person. Lower = names people more often,
     #: and wrongly more often.
-    speaker_threshold: float = 0.55
+    speaker_threshold: float = 0.50
     #: How far the best match must be ahead of the next person's.
     speaker_margin: float = 0.15
 

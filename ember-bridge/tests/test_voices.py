@@ -408,3 +408,7 @@ def test_ollies_who_am_i_clears_the_voice_cutoff(tmp_path: Path) -> None:
     """0.549 with a 0.17 lead was just under the old 0.55."""
     book = VoiceBook(tmp_path, tmp_path / "none.onnx", EmberLogger("t"), fingerprints=lambda: None)
     assert book.threshold <= 0.549 and book.margin <= 0.17
+    # The running bridge takes both from its config, whose default stayed at 0.55 until
+    # 2026-12-31: Mitchell's 0.528 with a 0.30 lead was "unsure", so what he asked for waited.
+    config = Config()
+    assert (config.speaker_threshold, config.speaker_margin) == (book.threshold, book.margin)
