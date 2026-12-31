@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import { ArrowLeftRight, Check, CookingPot, ShoppingBasket, UtensilsCrossed } from "lucide-react";
 import { useTimeZone } from "@/components/common/TimeZone";
+import { AmazonTile } from "@/components/amazon/AmazonTile";
 import { MealCardPanel } from "@/components/meals/MealCardPanel";
 import { MealTile } from "@/components/meals/MealTile";
 import { ArrangeGrid } from "@/components/meals/ArrangeGrid";
@@ -10,7 +11,7 @@ import { AddItemBar, ShoppingItems } from "@/components/shopping/ShoppingPanel";
 import { Button, Segmented } from "@/components/ui/Button";
 import { AsOf, EmptyState, SourceGate, Tile } from "@/components/ui/Tile";
 import { Page } from "@/components/ui/Page";
-import { useMealPlan, useShoppingList } from "@/hooks/useHub";
+import { useAmazonList, useMealPlan, useShoppingList } from "@/hooks/useHub";
 import { useIdleReset } from "@/hooks/useIdleReset";
 import { zonedNow } from "@/lib/calendar/dates";
 import type { PlannedMeal } from "@/lib/spoon/types";
@@ -22,6 +23,9 @@ import { Pager } from "@/components/ui/Pager";
 // (spec D6): the plan takes "Mark cooked" and a new order ("Arrange", 2026-12-14,
 // Maryann's ask), and the list takes additions. Adding, removing and swapping
 // meals stay in Enchanted Spoon.
+//
+// The Amazon list (Hearth's own, spec D20) shares the shopping side while it has
+// anything on it.
 //
 // On a wide screen the two sit side by side. A phone shows one at a time.
 
@@ -35,6 +39,7 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
   const timeZone = useTimeZone();
   const plan = useMealPlan();
   const list = useShoppingList();
+  const amazon = useAmazonList();
   const [tab, setTab] = useState<Tab>(initialTab);
   const [open, setOpen] = useState<PlannedMeal | null>(null);
   // Arranging: each meal shows its place and is dragged to a new one (ArrangeGrid).
@@ -142,7 +147,7 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
       tone="paper"
       title="Shopping list"
       icon={ShoppingBasket}
-      className="wide:h-full wide:flex-[2]"
+      className="wide:min-h-0 wide:flex-1"
       bodyClassName="flex flex-col gap-4"
       stamp={<AsOf isStale={list.state.isStale} lastUpdated={list.state.lastUpdated} />}
     >
@@ -181,8 +186,11 @@ export function KitchenView({ initialTab }: { initialTab: Tab }) {
         <div className={`min-h-0 wide:flex wide:flex-[3] ${tab === "meals" ? "" : "hidden"}`}>
           {meals}
         </div>
-        <div className={`min-h-0 wide:flex wide:flex-[2] ${tab === "shopping" ? "" : "hidden"}`}>
+        <div
+          className={`min-h-0 flex-col gap-5 wide:flex wide:flex-[2] ${tab === "shopping" ? "flex" : "hidden"}`}
+        >
           {shopping}
+          {amazon.items.length > 0 && <AmazonTile shelf={amazon} />}
         </div>
       </div>
 

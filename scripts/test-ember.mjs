@@ -521,6 +521,39 @@ async function run() {
     check("nor does a write that was refused", refused.body?.ok === false && Object.keys(await stamps()).join() === "shopping");
   }
 
+  console.log("The Amazon list");
+  {
+    const amazon = async (path = "", init) => asDevice(`/api/amazon${path}`, init);
+    const items = async () => (await (await amazon()).json()).items;
+    const put = (id, link) => amazon(`/items/${id}`, { ...json({ link }), method: "PUT" });
+    check("only a paired screen reads it", (await fetch(`${BASE}/api/amazon`)).status === 401);
+    const stamps = async () => (await (await asDevice("/api/ember/timers")).json()).changed ?? {};
+    const before = (await stamps()).amazon ?? 0;
+    const added = await tool("add_to_amazon_list", { name: "Dishwasher pods", quantity: 2 }, null);
+    check("Penelope adds to it", added.body?.ok === true && added.body.result.status === "added" && added.body.result.item.link === null, JSON.stringify(added.body));
+    check("and the screens are told", ((await stamps()).amazon ?? 0) > before);
+    const again = await tool("add_to_amazon_list", { name: "some dishwasher pod" }, null);
+    check("the same thing said another way stays one line, amount kept", again.body?.result?.status === "already_listed" && (await items()).length === 1 && (await items())[0].quantity === 2, JSON.stringify(again.body));
+    check("nothing, too much and a silly amount are refused",
+      (await Promise.all([{ name: " the?! ".replace("the", "") }, { name: "x".repeat(81) }, { name: "tape", quantity: 0 }, { name: "tape", quantity: 1.5 }].map((b) => amazon("", json(b))))).every((r) => r.status === 400));
+    const [{ id }] = await items();
+    const bad = ["", "dishwasher pods", "http://www.amazon.com/dp/B07PYLLLFL", "https://amazon.com.evil.example/dp/B07PYLLLFL", "https://evil.example/https://www.amazon.com/dp/B07PYLLLFL",
+      "https://www.amazon.com@evil.example/dp/B07PYLLLFL", "javascript:alert(1)", "https://www.amazon.com/gp/cart/view.html", "https://a.co/d/x?y=<b>/../z z".replace("/d/x", "/d/x-y")];
+    const answers = await Promise.all(bad.map((b) => put(id, b)));
+    check("only an Amazon product link is taken", answers.every((r) => r.status === 400), answers.map((r) => r.status).join());
+    check("a full address is cut to the product", (await put(id, "https://www.amazon.com/Some-Pods/dp/B07PYLLLFL/ref=sr_1_1?tag=x")).status === 200 && (await items())[0].link === "https://www.amazon.com/dp/B07PYLLLFL");
+    check("a shared short link with its title works", (await put(id, "Some Pods, 62 Count https://a.co/d/0aBcD12")).status === 200 && (await items())[0].link === "https://a.co/d/0aBcD12");
+    check("done takes it off, twice is fine", (await amazon(`/items/${id}`, { method: "DELETE" })).status === 204 && (await amazon(`/items/${id}`, { method: "DELETE" })).status === 204 && (await items()).length === 0);
+    check("a link for something gone → 404", (await put(id, "https://a.co/d/0aBcD12")).status === 404);
+    const back = await tool("add_to_amazon_list", { name: "dishwasher pods" }, null);
+    check("next time the product is remembered", back.body?.result?.item?.link === "https://a.co/d/0aBcD12", JSON.stringify(back.body));
+    await Promise.all(["tape", "batteries", "light bulbs"].map((name) => amazon("", json({ name }))));
+    check("adds sent together all stay", (await items()).length === 4, JSON.stringify(await items()));
+    const wrong = await tool("remove_from_amazon_list", { name: "a rocket" }, null);
+    check("taking off what isn't there is refused, and says what is", wrong.body?.ok === false && wrong.body.error.includes("batteries"), JSON.stringify(wrong.body));
+    check("and by name", (await tool("remove_from_amazon_list", { name: "Batteries" }, null)).body?.result?.removed === "batteries" && (await items()).length === 3);
+  }
+
   console.log("Timers and alarms");
   {
     const set = await tool("set_timer", { seconds: 600, label: "pasta" }, null);

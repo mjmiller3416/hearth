@@ -48,6 +48,7 @@ function areaOf(route: string): string | null {
   if (path.startsWith("/api/tasks")) return "chores";
   if (path.startsWith("/api/meals")) return "meals";
   if (path.startsWith("/api/shopping")) return "shopping";
+  if (path.startsWith("/api/amazon")) return "amazon";
   if (path.startsWith("/api/ember/timers")) return "timers";
   if (path.startsWith("/api/music")) return "music";
   return null;

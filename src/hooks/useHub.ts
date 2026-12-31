@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useUpstream, type UpstreamState } from "@/hooks/useUpstream";
+import type { AmazonItem, AmazonListPayload } from "@/lib/amazon/types";
 import { useMounted } from "@/lib/prefs";
 import type {
   ChoresPayload,
@@ -845,6 +846,63 @@ export function useShoppingList(): ShoppingList {
       setFresh(null);
     }, []),
   };
+}
+
+// ── The Amazon list (Hearth's own, spec D20) ────────────────────────────────
+
+export interface AmazonShelf {
+  state: UpstreamState<AmazonListPayload>;
+  items: AmazonItem[];
+  /** What went wrong with the last "Done", in words, or null. */
+  error: string | null;
+  /** Take one off. It leaves the list at once and comes back if that failed. */
+  remove: (id: string) => Promise<void>;
+  /** Save the product a name means. Resolves with what is wrong, or null when saved. */
+  choose: (id: string, link: string) => Promise<string | null>;
+}
+
+export function useAmazonList(): AmazonShelf {
+  const mounted = useMounted();
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const fetcher = useCallback(() => getJson<AmazonListPayload>("/api/amazon"), []);
+  const state = useUpstream<AmazonListPayload>(fetcher, { enabled: mounted, cacheKey: "/api/amazon" });
+  const { refetch } = state;
+
+  const remove = useCallback(async (id: string) => {
+    setError(null);
+    setGone((ids) => new Set(ids).add(id));
+    try {
+      const res = await fetch(`/api/amazon/items/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`remove ${res.status}`);
+      // An id is never used again, so it can stay in `gone`.
+      void refetch();
+    } catch {
+      setGone((ids) => new Set([...ids].filter((i) => i !== id)));
+      setError("That didn't save. Try again.");
+    }
+  }, [refetch]);
+
+  const choose = useCallback(async (id: string, link: string): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/amazon/items/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ link }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        return body?.error ?? "That didn't save. Try again.";
+      }
+      await refetch();
+      return null;
+    } catch {
+      return "That didn't save. Try again.";
+    }
+  }, [refetch]);
+
+  const items = useMemo(() => (state.data?.items ?? []).filter((i) => !gone.has(i.id)), [state.data, gone]);
+  return { state, items, error, remove, choose };
 }
 
 // ── Lights (Govee) ──────────────────────────────────────────────────────────

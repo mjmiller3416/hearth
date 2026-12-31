@@ -1,5 +1,6 @@
 import { fail, ok, type ActionResult } from "@/lib/action";
 import { listAllowance, setBalanceTrusted } from "@/lib/allowance/actions";
+import { addAmazonItem, amazonList, removeAmazonItemByName } from "@/lib/amazon/actions";
 import { getWeather } from "@/lib/weather/actions";
 import {
   createEvent,
@@ -132,6 +133,7 @@ export const UNCOVERED_ROUTES: Record<string, string> = {
   "DELETE /api/music/connect": "Signing Spotify out is done by a person, in Settings → Music.",
   "GET /api/music/callback": "Where Spotify sends that browser back after sign-in.",
   "GET /api/music/token": "A screen that plays music itself asks for a short-lived Spotify token: plumbing, not an action.",
+  "PUT /api/amazon/items/[id]": "Choosing which Amazon product a name means: a person pastes the link from Amazon.",
   "GET /api/lights": "The Govee lights page on the wall. ChatGPT has no house controls; Ember has the lights through its own bridge tools.",
   "POST /api/lights": "Switching the Govee lights from the wall. ChatGPT has no house controls; Ember has the lights through its own bridge tools.",
   "POST /api/lights/mode": "The lights' modes and the bar's whole-house switch. ChatGPT has no house controls.",
@@ -856,6 +858,55 @@ export const TOOLS: ToolDef[] = [
     annotations: write(false, true),
     routes: ["POST /api/shopping/items"],
     run: (args) => addItem({ name: args.name }),
+  },
+
+  // ── The Amazon list (Hearth's own, spec D20) ──
+  {
+    name: "get_amazon_list",
+    title: "Get the Amazon list",
+    description:
+      "What the family wants to buy on Amazon. It is Hearth's own list, not Amazon's cart, which can't be read. " +
+      "`link` is the product chosen for that name, or null when nobody has picked one yet.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: READ,
+    routes: ["GET /api/amazon"],
+    run: () => amazonList(),
+  },
+  {
+    name: "add_to_amazon_list",
+    title: "Add to the Amazon list",
+    description:
+      "Use this when someone asks to add something to the Amazon cart, to Amazon, or to order it from Amazon. It " +
+      "puts it on the family's Amazon list; a parent then opens the list on a phone and buys it. Nothing is in " +
+      "Amazon's cart and nothing is ordered, so say it is on the Amazon list, never that it is in the cart. For " +
+      "groceries or a plain \"shopping list\" use add_shopping_item. One thing per call. `status` already_listed " +
+      "means it was there before; a `quantity` replaces the old one.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "The thing, as the person said it, without the amount: \"dishwasher pods\"." },
+        quantity: { type: "integer", minimum: 1, maximum: 20, description: "How many, only when they said. Default 1." },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    annotations: write(false, true),
+    routes: ["POST /api/amazon"],
+    run: (args) => addAmazonItem(args),
+  },
+  {
+    name: "remove_from_amazon_list",
+    title: "Take off the Amazon list",
+    description: "Take one thing off the family's Amazon list, by its name. It doesn't touch Amazon's cart or any order.",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string", description: "The thing as the list names it." } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    annotations: write(true, true),
+    routes: ["DELETE /api/amazon/items/[id]"],
+    run: (args) => removeAmazonItemByName(args.name),
   },
 
   // ── Kids' school week (Tandem) ──

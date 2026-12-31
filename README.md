@@ -404,6 +404,18 @@ in [`docs/tada-integration-requirements.md`](docs/tada-integration-requirements.
 Without them, the chores cards show a calm "Tada! isn't connected" (spec §6.2),
 and local development runs on `HEARTH_TASKS_MOCK=1`.
 
+## Amazon list
+
+"Penelope, add dishwasher pods to the Amazon cart" puts them on the Amazon list
+in Kitchen, under the shopping list. Hearth isn't signed in to Amazon and can't
+reach its cart, so on a phone each thing has a button that opens it in Amazon,
+where a person adds it. The first time, "Find on Amazon" searches for it; paste
+the product's link (Share, then Copy) under "Set product" and that name
+opens the same product from then on. "Done" takes a thing off the list.
+
+Routes: `GET`/`POST /api/amazon`, `PUT`/`DELETE /api/amazon/items/[id]`. Stored
+in `amazon.json` in the data directory.
+
 ## Shopping (Phase 4)
 
 The household's Enchanted Spoon shopping list, grouped by Enchanted Spoon's

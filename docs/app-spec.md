@@ -246,6 +246,12 @@ Mitchell asked for music by voice, Spotify preferred. What shapes it:
 - **One mailbox, and not the business's.** Only the personal account named in the reader's config; mail to or from the business address is left out of every search and dropped if it gets through. The addresses live in the reader's config, not the code.
 - **On Mitchell's page only** (`lens.office`), once Hearth has the reader's key. Never a connector tool, never one of Penelope's, never in the Home Base feed.
 
+**D20 — An Amazon list, not an Amazon cart.** *(Added 2026-12-30, Mitchell: "I need Penelope to be able to add things to our Amazon cart".)*
+- **Hearth never signs in to Amazon or browses it.** Amazon has no cart API for a household and answers automated browsers with a bot check (tried that day; disguising the browser was ruled out). So a thing asked for by voice goes on Hearth's own list, and a person opens each one in Amazon and adds it there. Nobody can spend money by talking.
+- **The second list Hearth stores itself** (`amazon.json`; the first exception to D1 for household data beyond D13): the names, amounts, and the product link a person chose for each name, so it is chosen once. Groceries stay Enchanted Spoon's (D6).
+- **On the Kitchen page, only while it holds something.** The wall shows the names; the Amazon links are on phones and computers.
+- **Penelope and the ChatGPT connector** may read, add and remove. Choosing a product is done by a person. Both are told to say "on the Amazon list", never "in the cart".
+
 **D12 — Family colors are customizable, and that preference is Hearth's one piece of persisted state.** *(Added in Phase 2. As of D13 it is one of two.)*
 Member color is load-bearing (D3, §7), so the household can tune it. The Settings view (§4.7) lets anyone recolor each member — and the shared "Family" color — from a fixed set of swatches. The choice is written to the single shared file in D1 (`HEARTH_DATA_DIR`) and injected as CSS custom-property overrides at first paint on every device, so the wall and a phone/laptop always agree and there is no recolor flash. This is the deliberate, bounded exception to "no persistence": it holds a preference, not household data, and nothing computes on it. Swatch set, the write path, and the fallback-when-no-volume behavior are all fixed; widening this file to hold anything else is a spec amendment.
 

@@ -6,9 +6,9 @@ The family hub: the wall display in the living room and everyone's phone, from
 one address. A client, not a store: it reads and writes Google Calendar, Tada!,
 Tandem and Enchanted Spoon through its own route handlers. The only things it
 stores itself are the family colors, the town the weather is for, the
-parent-entered allowance amounts and the family photos Home shows (see Storage). Weather comes
+parent-entered allowance amounts, the Amazon list and the family photos Home shows (see Storage). Weather comes
 from Open-Meteo (free, no key). README.md is the operator guide;
-`docs/app-spec.md` holds the decisions (D1–D17) and phase status;
+`docs/app-spec.md` holds the decisions (D1–D20) and phase status;
 `docs/enchanted-spoon-integration.md` and `docs/tada-integration-requirements.md`
 are the upstream contracts.
 
@@ -209,6 +209,13 @@ Run from PowerShell, or from WSL as
   `cheer-pop`, `fun-bubble`, `fun-wiggle`, `candy-press` block in
   `globals.css`. Decoration only.
   Spec D4/§4.3 still bind it: no stars or streaks, no count on the session.
+- **The Amazon list** (spec D20, 2026-12-30, Mitchell asked for "our Amazon cart"):
+  Hearth's own (`amazon.json`, `src/lib/amazon/`, `useAmazonList`, `AmazonTile`
+  under Kitchen's shopping list, only while it holds something). Names →
+  product links are remembered by `keyOf(name)`. Nothing talks to Amazon: a
+  plain headless browser gets its bot check, and `/gp/aws/cart/add.html` (the
+  add-to-cart link) opened in the Amazon iPhone app showed an error page, so
+  there is no "add all" button. The wall shows no Amazon links (a kiosk).
 - Kitchen's dinner plan takes "Cooked" and **Arrange** (2026-12-14, Maryann via
   Mitchell): each meal is dragged to its place (`ArrangeGrid`, pointer
   events, arrow keys too; the earlier/later buttons it had first confused
@@ -1273,7 +1280,8 @@ are gone; don't reintroduce them. Spec §7 has the direction.
   `settings.json` is the family colors (spec D12) and the weather town;
   `allowance.json` is the
   parent-entered balances and the hashed parent PIN (spec D13); `timers.json`
-  is the running timers and alarms; `spotify.json` is the Spotify sign-in
+  is the running timers and alarms; `amazon.json` is the Amazon list and its
+  remembered products (spec D20); `spotify.json` is the Spotify sign-in
   (spec D16); `photos/` is below.
 - `readDataFile(name, forWrite)`: a read for display treats an unreadable file
   as empty; a read that is about to be written back passes `forWrite` and
@@ -1482,7 +1490,7 @@ them is a decision Mitchell has not made (spec D13).
   production has the same values.
 - Kill switch: `HEARTH_MCP_ENABLED=0` (every connector route 404s). Disconnect
   everyone: set a new `HEARTH_MCP_SECRET` on Railway.
-- Tools (27, plus four music tools that only Ember gets) call the same action functions as the wall's routes, so the
+- Tools (30, plus four music tools that only Ember gets) call the same action functions as the wall's routes, so the
   allowlists hold (member calendars, read-set allowlist on edit/delete, the
   Tada! acting-member allowlist). A new wall route needs a tool or an
   `UNCOVERED_ROUTES` entry, or the build fails. Settings (colors) and the parent
