@@ -74,7 +74,9 @@ export function LightSchedules({ rooms, lights, onClose }: { rooms: string[]; li
     <Sheet label="Light schedules" onClose={onClose} size="xl">
       <SheetHeader title="Light schedules" subtitle="Hearth changes the lights at these times, even with no screen open." onClose={onClose} />
       <SheetBody className="wide:overflow-hidden">
-        <div className="grid gap-5 wide:h-full wide:grid-cols-[1fr_1.15fr]">
+        {/* minmax(0, …): a plain 1fr is never narrower than its longest line, so one
+            schedule for seven rooms pushed the editor off the sheet (2026-12-31). */}
+        <div className="grid grid-cols-1 gap-5 wide:h-full wide:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
           <div className="flex min-h-0 flex-col gap-2">
             {state.isLoading ? (
               <p className="text-body text-fg-soft">Loading…</p>

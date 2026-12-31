@@ -70,7 +70,10 @@ Run from PowerShell, or from WSL as
   no upstream credentials every card shows its "isn't connected" state: the
   quick way to see those.
 - Browser checks: headless Chrome via the `headless-browser-test` skill at
-  1920×1080 and 390×844. To see the wall's behavior (in-app keyboard, idle
+  1280×719 (the real wall: its 1920×1080 panel runs at 1.5 pixels per CSS pixel),
+  1920×1080 and 390×844. A grid column holding `truncate` text needs
+  `minmax(0,…)`: a plain `1fr` grows to the whole line (the schedules sheet,
+  2026-12-31), so try it with long real data. To see the wall's behavior (in-app keyboard, idle
   return, covered allowance) in a desktop browser, set
   `localStorage["hearth.device"]="wall"`; `hearth.theme` is `light`/`dark`,
   `hearth.lens` a member key, `hearth.screenOff` `"HH:MM-HH:MM"`,
